@@ -1,4 +1,4 @@
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 
 export const DEPRECATED_GEMINI_MODELS = new Set<string>([
   'gemini-1.5-flash',
@@ -7,6 +7,8 @@ export const DEPRECATED_GEMINI_MODELS = new Set<string>([
   'gemini-2.0-flash',
   'gemini-2.0-pro',
   'gemini-2.0-flash-thinking',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
 ]);
 
 export function normalizeGeminiModelId(modelId?: string): string {

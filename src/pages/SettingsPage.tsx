@@ -60,7 +60,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (provider === 'gemini') {
       onUpdateSettings({
         provider,
-        modelId: 'gemini-2.5-flash',
+        modelId: 'gemini-3.8-flash',
       });
     } else if (provider === 'openai_compatible') {
       const preset = OPENAI_PRESETS[settings.openAiPreset];

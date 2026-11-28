@@ -93,24 +93,24 @@ test('withTimeout rejects stalled operations as retryable 504 TIMEOUT', async ()
 test('callGeminiWithFallback switches to fallback model when primary hits 503 or timeout', async () => {
   const seenModels: string[] = [];
   const res = await callGeminiWithFallback({
-    primaryModel: 'gemini-4-hydrogen',
-    fallbackModel: 'gemini-2.5-flash',
+    primaryModel: 'gemini-3.1-pro-preview',
+    fallbackModel: 'gemini-3.8-flash',
     maxAttempts: 1,
     baseDelayMs: 1,
     timeoutMs: 100,
     sleepFn: async () => {},
     operation: async (model) => {
       seenModels.push(model);
-      if (model === 'gemini-4-hydrogen') {
+      if (model === 'gemini-3.1-pro-preview') {
         throw new Error('TIMEOUT: stalled');
       }
       return 'ocr-ok';
     },
   });
 
-  assert.deepEqual(seenModels, ['gemini-4-hydrogen', 'gemini-2.5-flash']);
+  assert.deepEqual(seenModels, ['gemini-3.1-pro-preview', 'gemini-3.8-flash']);
   assert.equal(res.result, 'ocr-ok');
-  assert.equal(res.usedModel, 'gemini-2.5-flash');
+  assert.equal(res.usedModel, 'gemini-3.8-flash');
   assert.equal(res.fallbackUsed, true);
 });
 
@@ -161,21 +161,24 @@ test('parseSafeJsonResponse converts text/HTML 404 pages like "The page could no
   assert.equal(valid.message, 'تم الاتصال بنجاح');
 });
 
-test('normalizeGeminiModelId replaces empty or deprecated models with gemini-2.5-flash', () => {
-  assert.equal(normalizeGeminiModelId(''), 'gemini-2.5-flash');
-  assert.equal(normalizeGeminiModelId('gemini-1.5-flash'), 'gemini-2.5-flash');
-  assert.equal(normalizeGeminiModelId('gemini-2.0-flash'), 'gemini-2.5-flash');
-  assert.equal(normalizeGeminiModelId('gemini-pro'), 'gemini-2.5-flash');
-  assert.equal(normalizeGeminiModelId('gemini-4-hydrogen'), 'gemini-4-hydrogen');
+test('normalizeGeminiModelId replaces empty or deprecated models (including 2.5) with gemini-3.8-flash', () => {
+  assert.equal(normalizeGeminiModelId(''), 'gemini-3.8-flash');
+  assert.equal(normalizeGeminiModelId('gemini-1.5-flash'), 'gemini-3.8-flash');
+  assert.equal(normalizeGeminiModelId('gemini-2.0-flash'), 'gemini-3.8-flash');
+  assert.equal(normalizeGeminiModelId('gemini-2.5-flash'), 'gemini-3.8-flash');
+  assert.equal(normalizeGeminiModelId('gemini-2.5-pro'), 'gemini-3.8-flash');
+  assert.equal(normalizeGeminiModelId('gemini-pro'), 'gemini-3.8-flash');
+  assert.equal(normalizeGeminiModelId('gemini-3.8-flash'), 'gemini-3.8-flash');
+  assert.equal(normalizeGeminiModelId('gemini-3.1-flash-lite'), 'gemini-3.1-flash-lite');
   assert.equal(normalizeGeminiModelId('gemini-3-flash-preview'), 'gemini-3-flash-preview');
-  assert.equal(normalizeGeminiModelId('gemini-2.5-pro'), 'gemini-2.5-pro');
+  assert.equal(normalizeGeminiModelId('gemini-3.1-pro-preview'), 'gemini-3.1-pro-preview');
 });
 
 test('buildGeminiGenerateUrl sends ALL Gemini keys (AQ. and AIza) to generativelanguage.googleapis.com v1beta', () => {
-  const aqUrl = buildGeminiGenerateUrl('gemini-2.5-flash', 'AQ.test-token-123');
+  const aqUrl = buildGeminiGenerateUrl('gemini-3.8-flash', 'AQ.test-token-123');
   assert.equal(
     aqUrl,
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AQ.test-token-123'
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=AQ.test-token-123'
   );
   assert.equal(aqUrl.includes('aiplatform.googleapis.com'), false);
 
