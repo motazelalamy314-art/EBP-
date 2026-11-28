@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { SourceItem } from '../types/study.ts';
+import {
+  extractRelevantSourceExcerpts,
+  parseManualCurriculumOutline,
+} from './sourceLookup.ts';
+
+test('parseManualCurriculumOutline parses markdown headings, bulleted lessons, colon lists, and block outlines', () => {
+  const markdownOutline = `
+# الجبر
+- الأعداد المركبة
+- تحديد نوع جذري المعادلة التربيعية
+# حساب المثلثات
+- الزاوية الموجهة
+`;
+  const parsedMd = parseManualCurriculumOutline(markdownOutline);
+  assert.equal(parsedMd.length, 2);
+  assert.equal(parsedMd[0].title, 'الجبر');
+  assert.deepEqual(parsedMd[0].lessons, [
+    'الأعداد المركبة',
+    'تحديد نوع جذري المعادلة التربيعية',
+  ]);
+  assert.equal(parsedMd[1].title, 'حساب المثلثات');
+  assert.deepEqual(parsedMd[1].lessons, ['الزاوية الموجهة']);
+
+  const inlineOutline = `
+Algebra: Complex Numbers, Quadratic Equations
+Geometry: Similar Triangles, Parallel Lines
+`;
+  const parsedInline = parseManualCurriculumOutline(inlineOutline);
+  assert.equal(parsedInline.length, 2);
+  assert.equal(parsedInline[0].title, 'Algebra');
+  assert.deepEqual(parsedInline[0].lessons, ['Complex Numbers', 'Quadratic Equations']);
+  assert.equal(parsedInline[1].title, 'Geometry');
+  assert.deepEqual(parsedInline[1].lessons, ['Similar Triangles', 'Parallel Lines']);
+
+  const blockOutline = `
+النحو
+كان وأخواتها
+كاد وأخواتها
+
+البلاغة
+التشبيه البليغ
+`;
+  const parsedBlocks = parseManualCurriculumOutline(blockOutline);
+  assert.equal(parsedBlocks.length, 2);
+  assert.equal(parsedBlocks[0].title, 'النحو');
+  assert.deepEqual(parsedBlocks[0].lessons, ['كان وأخواتها', 'كاد وأخواتها']);
+  assert.equal(parsedBlocks[1].title, 'البلاغة');
+  assert.deepEqual(parsedBlocks[1].lessons, ['التشبيه البليغ']);
+});
+
+test('extractRelevantSourceExcerpts locates a lesson deep inside a large source with page metadata and outranks TOC noise', () => {
+  const tocPage = `--- صفحة 1 ---
+فهرس الكتاب
+الوحدة الأولى: الأعداد المركبة ............ 5
+الوحدة الثانية: المعادلات التربيعية ............ 22
+الدرس الثالث: كاد وأخواتها ............ 45
+`;
+  const fillerPages = Array.from({ length: 16 }, (_, idx) => {
+    const pageNum = idx + 2;
+    return `--- صفحة ${pageNum} ---\nمقدمة وتمارين تمهيدية حول الجملة الاسمية والمبتدأ والخبر في اللغة العربية للصف الأول الثانوي.\n`.repeat(
+      14
+    );
+  }).join('\n');
+
+  const targetPage = `--- صفحة 45 ---
+النحو: كاد وأخواتها (أفعال المقاربة والرجاء والشروع)
+تعمل كاد وأخواتها عمل كان فتدخل على الجملة الاسمية، ويشترط أن يكون خبرها جملة فعلية فعلها مضارع.
+أمثلة محلولة: كاد القطار يصل، أوشك الطالب أن يتفوق.
+`;
+
+  const largeSource: SourceItem = {
+    id: 'src_large',
+    subjectId: 'arabic',
+    title: 'كتاب الوزارة - اللغة العربية',
+    type: 'ministry_book',
+    content: `${tocPage}\n\n${fillerPages}\n\n${targetPage}`,
+    charCount: tocPage.length + fillerPages.length + targetPage.length,
+    active: true,
+    createdAt: '2026-11-28T00:00:00Z',
+  };
+
+  assert.ok(largeSource.content.length > 20000);
+
+  const result = extractRelevantSourceExcerpts({
+    activeSources: [largeSource],
+    branchTitle: 'النحو',
+    lessonTitle: 'كاد وأخواتها',
+  });
+
+  assert.equal(result.usedFallback, false);
+  assert.ok(result.matchedCount >= 1);
+  assert.ok(result.excerptsText.includes('أفعال المقاربة والرجاء والشروع'));
+  assert.ok(result.excerptsText.includes('صفحة 45'));
+});
+
+test('extractRelevantSourceExcerpts falls back gracefully when manual lesson has no literal text match', () => {
+  const src: SourceItem = {
+    id: 'src_1',
+    subjectId: 'math',
+    title: 'Ministry Math Book',
+    type: 'ministry_book',
+    content: 'Unit 1 Algebra introduction and basic operations.',
+    charCount: 48,
+    active: true,
+    createdAt: '2026-11-28T00:00:00Z',
+  };
+
+  const result = extractRelevantSourceExcerpts({
+    activeSources: [src],
+    branchTitle: 'Trigonometry',
+    lessonTitle: 'Circular Measure',
+  });
+
+  assert.equal(result.usedFallback, true);
+  assert.equal(result.matchedCount, 0);
+  assert.ok(result.excerptsText.includes('Ministry Math Book'));
+});

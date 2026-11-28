@@ -29,6 +29,7 @@ import {
   getSubjectDisplayName,
   isEnglishStemSubject,
 } from '../utils/studyLogic';
+import { extractRelevantSourceExcerpts } from '../utils/sourceLookup';
 import { generateStudyContent } from '../utils/aiClient';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 
@@ -89,14 +90,26 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   useEffect(() => {
     if (prefill) {
       setSelectedSubjectId(prefill.subjectId);
-      setSelectedBranchTitle(prefill.branchTitle || '');
-      setSelectedLessonTitle(prefill.lessonTitle || '');
+      const sub = state.subjects.find((s) => s.id === prefill.subjectId);
+      const matchedBranch = sub?.branches.find((b) => b.title === prefill.branchTitle);
+      const matchedLesson = matchedBranch?.lessons.find(
+        (l) => l.title === prefill.lessonTitle
+      );
+
+      setSelectedBranchTitle(matchedBranch ? matchedBranch.title : prefill.branchTitle || '');
+      if (matchedLesson) {
+        setSelectedLessonTitle(matchedLesson.title);
+        setCustomTopic('');
+      } else {
+        setSelectedLessonTitle('');
+        setCustomTopic(prefill.lessonTitle || '');
+      }
       if (prefill.modeId) {
         setSelectedMode(prefill.modeId);
       }
       onClearPrefill();
     }
-  }, [prefill, onClearPrefill]);
+  }, [prefill, onClearPrefill, state.subjects]);
 
   useEffect(() => {
     return () => {
@@ -124,6 +137,20 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const availableBranches = currentSubject.branches;
   const currentBranch = availableBranches.find((b) => b.title === selectedBranchTitle);
   const availableLessons = currentBranch ? currentBranch.lessons : [];
+
+  const activeLessonTarget = selectedLessonTitle || customTopic.trim();
+
+  const sourceLookupPreview = useMemo(() => {
+    if (activeSources.length === 0 || (!activeLessonTarget && !selectedBranchTitle)) {
+      return null;
+    }
+    return extractRelevantSourceExcerpts({
+      activeSources,
+      lessonTitle: activeLessonTarget,
+      branchTitle: selectedBranchTitle,
+      userQuery: userQuestion.trim(),
+    });
+  }, [activeSources, activeLessonTarget, selectedBranchTitle, userQuestion]);
 
   const currentModeMeta =
     STUDY_MODES.find((m) => m.id === selectedMode) || STUDY_MODES[0];
@@ -176,6 +203,9 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         isEnglish: currentSubject.id === 'english',
         languageSchoolMode,
         activeSources,
+        branchTitle: selectedBranchTitle || undefined,
+        lessonTitle: activeLessonTarget || undefined,
+        userQuery: userQuestion.trim() || undefined,
       });
 
       const promptParts = [
@@ -466,6 +496,32 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             />
           </div>
         </div>
+
+        {/* Live Smart Source Lookup Status */}
+        {sourceLookupPreview && activeLessonTarget && (
+          <div className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span
+              className={
+                sourceLookupPreview.matchedCount > 0
+                  ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                  : 'text-slate-500 dark:text-slate-400'
+              }
+            >
+              {sourceLookupPreview.matchedCount > 0
+                ? `البحث الذكي في المصادر: تم استخراج ${sourceLookupPreview.matchedCount} مقتطفات ذات صلة بدرس "${activeLessonTarget}"`
+                : `لم يُعثر على تطابق مباشر لـ "${activeLessonTarget}" — سيتم استخدام مقتطفات عامة من المصادر المفعّلة`}
+            </span>
+            {sourceLookupPreview.matchedSources.length > 0 && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {sourceLookupPreview.matchedSources
+                  .map((m) =>
+                    m.pages.length > 0 ? `${m.title} (${m.pages.join('، ')})` : m.title
+                  )
+                  .join(' · ')}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* 7 Dedicated Mode Buttons */}
         <div>

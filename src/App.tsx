@@ -3,6 +3,7 @@ import { Menu } from 'lucide-react';
 import type {
   AppSettings,
   AppState,
+  BranchItem,
   EnglishTrack,
   PageId,
   QuizAttempt,
@@ -172,6 +173,18 @@ export default function App() {
     []
   );
 
+  const handleSetSubjectBranches = useCallback(
+    (subjectId: SubjectId, branches: BranchItem[]) => {
+      setState((prev) => ({
+        ...prev,
+        subjects: prev.subjects.map((sub) =>
+          sub.id !== subjectId ? sub : { ...sub, branches }
+        ),
+      }));
+    },
+    []
+  );
+
   const handleSaveNote = useCallback((note: Omit<SavedNote, 'id' | 'createdAt'>) => {
     const created: SavedNote = {
       ...note,
@@ -324,6 +337,7 @@ export default function App() {
               onToggleSourceActive={handleToggleSourceActive}
               onDeleteSource={handleDeleteSource}
               onUpdateSubjectCurriculum={handleUpdateSubjectCurriculum}
+              onSetSubjectBranches={handleSetSubjectBranches}
               onToggleAutoSync={(enabled) => handleUpdateSettings({ autoSyncSources: enabled })}
               onLaunchStudyRoom={handleLaunchStudyRoom}
             />

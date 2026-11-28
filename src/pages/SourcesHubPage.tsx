@@ -14,9 +14,16 @@ import {
   Square,
   Image as ImageIcon,
   BookOpen,
+  Plus,
+  Pencil,
+  Check,
+  X,
+  ListPlus,
+  FolderTree,
 } from 'lucide-react';
 import type {
   AppState,
+  BranchItem,
   SourceAnalysisReport,
   SourceItem,
   SourceType,
@@ -27,7 +34,9 @@ import {
   SOURCE_TYPE_LABELS,
   getSubjectDisplayName,
   isEnglishStemSubject,
+  mergeManualCurriculum,
 } from '../utils/studyLogic';
+import { parseManualCurriculumOutline } from '../utils/sourceLookup';
 import {
   extractTextFromPdfFile,
   fileToOcrImage,
@@ -45,6 +54,7 @@ interface SourcesHubPageProps {
     subjectId: SubjectId,
     extractedBranches: Array<{ title: string; lessons: string[] }>
   ) => void;
+  onSetSubjectBranches: (subjectId: SubjectId, branches: BranchItem[]) => void;
   onToggleAutoSync: (enabled: boolean) => void;
   onLaunchStudyRoom?: (prefill: StudyContextPrefill) => void;
 }
@@ -55,6 +65,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   onToggleSourceActive,
   onDeleteSource,
   onUpdateSubjectCurriculum,
+  onSetSubjectBranches,
   onToggleAutoSync,
   onLaunchStudyRoom,
 }) => {
@@ -87,6 +98,21 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const [analysisSummary, setAnalysisSummary] = useState<string>('');
   const [analysisReport, setAnalysisReport] = useState<SourceAnalysisReport | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
+
+  // Manual Branch & Lesson Editor state
+  const [newBranchTitle, setNewBranchTitle] = useState<string>('');
+  const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
+  const [editingBranchTitle, setEditingBranchTitle] = useState<string>('');
+  const [newLessonDrafts, setNewLessonDrafts] = useState<Record<string, string>>({});
+  const [editingLessonTarget, setEditingLessonTarget] = useState<{
+    branchId: string;
+    lessonId: string;
+    title: string;
+  } | null>(null);
+  const [showOutlineImporter, setShowOutlineImporter] = useState<boolean>(false);
+  const [outlineText, setOutlineText] = useState<string>('');
+  const [manualNotice, setManualNotice] = useState<string>('');
+  const [manualError, setManualError] = useState<string>('');
 
   const languageSchoolMode = state.settings.languageSchoolMode ?? true;
 
@@ -437,6 +463,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 setStatusMessage('');
                 setAnalysisSummary('');
                 setAnalysisReport(null);
+                setManualNotice('');
+                setManualError('');
+                setEditingBranchId(null);
+                setEditingLessonTarget(null);
               }}
               className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition-colors whitespace-nowrap ${
                 active
@@ -952,6 +982,491 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Manual Curriculum Manager (إدارة الفروع والدروس يدوياً) */}
+      <section
+        aria-label="إدارة الفروع والدروس يدوياً"
+        className="interactive-card p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <FolderTree className="w-5 h-5 text-indigo-500 shrink-0" />
+              <span>
+                إدارة الفروع والدروس يدوياً —{' '}
+                <bdi dir={isCurrentEngStem ? 'ltr' : 'rtl'}>{currentSubjectDisplay}</bdi>
+              </span>
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              أضف أو عدّل فروع المادة ودروسها يدوياً أو الصق قائمة سريعة؛ تُحفظ تلقائياً وتظهر فوراً في غرفة المذاكرة والجدول الذكي
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowOutlineImporter((v) => !v);
+              setManualError('');
+              setManualNotice('');
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-indigo-500/50 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ListPlus className="w-4 h-4 text-indigo-500" />
+            <span>{showOutlineImporter ? 'إغلاق الاستيراد السريع' : 'لصق قائمة فروع ودروس سريعة'}</span>
+          </button>
+        </div>
+
+        {manualError && (
+          <div
+            role="alert"
+            className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400 flex items-center gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{manualError}</span>
+          </div>
+        )}
+
+        {manualNotice && (
+          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{manualNotice}</span>
+          </div>
+        )}
+
+        {/* Quick Outline Paste Importer */}
+        {showOutlineImporter && (
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="manual-outline-paste"
+                className="text-xs font-bold text-slate-800 dark:text-slate-200"
+              >
+                الصق مخطط الفروع والدروس (مثال: # الفرع ثم - الدرس، أو الفرع: درس 1، درس 2)
+              </label>
+            </div>
+            <textarea
+              id="manual-outline-paste"
+              rows={5}
+              value={outlineText}
+              onChange={(e) => setOutlineText(e.target.value)}
+              dir={isCurrentEngStem ? 'ltr' : 'rtl'}
+              placeholder={
+                isCurrentEngStem
+                  ? '# Algebra\n- Complex Numbers\n- Quadratic Equations\n# Trigonometry\n- Directed Angle'
+                  : '# الجبر\n- الأعداد المركبة\n- تحديد نوع جذري المعادلة التربيعية\n# حساب المثلثات\n- الزاوية الموجهة'
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setManualError('');
+                  setManualNotice('');
+                  const parsed = parseManualCurriculumOutline(outlineText);
+                  if (parsed.length === 0) {
+                    setManualError('لم يتم التعرف على فروع أو دروس في النص الملصوق. تأكد من تنسيق الأسطر.');
+                    return;
+                  }
+                  const updated = mergeManualCurriculum(currentSubject.branches, parsed);
+                  onSetSubjectBranches(selectedSubjectId, updated);
+                  const addedLessons = parsed.reduce((sum, b) => sum + b.lessons.length, 0);
+                  setOutlineText('');
+                  setShowOutlineImporter(false);
+                  setManualNotice(
+                    `تم استيراد ${parsed.length} فروع و ${addedLessons} درس ودمجها مع منهج ${currentSubjectDisplay}.`
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
+              >
+                <ListPlus className="w-4 h-4" />
+                <span>استيراد وإضافة للمنهج</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Add New Branch Row */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <input
+            type="text"
+            aria-label="اسم الفرع الجديد"
+            value={newBranchTitle}
+            onChange={(e) => setNewBranchTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                const clean = newBranchTitle.trim();
+                if (!clean) {
+                  setManualError('أدخل اسم الفرع أولاً.');
+                  return;
+                }
+                setManualError('');
+                const updated = mergeManualCurriculum(currentSubject.branches, [
+                  { title: clean, lessons: [] },
+                ]);
+                onSetSubjectBranches(selectedSubjectId, updated);
+                setNewBranchTitle('');
+                setManualNotice(`تمت إضافة فرع "${clean}" بنجاح.`);
+              }
+            }}
+            dir={isCurrentEngStem ? 'ltr' : 'rtl'}
+            placeholder={
+              isCurrentEngStem
+                ? 'Add new branch (e.g., Algebra, Geometry, Trigonometry)...'
+                : 'أضف فرعاً جديداً (مثال: الجبر، الهندسة، حساب المثلثات)...'
+            }
+            className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const clean = newBranchTitle.trim();
+              if (!clean) {
+                setManualError('أدخل اسم الفرع أولاً.');
+                return;
+              }
+              setManualError('');
+              const updated = mergeManualCurriculum(currentSubject.branches, [
+                { title: clean, lessons: [] },
+              ]);
+              onSetSubjectBranches(selectedSubjectId, updated);
+              setNewBranchTitle('');
+              setManualNotice(`تمت إضافة فرع "${clean}" بنجاح.`);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>إضافة فرع</span>
+          </button>
+        </div>
+
+        {/* Manual Branches & Lessons Tree */}
+        {currentSubject.branches.length === 0 ? (
+          <div className="py-6 text-center text-xs sm:text-sm text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+            لا توجد فروع مضافة لمادة{' '}
+            <bdi dir={isCurrentEngStem ? 'ltr' : 'rtl'}>{currentSubjectDisplay}</bdi> حتى الآن.
+            أضف أول فرع بالأعلى أو استخدم «لصق قائمة فروع ودروس سريعة».
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {currentSubject.branches.map((branch) => {
+              const isEditingThisBranch = editingBranchId === branch.id;
+              const lessonDraft = newLessonDrafts[branch.id] || '';
+
+              return (
+                <div
+                  key={branch.id}
+                  className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3"
+                >
+                  {/* Branch Header + Edit/Delete */}
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+                    {isEditingThisBranch ? (
+                      <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={editingBranchTitle}
+                          onChange={(e) => setEditingBranchTitle(e.target.value)}
+                          dir={isCurrentEngStem ? 'ltr' : 'rtl'}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-500 text-xs sm:text-sm font-bold text-slate-900 dark:text-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          aria-label="حفظ اسم الفرع"
+                          onClick={() => {
+                            const clean = editingBranchTitle.trim();
+                            if (!clean) return;
+                            onSetSubjectBranches(
+                              selectedSubjectId,
+                              currentSubject.branches.map((b) =>
+                                b.id === branch.id ? { ...b, title: clean } : b
+                              )
+                            );
+                            setEditingBranchId(null);
+                            setManualNotice(`تم تعديل اسم الفرع إلى "${clean}".`);
+                          }}
+                          className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-500"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="إلغاء تعديل الفرع"
+                          onClick={() => setEditingBranchId(null)}
+                          className="p-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="min-w-0 flex items-center gap-2">
+                          <h3
+                            dir={isCurrentEngStem ? 'ltr' : 'rtl'}
+                            className="text-sm font-bold text-indigo-600 dark:text-indigo-400 truncate"
+                          >
+                            {branch.title}
+                          </h3>
+                          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                            ({branch.lessons.length})
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`تعديل الفرع ${branch.title}`}
+                            onClick={() => {
+                              setEditingBranchId(branch.id);
+                              setEditingBranchTitle(branch.title);
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-500 hover:bg-indigo-500/10 transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`حذف الفرع ${branch.title}`}
+                            onClick={() => {
+                              onSetSubjectBranches(
+                                selectedSubjectId,
+                                currentSubject.branches.filter((b) => b.id !== branch.id)
+                              );
+                              setManualNotice(`تم حذف فرع "${branch.title}".`);
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Lessons inside branch */}
+                  {branch.lessons.length > 0 && (
+                    <ul className="space-y-1.5">
+                      {branch.lessons.map((lesson) => {
+                        const isEditingThisLesson =
+                          editingLessonTarget?.branchId === branch.id &&
+                          editingLessonTarget?.lessonId === lesson.id;
+
+                        return (
+                          <li
+                            key={lesson.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs"
+                          >
+                            {isEditingThisLesson ? (
+                              <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                                <input
+                                  type="text"
+                                  value={editingLessonTarget.title}
+                                  onChange={(e) =>
+                                    setEditingLessonTarget({
+                                      ...editingLessonTarget,
+                                      title: e.target.value,
+                                    })
+                                  }
+                                  dir={isCurrentEngStem ? 'ltr' : 'rtl'}
+                                  className="flex-1 min-w-0 px-2 py-1 rounded bg-slate-50 dark:bg-slate-950 border border-indigo-500 text-xs text-slate-900 dark:text-white focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label="حفظ عنوان الدرس"
+                                  onClick={() => {
+                                    const clean = editingLessonTarget.title.trim();
+                                    if (!clean) return;
+                                    onSetSubjectBranches(
+                                      selectedSubjectId,
+                                      currentSubject.branches.map((b) =>
+                                        b.id !== branch.id
+                                          ? b
+                                          : {
+                                              ...b,
+                                              lessons: b.lessons.map((l) =>
+                                                l.id === lesson.id ? { ...l, title: clean } : l
+                                              ),
+                                            }
+                                      )
+                                    );
+                                    setEditingLessonTarget(null);
+                                  }}
+                                  className="p-1 rounded bg-emerald-600 text-white hover:bg-emerald-500"
+                                >
+                                  <Check className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="إلغاء تعديل الدرس"
+                                  onClick={() => setEditingLessonTarget(null)}
+                                  className="p-1 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span
+                                  dir={isCurrentEngStem ? 'ltr' : 'rtl'}
+                                  className={`truncate flex-1 ${isCurrentEngStem ? 'text-right' : ''} ${
+                                    lesson.completed
+                                      ? 'line-through text-slate-400 dark:text-slate-500'
+                                      : 'text-slate-700 dark:text-slate-200'
+                                  }`}
+                                >
+                                  {lesson.title}
+                                </span>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {onLaunchStudyRoom && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onLaunchStudyRoom({
+                                          subjectId: currentSubject.id,
+                                          branchTitle: branch.title,
+                                          lessonTitle: lesson.title,
+                                          modeId: 'detailed',
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10"
+                                    >
+                                      <BookOpen className="w-3 h-3" />
+                                      <span>ذاكر</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    aria-label={`تعديل الدرس ${lesson.title}`}
+                                    onClick={() =>
+                                      setEditingLessonTarget({
+                                        branchId: branch.id,
+                                        lessonId: lesson.id,
+                                        title: lesson.title,
+                                      })
+                                    }
+                                    className="p-1 rounded text-slate-400 hover:text-indigo-500 hover:bg-indigo-500/10"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`حذف الدرس ${lesson.title}`}
+                                    onClick={() => {
+                                      onSetSubjectBranches(
+                                        selectedSubjectId,
+                                        currentSubject.branches.map((b) =>
+                                          b.id !== branch.id
+                                            ? b
+                                            : {
+                                                ...b,
+                                                lessons: b.lessons.filter(
+                                                  (l) => l.id !== lesson.id
+                                                ),
+                                              }
+                                        )
+                                      );
+                                    }}
+                                    className="p-1 rounded text-slate-400 hover:text-red-500 hover:bg-red-500/10"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+
+                  {/* Add Lesson Input inside branch */}
+                  <div className="flex items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      aria-label={`أضف درساً إلى ${branch.title}`}
+                      value={lessonDraft}
+                      onChange={(e) =>
+                        setNewLessonDrafts((prev) => ({
+                          ...prev,
+                          [branch.id]: e.target.value,
+                        }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const clean = lessonDraft.trim();
+                          if (!clean) return;
+                          onSetSubjectBranches(
+                            selectedSubjectId,
+                            currentSubject.branches.map((b) =>
+                              b.id !== branch.id
+                                ? b
+                                : {
+                                    ...b,
+                                    lessons: [
+                                      ...b.lessons,
+                                      {
+                                        id: `lesson_${Date.now()}_${Math.random()
+                                          .toString(36)
+                                          .slice(2, 6)}`,
+                                        title: clean,
+                                        completed: false,
+                                      },
+                                    ],
+                                  }
+                            )
+                          );
+                          setNewLessonDrafts((prev) => ({ ...prev, [branch.id]: '' }));
+                        }
+                      }}
+                      dir={isCurrentEngStem ? 'ltr' : 'rtl'}
+                      placeholder={
+                        isCurrentEngStem
+                          ? 'Add lesson to this branch...'
+                          : 'أضف درساً جديداً تحت هذا الفرع...'
+                      }
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clean = lessonDraft.trim();
+                        if (!clean) return;
+                        onSetSubjectBranches(
+                          selectedSubjectId,
+                          currentSubject.branches.map((b) =>
+                            b.id !== branch.id
+                              ? b
+                              : {
+                                  ...b,
+                                  lessons: [
+                                    ...b.lessons,
+                                    {
+                                      id: `lesson_${Date.now()}_${Math.random()
+                                        .toString(36)
+                                        .slice(2, 6)}`,
+                                      title: clean,
+                                      completed: false,
+                                    },
+                                  ],
+                                }
+                          )
+                        );
+                        setNewLessonDrafts((prev) => ({ ...prev, [branch.id]: '' }));
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>إضافة درس</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

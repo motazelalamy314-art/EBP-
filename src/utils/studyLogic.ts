@@ -12,6 +12,7 @@ import type {
   SubjectId,
 } from '../types/study.ts';
 import { normalizeGeminiModelId } from './aiResilience.ts';
+import { extractRelevantSourceExcerpts, normalizeSearchText } from './sourceLookup.ts';
 
 export const STORAGE_KEY = 'bacc_ai_study_hub_state_v1';
 
@@ -411,6 +412,75 @@ export function mergeExtractedCurriculum(
     });
 }
 
+export function mergeManualCurriculum(
+  existingBranches: BranchItem[],
+  importedBranches: { title: string; lessons: string[] }[]
+): BranchItem[] {
+  const result: BranchItem[] = existingBranches.map((b) => ({
+    ...b,
+    lessons: b.lessons.map((l) => ({ ...l })),
+  }));
+
+  const branchIndexByKey = new Map<string, number>();
+  result.forEach((b, idx) => {
+    branchIndexByKey.set(normalizeSearchText(b.title) || normalizeTitle(b.title), idx);
+  });
+
+  importedBranches.forEach((imp, bOffset) => {
+    const cleanBranchTitle = (imp.title || '').trim();
+    if (!cleanBranchTitle) return;
+
+    const bKey = normalizeSearchText(cleanBranchTitle) || normalizeTitle(cleanBranchTitle);
+    const existingIdx = branchIndexByKey.get(bKey);
+
+    if (existingIdx !== undefined) {
+      const targetBranch = result[existingIdx];
+      const existingLessonKeys = new Set(
+        targetBranch.lessons.map((l) => normalizeSearchText(l.title) || normalizeTitle(l.title))
+      );
+      (imp.lessons || []).forEach((rawLesson, lIdx) => {
+        const cleanLesson = (rawLesson || '').trim();
+        if (!cleanLesson) return;
+        const lKey = normalizeSearchText(cleanLesson) || normalizeTitle(cleanLesson);
+        if (!existingLessonKeys.has(lKey)) {
+          existingLessonKeys.add(lKey);
+          targetBranch.lessons.push({
+            id: `lesson_${Date.now()}_${existingIdx}_${lIdx}_${Math.random().toString(36).slice(2, 6)}`,
+            title: cleanLesson,
+            completed: false,
+          });
+        }
+      });
+    } else {
+      const seenLessons = new Set<string>();
+      const lessons = (imp.lessons || [])
+        .map((raw) => (raw || '').trim())
+        .filter((clean) => {
+          if (!clean) return false;
+          const key = normalizeSearchText(clean) || normalizeTitle(clean);
+          if (seenLessons.has(key)) return false;
+          seenLessons.add(key);
+          return true;
+        })
+        .map((lessonTitle, lIdx) => ({
+          id: `lesson_${Date.now()}_${bOffset}_${lIdx}_${Math.random().toString(36).slice(2, 6)}`,
+          title: lessonTitle,
+          completed: false,
+        }));
+
+      const newIdx = result.length;
+      branchIndexByKey.set(bKey, newIdx);
+      result.push({
+        id: `branch_${Date.now()}_${bOffset}_${Math.random().toString(36).slice(2, 6)}`,
+        title: cleanBranchTitle,
+        lessons,
+      });
+    }
+  });
+
+  return result;
+}
+
 export function buildModeSystemPrompt(params: {
   modeId: StudyModeId;
   basePersona: string;
@@ -420,6 +490,9 @@ export function buildModeSystemPrompt(params: {
   isEnglish?: boolean;
   languageSchoolMode?: boolean;
   activeSources: SourceItem[];
+  branchTitle?: string;
+  lessonTitle?: string;
+  userQuery?: string;
 }): string {
   const {
     modeId,
@@ -430,6 +503,9 @@ export function buildModeSystemPrompt(params: {
     isEnglish,
     languageSchoolMode = true,
     activeSources,
+    branchTitle,
+    lessonTitle,
+    userQuery,
   } = params;
 
   const trackLine = isEnglish
@@ -445,16 +521,30 @@ export function buildModeSystemPrompt(params: {
 
   const exceptionsRuleMarkdown = `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دائماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه جميع الحالات الشاذة، القيود (مثل القسمة على صفر، قيود المجال Domain، أو الجذور السالبة)، الاستثناءات النحوية أو العلمية، والحالات الحدية (Edge Cases) التي يقع فيها الطلاب في الامتحانات؛ وإذا كانت القاعدة مطلقة فوضح بدقة حدود تطبيقها ومتى لا تنطبق.`;
 
-  const sourcesContext =
-    activeSources.length > 0
-      ? `\n\n--- المصادر النشطة والموثوقة للمادة (${activeSources.length} مصدر) ---\nاعتمد على النصوص التالية كمصدر أساسي ورئيسي ولا تتعارض معها:\n` +
-        activeSources
-          .map(
-            (s, idx) =>
-              `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_LABELS[s.type]})]\n${s.content.slice(0, 12000)}`
-          )
-          .join('\n\n')
-      : '\n\nملاحظة: الطالب لم يفعّل مصادر مرفوعة لهذه المادة بعد، فاشرح بناءً على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) مع تذكيره بلطف في جملة قصيرة أنه يمكنه رفع مصادر المادة من قسم "مصادر المنهج" لدقة أعلى.';
+  const cleanLessonTarget = (lessonTitle || '').trim();
+  const cleanBranchTarget = (branchTitle || '').trim();
+
+  let sourcesContext =
+    '\n\nملاحظة: الطالب لم يفعّل مصادر مرفوعة لهذه المادة بعد، فاشرح بناءً على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) مع تذكيره بلطف في جملة قصيرة أنه يمكنه رفع مصادر المادة من قسم "مصادر المنهج" لدقة أعلى.';
+
+  if (activeSources.length > 0) {
+    const lookup = extractRelevantSourceExcerpts({
+      activeSources,
+      lessonTitle: cleanLessonTarget,
+      branchTitle: cleanBranchTarget,
+      userQuery,
+    });
+
+    const targetedDirective = cleanLessonTarget
+      ? `\nLocate the exact section covering the lesson '${cleanLessonTarget}'${
+          cleanBranchTarget ? ` under branch '${cleanBranchTarget}'` : ''
+        } within the provided source excerpts, and base your explanation/questions strictly on the content found in the source.\nحدد بدقة الجزء الخاص بشرح درس "${cleanLessonTarget}"${
+          cleanBranchTarget ? ` تحت فرع "${cleanBranchTarget}"` : ''
+        } داخل مقتطفات المصادر التالية، واجعل شرحك وأسئلتك معتمدة بشكل صارم على المحتوى الموجود في المصدر فقط دون الخروج عنه.\n`
+      : '\nاعتمد على النصوص التالية كمصدر أساسي ورئيسي ولا تتعارض معها:\n';
+
+    sourcesContext = `\n\n--- المصادر النشطة والموثوقة للمادة (${activeSources.length} مصدر) ---${targetedDirective}${lookup.excerptsText}`;
+  }
 
   const modeRules: Record<StudyModeId, string> = {
     detailed: `وضع الشرح: "بالتفصيل"

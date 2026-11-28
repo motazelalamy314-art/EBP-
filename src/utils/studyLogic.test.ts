@@ -13,6 +13,7 @@ import {
   hasDisallowedScriptFormatting,
   isEnglishStemSubject,
   mergeExtractedCurriculum,
+  mergeManualCurriculum,
   sanitizeSpokenScript,
   validateAndParseBackup,
 } from './studyLogic';
@@ -221,4 +222,63 @@ test('formatSecondsToClock formats MM:SS cleanly', () => {
   assert.equal(formatSecondsToClock(1500), '25:00');
   assert.equal(formatSecondsToClock(65), '01:05');
   assert.equal(formatSecondsToClock(0), '00:00');
+});
+
+test('mergeManualCurriculum adds new branches and lessons while preserving existing completion status', () => {
+  const existing = [
+    {
+      id: 'b_algebra',
+      title: 'الجبر',
+      lessons: [{ id: 'l1', title: 'الأعداد المركبة', completed: true }],
+    },
+  ];
+
+  const merged = mergeManualCurriculum(existing, [
+    { title: 'الجبر', lessons: ['الأعداد المركبة', 'المعادلات التربيعية'] },
+    { title: 'حساب المثلثات', lessons: ['الزاوية الموجهة'] },
+    { title: 'الهندسة', lessons: [] },
+  ]);
+
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].lessons.length, 2);
+  assert.equal(merged[0].lessons[0].completed, true);
+  assert.equal(merged[1].title, 'حساب المثلثات');
+  assert.equal(merged[1].lessons[0].title, 'الزاوية الموجهة');
+  assert.equal(merged[2].title, 'الهندسة');
+  assert.equal(merged[2].lessons.length, 0);
+});
+
+test('buildModeSystemPrompt embeds exact lesson/branch source lookup directive and deep excerpt', () => {
+  const longFiller = 'صفحة تمهيدية عن أساسيات الحساب.\n'.repeat(600);
+  const targetSection =
+    '\n--- صفحة 30 ---\nLesson: Complex Numbers\nImaginary unit i satisfies i^2 = -1.\n';
+
+  const prompt = buildModeSystemPrompt({
+    modeId: 'script',
+    basePersona: 'معلم مصري',
+    subjectNameAr: 'Mathematics',
+    subjectId: 'math',
+    languageSchoolMode: true,
+    branchTitle: 'Algebra',
+    lessonTitle: 'Complex Numbers',
+    activeSources: [
+      {
+        id: 'src_math',
+        subjectId: 'math',
+        title: 'Official Math Book',
+        type: 'ministry_book',
+        content: `${longFiller}${targetSection}`,
+        charCount: longFiller.length + targetSection.length,
+        active: true,
+        createdAt: '2026-11-28',
+      },
+    ],
+  });
+
+  assert.ok(
+    prompt.includes(
+      "Locate the exact section covering the lesson 'Complex Numbers' under branch 'Algebra' within the provided source excerpts, and base your explanation/questions strictly on the content found in the source."
+    )
+  );
+  assert.ok(prompt.includes('Imaginary unit i satisfies i^2 = -1.'));
 });
