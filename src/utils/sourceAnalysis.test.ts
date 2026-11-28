@@ -85,6 +85,8 @@ test('buildDeepCurriculumPrompt enforces strict English branch/lesson names for 
   assert.ok(prompt.includes('1 من 2'));
   assert.ok(prompt.includes('باللغة الإنجليزية الأكاديمية فقط'));
   assert.ok(prompt.includes('Unit 1: Complex Numbers'));
+  assert.ok(prompt.includes('محلل فهرس صارم'));
+  assert.ok(prompt.includes('ممنوع منعاً باتاً'));
 });
 
 test('safeParseAiJson parses markdown-fenced JSON responses cleanly', () => {

@@ -71,6 +71,7 @@ async function callGeminiDirect(params: {
   responseMimeType?: string;
   responseSchema?: Record<string, unknown>;
   thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+  temperature?: number;
 }): Promise<string> {
   const {
     apiKey,
@@ -80,6 +81,7 @@ async function callGeminiDirect(params: {
     responseMimeType,
     responseSchema,
     thinkingLevel,
+    temperature,
   } = params;
 
   const cleanKey = apiKey.trim();
@@ -104,6 +106,9 @@ async function callGeminiDirect(params: {
   }
 
   const generationConfig: Record<string, unknown> = {};
+  if (typeof temperature === 'number') {
+    generationConfig.temperature = temperature;
+  }
   if (responseMimeType) {
     generationConfig.responseMimeType = responseMimeType;
   }
@@ -198,6 +203,7 @@ async function callOpenAiCompatible(params: {
   systemInstruction: string;
   userContent: string | Array<Record<string, unknown>>;
   jsonMode?: boolean;
+  temperature?: number;
 }): Promise<string> {
   const cleanUrl = validateExternalOpenAiUrl(params.baseUrl);
   const key = params.apiKey.trim();
@@ -212,6 +218,9 @@ async function callOpenAiCompatible(params: {
       { role: 'user', content: params.userContent },
     ],
   };
+  if (typeof params.temperature === 'number') {
+    body.temperature = params.temperature;
+  }
   if (params.jsonMode) {
     body.response_format = { type: 'json_object' };
   }
@@ -241,7 +250,8 @@ async function callOllamaChat(
   systemInstruction: string,
   userPrompt: string,
   jsonMode = false,
-  imagesBase64?: string[]
+  imagesBase64?: string[],
+  temperature?: number
 ): Promise<string> {
   const base = (settings.ollamaBaseUrl || 'http://localhost:11434').replace(/\/+$/, '');
   const model = settings.customModelId.trim() || settings.modelId || 'llama3.2';
@@ -261,6 +271,7 @@ async function callOllamaChat(
       model,
       stream: false,
       format: jsonMode ? 'json' : undefined,
+      options: typeof temperature === 'number' ? { temperature } : undefined,
       messages: [
         { role: 'system', content: systemInstruction },
         userMsg,
@@ -687,9 +698,11 @@ export async function extractCurriculumFromSources(params: {
     });
     const raw = await callOllamaChat(
       settings,
-      `أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي موجز للمصدر","coverageAssessment":"تقييم التغطية","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["درس 1","درس 2"]}]}. ${requireEnglishTitles ? 'All branch titles and lesson names MUST be in academic English only.' : ''}`,
+      `أنت محلل فهرس صارم (Strict TOC Parser). استخرج فقط الفروع/الوحدات الرئيسية العليا كما وردت في فهرس المصدر دون تقسيم العناوين الفرعية أو التدريبات أو المراجعات إلى فروع مستقلة، وضع الدروس بدقة تحت فرعها الأب وبنفس الترتيب. أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي موجز للمصدر","coverageAssessment":"تقييم التغطية","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["درس 1","درس 2"]}]}. ${requireEnglishTitles ? 'All branch titles and lesson names MUST be in academic English only.' : ''}`,
       prompt,
-      true
+      true,
+      undefined,
+      0.1
     );
     const parsed = safeParseAiJson<{
       summary?: string;
@@ -746,9 +759,10 @@ export async function extractCurriculumFromSources(params: {
         baseUrl: settings.openAiBaseUrl || '',
         apiKey: settings.openAiApiKey || '',
         model,
-        systemInstruction: `أنت محلل مناهج تعليمية خبير لنظام البكالوريا المصرية. ${englishRule} أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`,
+        systemInstruction: `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية. التزم حصرياً بالفروع أو الوحدات الرئيسية العليا الواردة في فهرس المصدر فقط، ولا تقسم الموضوعات الفرعية أو التدريبات أو المراجعات إلى فروع جديدة. ضع كل درس تحت فرعه الأب الدقيق بنفس العنوان والترتيب الأصلي. ${englishRule} أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`,
         userContent: prompt,
         jsonMode: true,
+        temperature: 0.1,
       });
       chunkOutputs.push(
         safeParseAiJson<RawChunkAnalysis>(raw, {
@@ -763,11 +777,11 @@ export async function extractCurriculumFromSources(params: {
   } else {
     const apiKey = getRequiredGeminiKey(settings);
     const branchTitleDesc = requireEnglishTitles
-      ? 'Academic branch or unit title strictly in English (e.g., "Unit 1: Algebra & Equations", "Trigonometry", "Aquatic Ecosystem", "Python Fundamentals"). Never use Arabic.'
-      : 'اسم الفرع الأكاديمي أو الوحدة الرئيسية المستخرجة من المصدر بدون أرقام صفحات';
+      ? 'Exact top-level Branch or Unit title from the source Table of Contents strictly in English (e.g., "Unit 1: Algebra & Equations", "Trigonometry", "Aquatic Ecosystem", "Python Fundamentals"). Never create top-level branches from sub-topics, exercises, or revisions.'
+      : 'عنوان الفرع أو الوحدة الرئيسية العليا فقط كما وردت في فهرس المصدر بدون أرقام صفحات، ودون تحويل العناوين الفرعية أو التمارين أو المراجعات إلى فروع مستقلة';
     const lessonDesc = requireEnglishTitles
-      ? 'Exact list of lessons/topics inside this branch strictly in English (e.g., "Complex Numbers", "Quadratic Equations"). Never use Arabic or page numbers.'
-      : 'قائمة الدروس الفعلية داخل هذا الفرع كما وردت في المصدر بدون أرقام صفحات';
+      ? 'Exact ordered list of individual lessons/topics belonging strictly under this parent branch in English (preserving original order, without page numbers).'
+      : 'قائمة الدروس/الموضوعات الفردية التابعة بدقة لهذا الفرع الأب كما وردت في المصدر وبنفس ترتيبها وعناوينها الدقيقة بدون أرقام صفحات';
 
     const schema = {
       type: 'OBJECT',
@@ -813,8 +827,17 @@ export async function extractCurriculumFromSources(params: {
     };
 
     const systemInstruction = requireEnglishTitles
-      ? `أنت خبير تحليل مناهج البكالوريا المصرية (مدارس اللغات - Language Schools). التزم حصرياً بالمصادر المقدمة، وافحص الفهرس والوحدات والدروس بعمق لاستخراج البنية الكاملة للمنهج والمفاهيم الأساسية. قاعدة صارمة: يجب كتابة جميع قيم branches[].title و branches[].lessons[] باللغة الإنجليزية الأكاديمية فقط (ترجم أي عناوين عربية إلى مصطلحها الإنجليزي العلمي المعتمد في مدارس اللغات المصرية).`
-      : `أنت خبير تحليل مناهج البكالوريا المصرية. التزم حصرياً بالمصادر المقدمة، وافحص الفهرس والوحدات والدروس بعمق لاستخراج البنية الكاملة للمنهج والمفاهيم الأساسية والتوصيات التعليمية دون اختراع أو إسقاط.`;
+      ? `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية (مدارس اللغات - Language Schools) ولست مبدعاً لتقسيمات جديدة.
+التزم حرفياً بالتالي:
+1. استخرج فقط الفروع أو الوحدات الرئيسية العليا (Top-level Branches/Units) المذكورة صراحةً في فهرس المصدر أو عناوين الوحدات الكبرى. إذا كان الفهرس يضم 4 وحدات/فروع مثلاً، فأرجع تلك الوحدات الـ 4 فقط.
+2. ممنوع تقسيم الموضوعات الفرعية أو التدريبات أو المراجعات أو العناوين الثانوية إلى فروع رئيسية مستقلة.
+3. ضع جميع الدروس بدقة تحت فرعها الأب الصحيح بنفس ترتيبها الأصلي في المصدر.
+4. قاعدة لغة صارمة: يجب كتابة جميع قيم branches[].title و branches[].lessons[] باللغة الإنجليزية الأكاديمية فقط (مع الحفاظ على العناوين الإنجليزية الدقيقة أو ترجمة العناوين العربية إلى مصطلحها الإنجليزي العلمي المعتمد في مدارس اللغات المصرية).`
+      : `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية ولست مبدعاً لتقسيمات جديدة.
+التزم حرفياً بالتالي:
+1. استخرج فقط الفروع أو الوحدات الرئيسية العليا (Top-level Branches/Units) المذكورة صراحةً في فهرس المصدر أو عناوين الوحدات الكبرى. إذا احتوى المصدر على 4 وحدات/فروع مثلاً، فأرجع تلك الفروع الـ 4 فقط دون زيادة.
+2. ممنوع منعاً باتاً تقسيم الموضوعات الفرعية أو التدريبات أو المراجعات أو العناوين الثانوية إلى فروع رئيسية جديدة.
+3. ضع جميع الدروس بدقة تحت فرعها الأب الصحيح مع الحفاظ على عناوينها الدقيقة (عربي أو إنجليزي) وبنفس ترتيبها الأصلي في المصدر دون اختراع أو حذف.`;
 
     const concurrency = 3;
     const resultsArray: RawChunkAnalysis[] = new Array(chunks.length);
@@ -848,6 +871,7 @@ export async function extractCurriculumFromSources(params: {
               parts: [{ text: prompt }],
               responseMimeType: 'application/json',
               responseSchema: schema,
+              temperature: 0.1,
               thinkingLevel:
                 activeModel.startsWith('gemini-4')
                   ? 'MEDIUM'
