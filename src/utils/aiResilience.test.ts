@@ -169,9 +169,9 @@ test('normalizeGeminiModelId replaces empty or deprecated models (including 2.5)
   assert.equal(normalizeGeminiModelId('gemini-2.5-pro'), 'gemini-3.8-flash');
   assert.equal(normalizeGeminiModelId('gemini-pro'), 'gemini-3.8-flash');
   assert.equal(normalizeGeminiModelId('gemini-3.8-flash'), 'gemini-3.8-flash');
+  assert.equal(normalizeGeminiModelId('gemini-4-hydrogen'), 'gemini-4-hydrogen');
   assert.equal(normalizeGeminiModelId('gemini-3.1-flash-lite'), 'gemini-3.1-flash-lite');
   assert.equal(normalizeGeminiModelId('gemini-3-flash-preview'), 'gemini-3-flash-preview');
-  assert.equal(normalizeGeminiModelId('gemini-3.1-pro-preview'), 'gemini-3.1-pro-preview');
 });
 
 test('buildGeminiGenerateUrl sends ALL Gemini keys (AQ. and AIza) to generativelanguage.googleapis.com v1beta', () => {

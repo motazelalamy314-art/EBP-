@@ -185,10 +185,10 @@ export const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
 };
 
 export const GEMINI_MODELS = [
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (الافتراضي — سريع ومستقر)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Default — فائق السرعة ومستقر)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (متوازن للشرح التفصيلي)' },
   { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite (فائق السرعة للـ OCR والتحليل)' },
   { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview (تجريبي سريع)' },
-  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview (تحليل واستنتاج متقدم)' },
 ];
 
 export const OPENAI_PRESETS: Record<
