@@ -16,11 +16,13 @@ import type {
 import {
   STORAGE_KEY,
   createInitialState,
+  getSubjectDisplayName,
   getTodayDateString,
   mergeExtractedCurriculum,
   validateAndParseBackup,
 } from './utils/studyLogic';
 import { Sidebar } from './components/Sidebar';
+import { LessonVerificationModal } from './components/LessonVerificationModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { StudyRoomPage } from './pages/StudyRoomPage';
 import { SourcesHubPage } from './pages/SourcesHubPage';
@@ -47,6 +49,11 @@ export default function App() {
   const [activePage, setActivePage] = useState<PageId>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [studyPrefill, setStudyPrefill] = useState<StudyContextPrefill | null>(null);
+  const [verificationTarget, setVerificationTarget] = useState<{
+    subjectId: SubjectId;
+    branchId: string;
+    lessonId: string;
+  } | null>(null);
 
   // Attach dedicated JavaScript interactive card border & hover controller
   useEffect(() => {
@@ -72,8 +79,8 @@ export default function App() {
     }
   }, [state.settings.theme]);
 
-  const handleToggleLesson = useCallback(
-    (subjectId: SubjectId, branchId: string, lessonId: string) => {
+  const setLessonCompletionState = useCallback(
+    (subjectId: SubjectId, branchId: string, lessonId: string, completed: boolean) => {
       setState((prev) => ({
         ...prev,
         subjects: prev.subjects.map((sub) =>
@@ -87,9 +94,7 @@ export default function App() {
                     : {
                         ...branch,
                         lessons: branch.lessons.map((lesson) =>
-                          lesson.id !== lessonId
-                            ? lesson
-                            : { ...lesson, completed: !lesson.completed }
+                          lesson.id !== lessonId ? lesson : { ...lesson, completed }
                         ),
                       }
                 ),
@@ -98,6 +103,23 @@ export default function App() {
       }));
     },
     []
+  );
+
+  const handleToggleLesson = useCallback(
+    (subjectId: SubjectId, branchId: string, lessonId: string) => {
+      const subject = state.subjects.find((s) => s.id === subjectId);
+      const branch = subject?.branches.find((b) => b.id === branchId);
+      const lesson = branch?.lessons.find((l) => l.id === lessonId);
+      if (!lesson) return;
+
+      if (!lesson.completed) {
+        setVerificationTarget({ subjectId, branchId, lessonId });
+        return;
+      }
+
+      setLessonCompletionState(subjectId, branchId, lessonId, false);
+    },
+    [state.subjects, setLessonCompletionState]
   );
 
   const handleChangeEnglishTrack = useCallback((track: EnglishTrack) => {
@@ -376,6 +398,46 @@ export default function App() {
           )}
         </div>
       </main>
+
+      {(() => {
+        if (!verificationTarget) return null;
+        const targetSubject = state.subjects.find(
+          (s) => s.id === verificationTarget.subjectId
+        );
+        const targetBranch = targetSubject?.branches.find(
+          (b) => b.id === verificationTarget.branchId
+        );
+        const targetLesson = targetBranch?.lessons.find(
+          (l) => l.id === verificationTarget.lessonId
+        );
+        if (!targetSubject || !targetBranch || !targetLesson) return null;
+
+        const languageSchoolMode = state.settings.languageSchoolMode ?? true;
+        const subjectName = getSubjectDisplayName(targetSubject, languageSchoolMode);
+        const subjectActiveSources = state.sources.filter(
+          (s) => s.subjectId === targetSubject.id && s.active
+        );
+
+        return (
+          <LessonVerificationModal
+            settings={state.settings}
+            subjectId={targetSubject.id}
+            subjectName={subjectName}
+            branchTitle={targetBranch.title}
+            lessonTitle={targetLesson.title}
+            activeSources={subjectActiveSources}
+            onClose={() => setVerificationTarget(null)}
+            onPassed={() =>
+              setLessonCompletionState(
+                verificationTarget.subjectId,
+                verificationTarget.branchId,
+                verificationTarget.lessonId,
+                true
+              )
+            }
+          />
+        );
+      })()}
     </div>
   );
 }

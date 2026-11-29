@@ -3,6 +3,7 @@ import type {
   QuizQuestion,
   ScheduleDay,
   SourceAnalysisReport,
+  SourceItem,
   StudyModeId,
   SubjectId,
 } from '../types/study';
@@ -10,6 +11,7 @@ import type { OcrImagePayload } from './pdfExtractor';
 import {
   OFFICIAL_SUBJECTS,
   STUDY_MODES,
+  getSourceLevel,
   isEnglishStemSubject,
   sanitizeSpokenScript,
 } from './studyLogic';
@@ -21,6 +23,7 @@ import {
   splitSourceIntoChunks,
   type ExtractedBranch,
 } from './sourceAnalysis';
+import { extractRelevantSourceExcerpts } from './sourceLookup';
 import {
   DEFAULT_GEMINI_MODEL,
   buildGeminiGenerateUrl,
@@ -656,6 +659,184 @@ export async function generateStudyContent(params: {
 
   const text = modeId === 'script' ? sanitizeSpokenScript(rawText) : rawText;
   return { text };
+}
+
+export async function generateLessonVerificationQuiz(params: {
+  settings: AppSettings;
+  subjectId: SubjectId;
+  subjectNameAr: string;
+  branchTitle: string;
+  lessonTitle: string;
+  activeSources: SourceItem[];
+  languageSchoolMode?: boolean;
+}): Promise<{
+  questions: QuizQuestion[];
+  usedSourcesCount: number;
+  matchedExcerptsCount: number;
+}> {
+  const {
+    settings,
+    subjectId,
+    subjectNameAr,
+    branchTitle,
+    lessonTitle,
+    activeSources,
+    languageSchoolMode = true,
+  } = params;
+
+  const isEngStem = isEnglishStemSubject(subjectId, languageSchoolMode);
+  const lookup = extractRelevantSourceExcerpts({
+    activeSources,
+    lessonTitle,
+    branchTitle,
+    maxTotalChars: 20000,
+  });
+
+  const levelSummary =
+    activeSources.length > 0
+      ? Array.from(new Set(activeSources.map((s) => getSourceLevel(s)))).join(' / ')
+      : '';
+
+  const languageDirective = isEngStem
+    ? 'قاعدة مدارس اللغات (Language Schools): اكتب نص الأسئلة والاختيارات والمصطلحات العلمية/الرياضية/البرمجية باللغة الإنجليزية الأكاديمية، بينما اكتب حقل التفسير (explanation) بالعامية المصرية الواضحة مع الحفاظ على المصطلحات بالإنجليزية.'
+    : 'اكتب الأسئلة والاختيارات بلغة المادة الرسمية الدقيقة، واكتب حقل التفسير (explanation) بالعامية المصرية الواضحة والمختصرة.';
+
+  const sourceBlock =
+    activeSources.length > 0
+      ? `\n\n--- مقتطفات المصادر المرجعية المفعّلة للمادة (${activeSources.length} مصدر · مستوى: ${levelSummary}) ---\nLocate the exact section covering the lesson '${lessonTitle}'${
+          branchTitle ? ` under branch '${branchTitle}'` : ''
+        } within the provided source excerpts, and base all 10 verification questions strictly on the content found in the source:\n${lookup.excerptsText}`
+      : `\n\nملاحظة: لا توجد مصادر مرفوعة مفعّلة حالياً، فاعتمد على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) لدرس "${lessonTitle}".`;
+
+  const systemInstruction = `أنت واضع اختبارات خبير لنظام البكالوريا المصرية (الصف الأول الثانوي).
+مهمتك: إنشاء اختبار تحقق إلزامي مكوّن من 10 أسئلة اختيار من متعدد (10 questions EXACTLY) لقياس إتقان الطالب للدرس المحدد قبل السماح له بتعليمه كمكتمل.
+القواعد:
+1. أنشئ 10 أسئلة بالضبط متدرجة الصعوبة (4 سهل "easy"، 4 متوسط "medium"، 2 مستويات تفكير عليا "hard") تدور حصراً حول درس "${lessonTitle}"${
+    branchTitle ? ` ضمن فرع "${branchTitle}"` : ''
+  } لمادة "${subjectNameAr}".
+2. لكل سؤال 4 اختيارات دقيقة (options) وإجابة واحدة صحيحة فقط (correctIndex من 0 إلى 3) وشرح/تصحيح مختصر وواضح (explanation) يوضح سبب صحة الإجابة.
+3. ${languageDirective}${sourceBlock}`;
+
+  const userPrompt = `أنشئ الآن 10 أسئلة اختيار من متعدد بالضبط لاجتياز درس "${lessonTitle}" (${branchTitle} - ${subjectNameAr}). أعد JSON فقط بالشكل المطلوب.`;
+
+  type RawQuizPayload = {
+    questions?: Array<{
+      question?: string;
+      options?: string[];
+      correctIndex?: number;
+      difficulty?: string;
+      explanation?: string;
+    }>;
+  };
+
+  let rawQuestions: NonNullable<RawQuizPayload['questions']> = [];
+
+  if (settings.provider === 'ollama') {
+    const raw = await callOllamaChat(
+      settings,
+      systemInstruction,
+      `${userPrompt}\n{"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]}`,
+      true
+    );
+    const parsed = safeParseAiJson<RawQuizPayload>(raw, { questions: [] });
+    rawQuestions = parsed.questions || [];
+  } else if (settings.provider === 'openai_compatible') {
+    const model = resolveEffectiveModel(settings);
+    const raw = await callOpenAiCompatible({
+      baseUrl: settings.openAiBaseUrl || '',
+      apiKey: settings.openAiApiKey || '',
+      model,
+      systemInstruction,
+      userContent: `${userPrompt}\n{"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]}`,
+      jsonMode: true,
+    });
+    const parsed = safeParseAiJson<RawQuizPayload>(raw, { questions: [] });
+    rawQuestions = parsed.questions || [];
+  } else {
+    const model = resolveEffectiveModel(settings);
+    const apiKey = getRequiredGeminiKey(settings);
+    const quizSchema = {
+      type: 'OBJECT',
+      properties: {
+        questions: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              question: { type: 'STRING' },
+              options: {
+                type: 'ARRAY',
+                items: { type: 'STRING' },
+              },
+              correctIndex: { type: 'INTEGER' },
+              difficulty: { type: 'STRING' },
+              explanation: { type: 'STRING' },
+            },
+            required: ['question', 'options', 'correctIndex', 'difficulty', 'explanation'],
+          },
+        },
+      },
+      required: ['questions'],
+    };
+
+    const { result: raw } = await callGeminiWithDirectFallback({
+      primaryModel: model,
+      fallbackModel: DEFAULT_GEMINI_MODEL,
+      maxAttempts: 2,
+      timeoutMs: 28000,
+      operation: (activeModel) =>
+        callGeminiDirect({
+          apiKey,
+          model: activeModel,
+          systemInstruction,
+          parts: [{ text: userPrompt }],
+          responseMimeType: 'application/json',
+          responseSchema: quizSchema,
+          thinkingLevel:
+            activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
+              ? 'LOW'
+              : undefined,
+        }),
+    });
+
+    const parsed = safeParseAiJson<RawQuizPayload>(raw || '{"questions":[]}', {
+      questions: [],
+    });
+    rawQuestions = parsed.questions || [];
+  }
+
+  const questions: QuizQuestion[] = rawQuestions
+    .filter((q) => q && typeof q.question === 'string' && q.question.trim().length > 0)
+    .slice(0, 10)
+    .map((q, idx) => ({
+      id: idx + 1,
+      question: (q.question || '').trim(),
+      options:
+        Array.isArray(q.options) && q.options.length >= 2
+          ? q.options.slice(0, 4).map((o) => String(o).trim())
+          : ['أ', 'ب', 'ج', 'د'],
+      correctIndex:
+        typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+          ? q.correctIndex
+          : 0,
+      difficulty:
+        q.difficulty === 'hard'
+          ? 'hard'
+          : q.difficulty === 'medium'
+            ? 'medium'
+            : 'easy',
+      explanation: (q.explanation || '').trim(),
+    }));
+
+  if (questions.length === 0) {
+    throw new Error('لم يتمكن الذكاء الاصطناعي من توليد أسئلة اختبار الإتمام. حاول مرة أخرى.');
+  }
+
+  return {
+    questions,
+    usedSourcesCount: activeSources.length,
+    matchedExcerptsCount: lookup.matchedCount,
+  };
 }
 
 export async function extractCurriculumFromSources(params: {

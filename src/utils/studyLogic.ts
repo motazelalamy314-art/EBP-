@@ -717,6 +717,61 @@ export function formatQuizBankToMarkdown(
   return lines.join('\n');
 }
 
+export const LESSON_QUIZ_PASS_PERCENT = 70;
+
+export interface VerificationWrongItem {
+  questionId: number;
+  question: string;
+  chosenText: string;
+  correctText: string;
+  explanation: string;
+}
+
+export interface VerificationQuizEvaluation {
+  total: number;
+  correct: number;
+  percent: number;
+  passed: boolean;
+  wrongItems: VerificationWrongItem[];
+}
+
+export function evaluateVerificationQuiz(
+  questions: QuizQuestion[],
+  userAnswers: Record<number, number>,
+  passPercentThreshold = LESSON_QUIZ_PASS_PERCENT
+): VerificationQuizEvaluation {
+  const total = questions.length;
+  let correct = 0;
+  const wrongItems: VerificationWrongItem[] = [];
+
+  for (const q of questions) {
+    const chosenIdx = userAnswers[q.id];
+    if (chosenIdx === q.correctIndex) {
+      correct += 1;
+    } else {
+      wrongItems.push({
+        questionId: q.id,
+        question: q.question,
+        chosenText:
+          typeof chosenIdx === 'number' && q.options[chosenIdx]
+            ? q.options[chosenIdx]
+            : 'لم يتم الاختيار',
+        correctText: q.options[q.correctIndex] || '',
+        explanation: q.explanation || '',
+      });
+    }
+  }
+
+  const percent = total === 0 ? 0 : Math.round((correct / total) * 100);
+  return {
+    total,
+    correct,
+    percent,
+    passed: total > 0 && percent >= passPercentThreshold,
+    wrongItems,
+  };
+}
+
 export function validateAndParseBackup(rawJson: string): AppState {
   const parsed = JSON.parse(rawJson) as Partial<AppState>;
   if (!parsed || typeof parsed !== 'object') {

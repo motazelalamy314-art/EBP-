@@ -7,6 +7,8 @@ import {
   calculateDailyStreak,
   calculateDashboardKPIs,
   createInitialState,
+  evaluateVerificationQuiz,
+  LESSON_QUIZ_PASS_PERCENT,
   formatSecondsToClock,
   getSubjectDisplayDescription,
   getSubjectDisplayName,
@@ -329,4 +331,49 @@ test('source level tags (O-Level vs A-Level) persist through backup restore and 
   assert.ok(prompt.includes('O-Level'));
   assert.ok(prompt.includes('A-Level'));
   assert.ok(prompt.includes('مستوى: A-Level (مستوى رفيع / متقدم)'));
+});
+
+test('evaluateVerificationQuiz passes at >=70% and blocks completion below 70% with wrong-answer corrections', () => {
+  const questions = Array.from({ length: 10 }, (_, idx) => ({
+    id: idx + 1,
+    question: `Question ${idx + 1}`,
+    options: ['A', 'B', 'C', 'D'],
+    correctIndex: 1,
+    difficulty: 'medium' as const,
+    explanation: `Correction explanation ${idx + 1}`,
+  }));
+
+  const passingAnswers: Record<number, number> = {};
+  questions.forEach((q, idx) => {
+    passingAnswers[q.id] = idx < 7 ? 1 : 0; // 7/10 = 70%
+  });
+
+  const passedEval = evaluateVerificationQuiz(
+    questions,
+    passingAnswers,
+    LESSON_QUIZ_PASS_PERCENT
+  );
+  assert.equal(passedEval.correct, 7);
+  assert.equal(passedEval.total, 10);
+  assert.equal(passedEval.percent, 70);
+  assert.equal(passedEval.passed, true);
+  assert.equal(passedEval.wrongItems.length, 3);
+  assert.equal(passedEval.wrongItems[0].correctText, 'B');
+  assert.equal(passedEval.wrongItems[0].chosenText, 'A');
+  assert.ok(passedEval.wrongItems[0].explanation.includes('Correction explanation'));
+
+  const failingAnswers: Record<number, number> = {};
+  questions.forEach((q, idx) => {
+    failingAnswers[q.id] = idx < 6 ? 1 : 2; // 6/10 = 60%
+  });
+
+  const failedEval = evaluateVerificationQuiz(
+    questions,
+    failingAnswers,
+    LESSON_QUIZ_PASS_PERCENT
+  );
+  assert.equal(failedEval.correct, 6);
+  assert.equal(failedEval.percent, 60);
+  assert.equal(failedEval.passed, false);
+  assert.equal(failedEval.wrongItems.length, 4);
 });
