@@ -299,9 +299,18 @@ export default function App() {
         >
           <Menu className="w-5 h-5" />
         </button>
-        <span className="text-sm font-bold text-slate-900 dark:text-white whitespace-nowrap">
-          منصة البكالوريا الذكية
-        </span>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-9 h-8 rounded-lg bg-[#070b19] overflow-hidden flex items-center justify-center shrink-0">
+            <img
+              src="/assets/aistudio/logo11_67fd04e8.png"
+              alt="شعار MERIDIAN"
+              className="w-full h-full object-contain scale-[1.65]"
+            />
+          </div>
+          <span className="text-sm font-bold text-slate-900 dark:text-white whitespace-nowrap truncate">
+            MERIDIAN · منصة البكالوريا الذكية
+          </span>
+        </div>
         <div className="w-9" />
       </header>
 

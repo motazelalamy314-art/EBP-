@@ -6,7 +6,6 @@ import {
   CalendarClock,
   BookmarkCheck,
   Settings,
-  GraduationCap,
   X,
 } from 'lucide-react';
 import type { PageId } from '../types/study';
@@ -51,15 +50,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Brand Header */}
       <div className="flex items-center justify-between px-5 py-5 border-b border-slate-200 dark:border-slate-800">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
-            <GraduationCap className="w-5 h-5" />
+          <div className="w-12 h-11 rounded-xl bg-[#070b19] overflow-hidden flex items-center justify-center shrink-0">
+            <img
+              src="/assets/aistudio/logo11_67fd04e8.png"
+              alt="شعار MERIDIAN"
+              className="w-full h-full object-contain scale-[1.65]"
+            />
           </div>
           <div className="min-w-0">
-            <div className="text-base font-bold text-slate-900 dark:text-white truncate">
-              منصة البكالوريا الذكية
+            <div
+              dir="ltr"
+              className="text-base font-extrabold tracking-wide text-slate-900 dark:text-white truncate text-right"
+            >
+              MERIDIAN
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Bacc-AI · أولى ثانوي
+              منصة البكالوريا الذكية · أولى ثانوي
             </div>
           </div>
         </div>
