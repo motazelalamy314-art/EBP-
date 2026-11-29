@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpenCheck,
   Copy,
@@ -28,6 +28,7 @@ import {
   formatQuizBankToMarkdown,
   getSubjectDisplayName,
   isEnglishStemSubject,
+  validateStudyRoomInput,
 } from '../utils/studyLogic';
 import { extractRelevantSourceExcerpts } from '../utils/sourceLookup';
 import { generateStudyContent } from '../utils/aiClient';
@@ -67,8 +68,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [specificPartWarning, setSpecificPartWarning] = useState<string>('');
   const [responseText, setResponseText] = useState<string>('');
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
+  const specificInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quiz interactive state
   const [quizView, setQuizView] = useState<'interactive' | 'answer_key'>('interactive');
@@ -138,19 +141,33 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const currentBranch = availableBranches.find((b) => b.title === selectedBranchTitle);
   const availableLessons = currentBranch ? currentBranch.lessons : [];
 
+  const isSpecificMode = selectedMode === 'specific';
   const activeLessonTarget = selectedLessonTitle || customTopic.trim();
 
   const sourceLookupPreview = useMemo(() => {
     if (activeSources.length === 0 || (!activeLessonTarget && !selectedBranchTitle)) {
       return null;
     }
+    const combinedQuery = [
+      isSpecificMode ? customTopic.trim() : '',
+      userQuestion.trim(),
+    ]
+      .filter(Boolean)
+      .join(' ');
     return extractRelevantSourceExcerpts({
       activeSources,
       lessonTitle: activeLessonTarget,
       branchTitle: selectedBranchTitle,
-      userQuery: userQuestion.trim(),
+      userQuery: combinedQuery,
     });
-  }, [activeSources, activeLessonTarget, selectedBranchTitle, userQuestion]);
+  }, [
+    activeSources,
+    activeLessonTarget,
+    selectedBranchTitle,
+    isSpecificMode,
+    customTopic,
+    userQuestion,
+  ]);
 
   const currentModeMeta =
     STUDY_MODES.find((m) => m.id === selectedMode) || STUDY_MODES[0];
@@ -169,22 +186,32 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const handleGenerate = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setErrorMsg('');
+    setSpecificPartWarning('');
     setSavedNotice(false);
 
-    const topicDisplay =
-      selectedLessonTitle ||
-      customTopic.trim() ||
-      selectedBranchTitle ||
-      currentSubjectDisplay;
+    const specificPartText = customTopic.trim();
+    const validation = validateStudyRoomInput({
+      modeId: selectedMode,
+      specificPart: specificPartText,
+      userQuestion,
+    });
 
-    if (currentModeMeta.requiresQuestionInput && !userQuestion.trim()) {
-      setErrorMsg(
-        selectedMode === 'qa'
-          ? 'من فضلك اكتب سؤالك في الخانة المخصصة قبل بدء الإجابة.'
-          : 'من فضلك حدد الجزء المعين الذي تريد شرحه في الخانة المخصصة.'
-      );
+    if (!validation.ok) {
+      if (validation.field === 'specificPart') {
+        setSpecificPartWarning(validation.message);
+        specificInputRef.current?.focus();
+      } else {
+        setErrorMsg(validation.message);
+      }
       return;
     }
+
+    const topicDisplay =
+      (isSpecificMode ? specificPartText : '') ||
+      selectedLessonTitle ||
+      specificPartText ||
+      selectedBranchTitle ||
+      currentSubjectDisplay;
 
     setIsLoading(true);
     setResponseText('');
@@ -205,6 +232,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         activeSources,
         branchTitle: selectedBranchTitle || undefined,
         lessonTitle: activeLessonTarget || undefined,
+        specificPart: isSpecificMode ? specificPartText : undefined,
         userQuery: userQuestion.trim() || undefined,
       });
 
@@ -212,9 +240,15 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         `المادة: ${currentSubjectDisplay}`,
         selectedBranchTitle ? `الفرع: ${selectedBranchTitle}` : '',
         selectedLessonTitle ? `الدرس: ${selectedLessonTitle}` : '',
-        customTopic.trim() ? `موضوع إضافي: ${customTopic.trim()}` : '',
+        specificPartText ? `الجزء المراد شرحه: ${specificPartText}` : '',
         `الوضع المطلوب: ${currentModeMeta.label}`,
-        userQuestion.trim() ? `طلب / سؤال الطالب:\n${userQuestion.trim()}` : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
+        isSpecificMode
+          ? `اشرح حصرياً وبشكل مركز الجزء التالي فقط من المصادر المرفقة: "${specificPartText}"${
+              userQuestion.trim() ? `\nتوجيه إضافي من الطالب:\n${userQuestion.trim()}` : ''
+            }`
+          : userQuestion.trim()
+            ? `طلب / سؤال الطالب:\n${userQuestion.trim()}`
+            : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
       ].filter(Boolean);
 
       const result = await generateStudyContent({
@@ -475,25 +509,63 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           </div>
 
           <div>
-            <label
-              htmlFor="study-custom-topic"
-              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
-            >
-              أو اكتب عنوان الموضوع يدوياً
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label
+                htmlFor="study-custom-topic"
+                className={`block text-xs font-semibold ${
+                  isSpecificMode
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                اكتب الجزء المراد شرحه
+              </label>
+              {isSpecificMode && (
+                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                  (مطلوب لهذا الوضع)
+                </span>
+              )}
+            </div>
             <input
+              ref={specificInputRef}
               id="study-custom-topic"
               type="text"
               value={customTopic}
-              onChange={(e) => setCustomTopic(e.target.value)}
+              aria-required={isSpecificMode}
+              aria-invalid={Boolean(specificPartWarning)}
+              onChange={(e) => {
+                setCustomTopic(e.target.value);
+                if (specificPartWarning && e.target.value.trim()) {
+                  setSpecificPartWarning('');
+                }
+              }}
               dir={isCurrentEngStem ? 'ltr' : 'rtl'}
               placeholder={
                 isCurrentEngStem
-                  ? 'e.g., Complex Numbers / Aquatic Ecosystem / Python Loops'
-                  : 'مثال: كان وأخواتها / المعادلات التربيعية'
+                  ? 'اكتب الجزء المراد شرحه (e.g., Discriminant / Imaginary Unit i / For Loops)'
+                  : 'اكتب الجزء المراد شرحه (مثال: أنواع خبر كان / التشبيه البليغ)'
               }
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 transition-colors ${
+                specificPartWarning
+                  ? 'border-2 border-red-500 focus:ring-red-500'
+                  : isSpecificMode
+                    ? 'border-2 border-amber-500/80 ring-2 ring-amber-500/20 focus:ring-amber-500'
+                    : 'border border-slate-200 dark:border-slate-800 focus:ring-indigo-500'
+              }`}
             />
+            {specificPartWarning ? (
+              <p
+                role="alert"
+                className="mt-1.5 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{specificPartWarning}</span>
+              </p>
+            ) : isSpecificMode ? (
+              <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+                حدّد هنا الجزء أو القاعدة المطلوب شرحها فقط للتركيز عليها من المصدر.
+              </p>
+            ) : null}
           </div>
         </div>
 
@@ -535,7 +607,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 <button
                   key={mode.id}
                   type="button"
-                  onClick={() => setSelectedMode(mode.id)}
+                  onClick={() => {
+                    setSelectedMode(mode.id);
+                    if (mode.id !== 'specific') {
+                      setSpecificPartWarning('');
+                    }
+                  }}
                   className={`px-3 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors border whitespace-nowrap ${
                     active
                       ? 'bg-indigo-600 border-indigo-500 text-white'

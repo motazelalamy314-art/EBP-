@@ -154,8 +154,8 @@ export const STUDY_MODES: StudyModeMeta[] = [
     id: 'specific',
     label: 'شرح جزء معين بذاته',
     shortDesc: 'تركيز عميق على قاعدة أو جزئية محددة فقط دون تشتيت.',
-    placeholder: 'حدد الجزئية أو القاعدة المعينة اللي محتاج تفهمها بعمق...',
-    requiresQuestionInput: true,
+    placeholder: 'اكتب أي توجيه أو ملاحظة إضافية حول الجزء المراد شرحه (اختياري)...',
+    requiresQuestionInput: false,
   },
   {
     id: 'quick_review',
@@ -491,6 +491,28 @@ export function mergeManualCurriculum(
   return result;
 }
 
+export function validateStudyRoomInput(params: {
+  modeId: StudyModeId;
+  specificPart: string;
+  userQuestion: string;
+}): { ok: true } | { ok: false; field: 'specificPart' | 'userQuestion'; message: string } {
+  if (params.modeId === 'specific' && !params.specificPart.trim()) {
+    return {
+      ok: false,
+      field: 'specificPart',
+      message: 'يرجى كتابة الجزء المراد شرحه أولاً لتفعيل هذا الوضع',
+    };
+  }
+  if (params.modeId === 'qa' && !params.userQuestion.trim()) {
+    return {
+      ok: false,
+      field: 'userQuestion',
+      message: 'من فضلك اكتب سؤالك في الخانة المخصصة قبل بدء الإجابة.',
+    };
+  }
+  return { ok: true };
+}
+
 export function buildModeSystemPrompt(params: {
   modeId: StudyModeId;
   basePersona: string;
@@ -502,6 +524,7 @@ export function buildModeSystemPrompt(params: {
   activeSources: SourceItem[];
   branchTitle?: string;
   lessonTitle?: string;
+  specificPart?: string;
   userQuery?: string;
 }): string {
   const {
@@ -515,6 +538,7 @@ export function buildModeSystemPrompt(params: {
     activeSources,
     branchTitle,
     lessonTitle,
+    specificPart,
     userQuery,
   } = params;
 
@@ -531,8 +555,12 @@ export function buildModeSystemPrompt(params: {
 
   const exceptionsRuleMarkdown = `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دائماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه جميع الحالات الشاذة، القيود (مثل القسمة على صفر، قيود المجال Domain، أو الجذور السالبة)، الاستثناءات النحوية أو العلمية، والحالات الحدية (Edge Cases) التي يقع فيها الطلاب في الامتحانات؛ وإذا كانت القاعدة مطلقة فوضح بدقة حدود تطبيقها ومتى لا تنطبق.`;
 
+  const cleanSpecificPart = (specificPart || '').trim();
   const cleanLessonTarget = (lessonTitle || '').trim();
   const cleanBranchTarget = (branchTitle || '').trim();
+  const combinedLookupQuery = [cleanSpecificPart, userQuery || '']
+    .filter(Boolean)
+    .join(' ');
 
   let sourcesContext =
     '\n\nملاحظة: الطالب لم يفعّل مصادر مرفوعة لهذه المادة بعد، فاشرح بناءً على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) مع تذكيره بلطف في جملة قصيرة أنه يمكنه رفع مصادر المادة من قسم "مصادر المنهج" لدقة أعلى.';
@@ -540,9 +568,9 @@ export function buildModeSystemPrompt(params: {
   if (activeSources.length > 0) {
     const lookup = extractRelevantSourceExcerpts({
       activeSources,
-      lessonTitle: cleanLessonTarget,
+      lessonTitle: cleanLessonTarget || cleanSpecificPart,
       branchTitle: cleanBranchTarget,
-      userQuery,
+      userQuery: combinedLookupQuery || undefined,
     });
 
     const levelSummaryList = Array.from(
@@ -551,16 +579,21 @@ export function buildModeSystemPrompt(params: {
 
     const levelDirective = `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعِ مستوى كل مصدر (O-Level = مستوى عادي أساسي، A-Level = مستوى رفيع متقدم وموسّع) عند تقديم الشرح وصياغة الأسئلة.`;
 
-    const targetedDirective = cleanLessonTarget
-      ? `\nLocate the exact section covering the lesson '${cleanLessonTarget}'${
+    const effectiveTarget = cleanLessonTarget || cleanSpecificPart;
+    const targetedDirective = effectiveTarget
+      ? `\nLocate the exact section covering the lesson '${effectiveTarget}'${
           cleanBranchTarget ? ` under branch '${cleanBranchTarget}'` : ''
-        } within the provided source excerpts, and base your explanation/questions strictly on the content found in the source.\n${levelDirective}\nحدد بدقة الجزء الخاص بشرح درس "${cleanLessonTarget}"${
+        } within the provided source excerpts, and base your explanation/questions strictly on the content found in the source.\n${levelDirective}\nحدد بدقة الجزء الخاص بشرح درس "${effectiveTarget}"${
           cleanBranchTarget ? ` تحت فرع "${cleanBranchTarget}"` : ''
         } داخل مقتطفات المصادر التالية، واجعل شرحك وأسئلتك معتمدة بشكل صارم على المحتوى الموجود في المصدر فقط دون الخروج عنه.\n`
       : `\n${levelDirective}\nاعتمد على النصوص التالية كمصدر أساسي ورئيسي ولا تتعارض معها:\n`;
 
     sourcesContext = `\n\n--- المصادر النشطة والموثوقة للمادة (${activeSources.length} مصدر) ---${targetedDirective}${lookup.excerptsText}`;
   }
+
+  const specificFocusDirective = cleanSpecificPart
+    ? `\n- **الجزء المراد شرحه حصرياً (التزام صارم):** "${cleanSpecificPart}"\n- اشرح هذا الجزء المحدد فقط ("${cleanSpecificPart}") بالاعتماد الكامل على مقتطفات المصدر المرفقة، ولا تشرح بقية الدرس أو أجزاء أخرى لم يطلبها الطالب.`
+    : '';
 
   const modeRules: Record<StudyModeId, string> = {
     detailed: `وضع الشرح: "بالتفصيل"
@@ -584,7 +617,7 @@ ${exceptionsRuleMarkdown}`,
 - وضح سبب صحة الإجابة أو خطوات الحل المنطقية، ولو كان السؤال اختيار من متعدد اشرح لماذا الإجابة الصحيحة هي الأدق ولماذا باقي الاختيارات مستبعدة.`,
 
     specific: `وضع الشرح: "شرح جزء معين بذاته"
-- ركّز بشكل عميق ومكثف فقط على القاعدة أو المفهوم أو الجزئية المحددة التي طلبها الطالب بالعامية المصرية مع ذكر المصطلحات العلمية والرياضية بالإنجليزية.
+- ركّز بشكل عميق ومكثف فقط على القاعدة أو المفهوم أو الجزئية المحددة التي طلبها الطالب بالعامية المصرية مع ذكر المصطلحات العلمية والرياضية بالإنجليزية.${specificFocusDirective}
 - لا تتشتت في باقي أجزاء الدرس ولا تشرح موضوعات أخرى لم يطلبها الطالب؛ أعطِ أمثلة مركزة على هذه الجزئية تحديداً.
 ${exceptionsRuleMarkdown}`,
 

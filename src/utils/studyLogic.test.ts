@@ -18,6 +18,7 @@ import {
   mergeManualCurriculum,
   sanitizeSpokenScript,
   validateAndParseBackup,
+  validateStudyRoomInput,
 } from './studyLogic';
 
 test('zero-start state initializes with 9 official subjects and 0 metrics/branches/lessons', () => {
@@ -377,3 +378,76 @@ test('evaluateVerificationQuiz passes at >=70% and blocks completion below 70% w
   assert.equal(failedEval.passed, false);
   assert.equal(failedEval.wrongItems.length, 4);
 });
+
+test('validateStudyRoomInput blocks specific mode when specificPart is empty and preserves qa mode validation', () => {
+  const emptySpecific = validateStudyRoomInput({
+    modeId: 'specific',
+    specificPart: '   ',
+    userQuestion: 'ملاحظة إضافية',
+  });
+  assert.equal(emptySpecific.ok, false);
+  if (!emptySpecific.ok) {
+    assert.equal(emptySpecific.field, 'specificPart');
+    assert.equal(
+      emptySpecific.message,
+      'يرجى كتابة الجزء المراد شرحه أولاً لتفعيل هذا الوضع'
+    );
+  }
+
+  const validSpecific = validateStudyRoomInput({
+    modeId: 'specific',
+    specificPart: 'أنواع خبر كان',
+    userQuestion: '',
+  });
+  assert.deepEqual(validSpecific, { ok: true });
+
+  const emptyQa = validateStudyRoomInput({
+    modeId: 'qa',
+    specificPart: 'أنواع خبر كان',
+    userQuestion: '  ',
+  });
+  assert.equal(emptyQa.ok, false);
+  if (!emptyQa.ok) {
+    assert.equal(emptyQa.field, 'userQuestion');
+  }
+
+  const validDetailed = validateStudyRoomInput({
+    modeId: 'detailed',
+    specificPart: '',
+    userQuestion: '',
+  });
+  assert.deepEqual(validDetailed, { ok: true });
+});
+
+test('buildModeSystemPrompt injects exact specificPart directive and uses it for source lookup', () => {
+  const filler = 'فقرة عامة عن المنهج.\n'.repeat(300);
+  const specificExcerpt =
+    '\n--- صفحة 18 ---\nحالة شاذة في المميز (Discriminant): عندما يكون b^2 - 4ac < 0 فإن الجذرين مركبان غير حقيقيين.\n';
+
+  const prompt = buildModeSystemPrompt({
+    modeId: 'specific',
+    basePersona: 'معلم مصري',
+    subjectNameAr: 'Mathematics',
+    subjectId: 'math',
+    languageSchoolMode: true,
+    specificPart: 'حالة المميز السالب Discriminant < 0',
+    activeSources: [
+      {
+        id: 'src_math_disc',
+        subjectId: 'math',
+        title: 'Algebra Guide',
+        type: 'summary_sheet',
+        level: 'O-Level',
+        content: `${filler}${specificExcerpt}`,
+        charCount: filler.length + specificExcerpt.length,
+        active: true,
+        createdAt: '2026-11-29T00:00:00Z',
+      },
+    ],
+  });
+
+  assert.ok(prompt.includes('حالة المميز السالب Discriminant < 0'));
+  assert.ok(prompt.includes('الجزء المراد شرحه حصرياً'));
+  assert.ok(prompt.includes('b^2 - 4ac < 0'));
+});
+
