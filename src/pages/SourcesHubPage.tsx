@@ -26,12 +26,14 @@ import type {
   BranchItem,
   SourceAnalysisReport,
   SourceItem,
+  SourceLevel,
   SourceType,
   StudyContextPrefill,
   SubjectId,
 } from '../types/study';
 import {
   SOURCE_TYPE_LABELS,
+  getSourceLevel,
   getSubjectDisplayName,
   isEnglishStemSubject,
   mergeManualCurriculum,
@@ -71,6 +73,8 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 }) => {
   const [selectedSubjectId, setSelectedSubjectId] = useState<SubjectId>('arabic');
   const [sourceType, setSourceType] = useState<SourceType>('ministry_book');
+  const [sourceLevel, setSourceLevel] = useState<SourceLevel>('O-Level');
+  const [levelFilter, setLevelFilter] = useState<'all' | SourceLevel>('all');
   const [title, setTitle] = useState<string>('');
   const [rawText, setRawText] = useState<string>('');
   const [pageCount, setPageCount] = useState<number | undefined>(undefined);
@@ -128,6 +132,21 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     () => state.sources.filter((s) => s.subjectId === selectedSubjectId),
     [state.sources, selectedSubjectId]
   );
+
+  const oLevelSourcesCount = useMemo(
+    () => subjectSources.filter((s) => getSourceLevel(s) === 'O-Level').length,
+    [subjectSources]
+  );
+
+  const aLevelSourcesCount = useMemo(
+    () => subjectSources.filter((s) => getSourceLevel(s) === 'A-Level').length,
+    [subjectSources]
+  );
+
+  const filteredSubjectSources = useMemo(() => {
+    if (levelFilter === 'all') return subjectSources;
+    return subjectSources.filter((s) => getSourceLevel(s) === levelFilter);
+  }, [subjectSources, levelFilter]);
 
   const activeSubjectSources = useMemo(
     () => subjectSources.filter((s) => s.active),
@@ -391,6 +410,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       subjectId: selectedSubjectId,
       title: cleanTitle,
       type: sourceType,
+      level: sourceLevel,
       content: cleanContent,
       charCount: cleanContent.length,
       pageCount,
@@ -404,7 +424,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setPdfProgress(null);
     setScannedWarning(false);
     setLastPdfFile(null);
-    setStatusMessage(`تمت إضافة "${cleanTitle}" وتفعيله كمصدر لمادة ${currentSubjectDisplay}.`);
+    setStatusMessage(
+      `تمت إضافة "${cleanTitle}" (${sourceLevel}) وتفعيله كمصدر لمادة ${currentSubjectDisplay}.`
+    );
 
     if (state.settings.autoSyncSources) {
       const syntheticList: SourceItem[] = [
@@ -459,6 +481,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
               type="button"
               onClick={() => {
                 setSelectedSubjectId(sub.id);
+                setLevelFilter('all');
                 setErrorMsg('');
                 setStatusMessage('');
                 setAnalysisSummary('');
@@ -539,6 +562,44 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 <option value="summary_sheet">ملزمة / تلخيص</option>
                 <option value="video_article">رابط فيديو / مقال</option>
               </select>
+            </div>
+          </div>
+
+          {/* Source Level Selector (O-Level vs A-Level) */}
+          <div>
+            <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              مستوى المصدر الدراسي
+            </span>
+            <div
+              role="group"
+              aria-label="مستوى المصدر الدراسي"
+              className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+            >
+              {(
+                [
+                  { id: 'O-Level', label: 'O-Level (مستوى عادي)' },
+                  { id: 'A-Level', label: 'A-Level (مستوى رفيع / متقدم)' },
+                ] as const
+              ).map((opt) => {
+                const active = sourceLevel === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSourceLevel(opt.id)}
+                    className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? opt.id === 'A-Level'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-indigo-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -917,9 +978,47 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
           {/* Sources List */}
           <div className="interactive-card p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              مصادر <bdi dir={isCurrentEngStem ? 'ltr' : 'rtl'}>{currentSubjectDisplay}</bdi> ({subjectSources.length})
-            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                مصادر <bdi dir={isCurrentEngStem ? 'ltr' : 'rtl'}>{currentSubjectDisplay}</bdi> ({subjectSources.length})
+              </h3>
+
+              {/* O-Level / A-Level Filter Tabs */}
+              <div
+                role="tablist"
+                aria-label="تصفية المصادر حسب المستوى"
+                className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 self-start sm:self-auto"
+              >
+                {(
+                  [
+                    { id: 'all', label: 'الكل', count: subjectSources.length },
+                    { id: 'O-Level', label: 'O-Level', count: oLevelSourcesCount },
+                    { id: 'A-Level', label: 'A-Level', count: aLevelSourcesCount },
+                  ] as const
+                ).map((tab) => {
+                  const isActive = levelFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setLevelFilter(tab.id)}
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        isActive
+                          ? tab.id === 'A-Level'
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-indigo-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {tab.label}{' '}
+                      <span className="font-mono tabular-nums opacity-80">({tab.count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             {subjectSources.length === 0 ? (
               <div className="py-8 text-center text-xs sm:text-sm text-slate-500 dark:text-slate-400">
@@ -929,54 +1028,74 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                   <bdi dir={isCurrentEngStem ? 'ltr' : 'rtl'}>{currentSubjectDisplay}</bdi> حتى الآن.
                 </p>
               </div>
+            ) : filteredSubjectSources.length === 0 ? (
+              <div className="py-6 text-center text-xs sm:text-sm text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                لا توجد مصادر مصنفة ضمن مستوى <span dir="ltr">{levelFilter}</span> لهذه المادة حالياً.
+              </div>
             ) : (
               <div className="space-y-3">
-                {subjectSources.map((src) => (
-                  <div
-                    key={src.id}
-                    className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                          {src.title}
-                        </h4>
-                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                          {SOURCE_TYPE_LABELS[src.type]} · {src.charCount.toLocaleString('en-US')} حرف
-                          {src.pageCount ? ` · ${src.pageCount} صفحة` : ''}
-                        </p>
+                {filteredSubjectSources.map((src) => {
+                  const level = getSourceLevel(src);
+                  const isALevel = level === 'A-Level';
+                  return (
+                    <div
+                      key={src.id}
+                      className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {src.title}
+                            </h4>
+                            <span
+                              dir="ltr"
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border shrink-0 ${
+                                isALevel
+                                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                                  : 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/30'
+                              }`}
+                            >
+                              {isALevel ? 'A-Level · رفيع' : 'O-Level · عادي'}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                            {SOURCE_TYPE_LABELS[src.type]} · {src.charCount.toLocaleString('en-US')} حرف
+                            {src.pageCount ? ` · ${src.pageCount} صفحة` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onToggleSourceActive(src.id)}
+                            aria-pressed={src.active}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                              src.active
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            {src.active ? 'مفعّل كمرجع للـ AI' : 'غير مفعّل'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => onDeleteSource(src.id)}
+                            aria-label={`حذف المصدر ${src.title}`}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onToggleSourceActive(src.id)}
-                          aria-pressed={src.active}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                            src.active
-                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
-                              : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                          }`}
-                        >
-                          {src.active ? 'مفعّل كمرجع للـ AI' : 'غير مفعّل'}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => onDeleteSource(src.id)}
-                          aria-label={`حذف المصدر ${src.title}`}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                        {src.content}
+                      </p>
                     </div>
-
-                    <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                      {src.content}
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

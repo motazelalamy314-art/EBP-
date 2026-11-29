@@ -6,6 +6,12 @@ const SOURCE_TYPE_NAMES: Record<SourceType, string> = {
   video_article: 'رابط فيديو / مقال',
 };
 
+function formatSourceLevelTag(src: Pick<SourceItem, 'level'>): string {
+  return src.level === 'A-Level'
+    ? 'A-Level (مستوى رفيع / متقدم)'
+    : 'O-Level (مستوى عادي)';
+}
+
 const STOP_WORDS = new Set([
   'الدرس',
   'درس',
@@ -445,7 +451,7 @@ export function extractRelevantSourceExcerpts(params: {
     const text = activeSources
       .map(
         (s, idx) =>
-          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]})]\n${s.content.slice(0, perSource)}`
+          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s)})]\n${s.content.slice(0, perSource)}`
       )
       .join('\n\n');
     return {
@@ -613,7 +619,7 @@ export function extractRelevantSourceExcerpts(params: {
     const text = activeSources
       .map(
         (s, idx) =>
-          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${s.content.slice(0, perSource)}`
+          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s)}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${s.content.slice(0, perSource)}`
       )
       .join('\n\n');
     return {
@@ -646,8 +652,9 @@ export function extractRelevantSourceExcerpts(params: {
       if (r.pageLabel) pages.push(r.pageLabel);
 
       const locationTag = r.pageLabel ? ` · ${r.pageLabel}` : '';
+      const levelTag = formatSourceLevelTag(hit.source);
       blocksForSource.push(
-        `[مصدر ${hit.sourceIdx + 1}: ${hit.source.title} (${SOURCE_TYPE_NAMES[hit.source.type]})${locationTag} — مقتطف ${rIdx + 1}]\n${slice}`
+        `[مصدر ${hit.sourceIdx + 1}: ${hit.source.title} (${SOURCE_TYPE_NAMES[hit.source.type]} · مستوى: ${levelTag})${locationTag} — مقتطف ${rIdx + 1}]\n${slice}`
       );
     }
 

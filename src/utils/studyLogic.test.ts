@@ -281,4 +281,52 @@ test('buildModeSystemPrompt embeds exact lesson/branch source lookup directive a
     )
   );
   assert.ok(prompt.includes('Imaginary unit i satisfies i^2 = -1.'));
+  assert.ok(prompt.includes('O-Level'));
+});
+
+test('source level tags (O-Level vs A-Level) persist through backup restore and pass into Study Room prompt context', () => {
+  const initial = createInitialState();
+  initial.sources = [
+    {
+      id: 'src_legacy',
+      subjectId: 'english',
+      title: 'Standard Textbook',
+      type: 'ministry_book',
+      content: 'Grammar basics and O-Level units.',
+      charCount: 33,
+      active: true,
+      createdAt: '2026-11-29T00:00:00Z',
+    },
+    {
+      id: 'src_adv',
+      subjectId: 'english',
+      title: 'Upstream A-Level',
+      type: 'summary_sheet',
+      level: 'A-Level',
+      content: 'Advanced literary analysis and A-Level essay structures.',
+      charCount: 56,
+      active: true,
+      createdAt: '2026-11-29T00:00:00Z',
+    },
+  ];
+
+  const restored = validateAndParseBackup(JSON.stringify(initial));
+  assert.equal(restored.sources[0].level, 'O-Level');
+  assert.equal(restored.sources[1].level, 'A-Level');
+
+  const prompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: 'معلم مصري',
+    subjectNameAr: 'اللغة الإنجليزية',
+    subjectId: 'english',
+    isEnglish: true,
+    englishTrack: 'A-Level',
+    branchTitle: 'Literature',
+    lessonTitle: 'Advanced literary analysis',
+    activeSources: restored.sources,
+  });
+
+  assert.ok(prompt.includes('O-Level'));
+  assert.ok(prompt.includes('A-Level'));
+  assert.ok(prompt.includes('مستوى: A-Level (مستوى رفيع / متقدم)'));
 });

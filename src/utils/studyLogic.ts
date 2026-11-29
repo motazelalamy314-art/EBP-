@@ -6,6 +6,7 @@ import type {
   OpenAiPreset,
   QuizQuestion,
   SourceItem,
+  SourceLevel,
   SourceType,
   StudyModeId,
   SubjectData,
@@ -184,6 +185,15 @@ export const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
   summary_sheet: 'ملزمة / تلخيص',
   video_article: 'رابط فيديو / مقال',
 };
+
+export const SOURCE_LEVEL_LABELS: Record<SourceLevel, string> = {
+  'O-Level': 'O-Level (مستوى عادي)',
+  'A-Level': 'A-Level (مستوى رفيع / متقدم)',
+};
+
+export function getSourceLevel(source: Pick<SourceItem, 'level'>): SourceLevel {
+  return source.level === 'A-Level' ? 'A-Level' : 'O-Level';
+}
 
 export const GEMINI_MODELS = [
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Default — فائق السرعة ومستقر)' },
@@ -535,13 +545,19 @@ export function buildModeSystemPrompt(params: {
       userQuery,
     });
 
+    const levelSummaryList = Array.from(
+      new Set(activeSources.map((s) => getSourceLevel(s)))
+    ).join(' / ');
+
+    const levelDirective = `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعِ مستوى كل مصدر (O-Level = مستوى عادي أساسي، A-Level = مستوى رفيع متقدم وموسّع) عند تقديم الشرح وصياغة الأسئلة.`;
+
     const targetedDirective = cleanLessonTarget
       ? `\nLocate the exact section covering the lesson '${cleanLessonTarget}'${
           cleanBranchTarget ? ` under branch '${cleanBranchTarget}'` : ''
-        } within the provided source excerpts, and base your explanation/questions strictly on the content found in the source.\nحدد بدقة الجزء الخاص بشرح درس "${cleanLessonTarget}"${
+        } within the provided source excerpts, and base your explanation/questions strictly on the content found in the source.\n${levelDirective}\nحدد بدقة الجزء الخاص بشرح درس "${cleanLessonTarget}"${
           cleanBranchTarget ? ` تحت فرع "${cleanBranchTarget}"` : ''
         } داخل مقتطفات المصادر التالية، واجعل شرحك وأسئلتك معتمدة بشكل صارم على المحتوى الموجود في المصدر فقط دون الخروج عنه.\n`
-      : '\nاعتمد على النصوص التالية كمصدر أساسي ورئيسي ولا تتعارض معها:\n';
+      : `\n${levelDirective}\nاعتمد على النصوص التالية كمصدر أساسي ورئيسي ولا تتعارض معها:\n`;
 
     sourcesContext = `\n\n--- المصادر النشطة والموثوقة للمادة (${activeSources.length} مصدر) ---${targetedDirective}${lookup.excerptsText}`;
   }
@@ -724,11 +740,18 @@ export function validateAndParseBackup(rawJson: string): AppState {
       : 'gemini-3.8-flash';
   }
 
+  const normalizedSources: SourceItem[] = Array.isArray(parsed.sources)
+    ? parsed.sources.map((src) => ({
+        ...src,
+        level: src.level === 'A-Level' ? 'A-Level' : 'O-Level',
+      }))
+    : [];
+
   return {
     version: typeof parsed.version === 'number' ? parsed.version : 1,
     subjects: parsed.subjects,
     englishTrack: parsed.englishTrack === 'A-Level' ? 'A-Level' : 'O-Level',
-    sources: Array.isArray(parsed.sources) ? parsed.sources : [],
+    sources: normalizedSources,
     notes: Array.isArray(parsed.notes) ? parsed.notes : [],
     schedule: parsed.schedule ?? null,
     studyMinutes: typeof parsed.studyMinutes === 'number' && parsed.studyMinutes >= 0 ? parsed.studyMinutes : 0,

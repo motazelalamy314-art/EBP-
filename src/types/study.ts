@@ -30,6 +30,8 @@ export type StudyModeId =
 
 export type SourceType = 'ministry_book' | 'summary_sheet' | 'video_article';
 
+export type SourceLevel = 'O-Level' | 'A-Level';
+
 export type AiProvider = 'gemini' | 'openai_compatible' | 'ollama';
 
 export type OpenAiPreset = 'groq' | 'openrouter' | 'mistral' | 'custom';
@@ -59,6 +61,7 @@ export interface SourceItem {
   subjectId: SubjectId;
   title: string;
   type: SourceType;
+  level?: SourceLevel;
   content: string;
   charCount: number;
   pageCount?: number;
