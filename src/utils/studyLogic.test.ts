@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_SYSTEM_INSTRUCTION,
   OFFICIAL_SUBJECTS,
+  STRICT_ARABIC_SYSTEM_INSTRUCTION,
   STUDY_MODES,
+  buildLessonVerificationSystemPrompt,
   buildModeSystemPrompt,
+  buildQuestionBankBatchPrompts,
   calculateDailyStreak,
   calculateDashboardKPIs,
   createInitialState,
@@ -14,6 +18,7 @@ import {
   getSubjectDisplayName,
   hasDisallowedScriptFormatting,
   isEnglishStemSubject,
+  isStrictArabicSubject,
   mergeExtractedCurriculum,
   mergeManualCurriculum,
   sanitizeSpokenScript,
@@ -450,4 +455,137 @@ test('buildModeSystemPrompt injects exact specificPart directive and uses it for
   assert.ok(prompt.includes('الجزء المراد شرحه حصرياً'));
   assert.ok(prompt.includes('b^2 - 4ac < 0'));
 });
+
+test('isStrictArabicSubject matches all four Arabic-only humanities subjects and variants while excluding bilingual subjects', () => {
+  for (const name of [
+    'الفلسفة والمنطق',
+    'الفلسفة و المنطق',
+    'اللغة العربية',
+    'اللقة العربية',
+    'التربية الدينية',
+    'التاريخ',
+  ]) {
+    assert.equal(isStrictArabicSubject(name), true, `Expected strict Arabic for ${name}`);
+  }
+
+  for (const name of [
+    'اللغة الإنجليزية',
+    'اللغة الألمانية',
+    'Mathematics',
+    'الرياضيات',
+    'Integrated Science',
+    'العلوم المتكاملة',
+    'Physics',
+    'Chemistry',
+    'Biology',
+    'Programming & AI',
+  ]) {
+    assert.equal(isStrictArabicSubject(name), false, `Expected bilingual allowed for ${name}`);
+  }
+});
+
+test('buildModeSystemPrompt enforces strict Standard Arabic with zero Latin directives for Arabic-only subjects across all 7 modes', () => {
+  const arabicSubjects = [
+    { id: 'philosophy' as const, name: 'الفلسفة و المنطق' },
+    { id: 'arabic' as const, name: 'اللغة العربية' },
+    { id: 'religion' as const, name: 'التربية الدينية' },
+    { id: 'history' as const, name: 'التاريخ' },
+  ];
+
+  for (const subject of arabicSubjects) {
+    for (const mode of STUDY_MODES) {
+      const prompt = buildModeSystemPrompt({
+        modeId: mode.id,
+        basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+        subjectNameAr: subject.name,
+        subjectId: subject.id,
+        branchTitle: 'الوحدة الأولى',
+        lessonTitle: 'الدرس الأول',
+        specificPart: mode.id === 'specific' ? 'مفهوم التفكير الفلسفي' : undefined,
+        activeSources: [
+          {
+            id: 's_ar',
+            subjectId: subject.id,
+            title: 'كتاب الوزارة',
+            type: 'ministry_book',
+            level: 'O-Level',
+            content: 'محتوى الدرس الأول في المنهج المصري باللغة العربية الفصحى.',
+            charCount: 55,
+            active: true,
+            createdAt: '2026-11-30T00:00:00Z',
+          },
+        ],
+      });
+
+      assert.ok(
+        prompt.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION),
+        `Missing strict Arabic instruction for ${subject.name} in mode ${mode.id}`
+      );
+      assert.equal(prompt.includes('Scientific, Mathematical'), false);
+      assert.equal(prompt.includes('Key Takeaways'), false);
+      assert.equal(prompt.includes('Edge Cases'), false);
+      assert.equal(prompt.includes('Locate the exact section'), false);
+      assert.equal(prompt.includes('O-Level'), false);
+    }
+  }
+
+  // Bilingual subject still allows bilingual terminology as normal
+  const sciencePrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'Integrated Science',
+    subjectId: 'science',
+    languageSchoolMode: true,
+    activeSources: [],
+  });
+  assert.equal(sciencePrompt.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION), false);
+  assert.ok(sciencePrompt.includes('Scientific, Math & Coding Terms'));
+});
+
+test('Quiz generators enforce strict Standard Arabic for Arabic-only subjects and preserve bilingual rules for other subjects', () => {
+  const [batch1Arabic, batch2Arabic] = buildQuestionBankBatchPrompts('اختبار فلسفة', true);
+  assert.ok(batch1Arabic.includes('باللغة العربية الفصحى الواضحة فقط دون أي كلمات أجنبية'));
+  assert.ok(batch2Arabic.includes('باللغة العربية الفصحى الواضحة فقط دون أي كلمات أجنبية'));
+  assert.equal(batch1Arabic.includes('بالعامية المصرية'), false);
+
+  const [batch1Bilingual] = buildQuestionBankBatchPrompts('اختبار علوم', false);
+  assert.ok(batch1Bilingual.includes('بالعامية المصرية'));
+
+  const verificationArabic = buildLessonVerificationSystemPrompt({
+    subjectId: 'history',
+    subjectNameAr: 'التاريخ',
+    branchTitle: 'الحضارة المصرية',
+    lessonTitle: 'عوامل قيام الحضارة',
+    activeSources: [
+      {
+        id: 's_hist',
+        subjectId: 'history',
+        title: 'كتاب التاريخ',
+        type: 'ministry_book',
+        level: 'O-Level',
+        content: 'نهر النيل والموقع الجغرافي من عوامل قيام الحضارة المصرية.',
+        charCount: 60,
+        active: true,
+        createdAt: '2026-11-30T00:00:00Z',
+      },
+    ],
+    excerptsText: 'نهر النيل والموقع الجغرافي من عوامل قيام الحضارة المصرية.',
+  });
+  assert.ok(verificationArabic.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION));
+  assert.equal(verificationArabic.includes('10 questions EXACTLY'), false);
+  assert.equal(verificationArabic.includes('Locate the exact section'), false);
+
+  const verificationStem = buildLessonVerificationSystemPrompt({
+    subjectId: 'math',
+    subjectNameAr: 'Mathematics',
+    branchTitle: 'Algebra',
+    lessonTitle: 'Quadratic Equations',
+    activeSources: [],
+    excerptsText: '',
+    languageSchoolMode: true,
+  });
+  assert.equal(verificationStem.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION), false);
+  assert.ok(verificationStem.includes('قاعدة مدارس اللغات'));
+});
+
 

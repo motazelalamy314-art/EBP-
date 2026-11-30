@@ -24,6 +24,47 @@ export const DEFAULT_SYSTEM_INSTRUCTION = `أنت معلم خبير ومتخصص
 - اعتمد بشكل أساسي على مصادر الطالب المرفوعة والنشطة إن وُجدت، ولا تخترع معلومات خارج نطاق المنهج.
 - استخدم المعادلات الرياضية بصيغة LaTeX ($...$ أو $$...$$) في المواد العلمية والرياضيات عند الحاجة.`;
 
+export const STRICT_ARABIC_SYSTEM_INSTRUCTION =
+  'اكتب الإجابة باللغة العربية الفصحى الواضحة فقط. يُمنع منعاً باتاً استخدام أي كلمات أو مصطلحات إنجليزية أو أجنبية أو حروف لاتينية في الشرح أو الأسئلة أو العناوين.';
+
+const STRICT_ARABIC_SUBJECT_IDS = new Set<SubjectId>([
+  'arabic',
+  'religion',
+  'philosophy',
+  'history',
+]);
+
+const STRICT_ARABIC_SUBJECT_NAMES = new Set<string>([
+  'الفلسفة والمنطق',
+  'الفلسفه والمنطق',
+  'اللغة العربية',
+  'اللغه العربيه',
+  'اللقة العربية',
+  'اللقه العربيه',
+  'التربية الدينية',
+  'التربيه الدينيه',
+  'التاريخ',
+]);
+
+export function isStrictArabicSubject(
+  subjectName?: string,
+  subjectId?: SubjectId
+): boolean {
+  if (subjectId && STRICT_ARABIC_SUBJECT_IDS.has(subjectId)) {
+    return true;
+  }
+  const normalized = (subjectName || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/\s+و\s+/g, ' و');
+  if (!normalized) return false;
+  if (STRICT_ARABIC_SUBJECT_NAMES.has(normalized)) {
+    return true;
+  }
+  const compactAnd = normalized.replace(/و\s+/g, 'و');
+  return STRICT_ARABIC_SUBJECT_NAMES.has(compactAnd);
+}
+
 export const OFFICIAL_SUBJECTS: Omit<SubjectData, 'branches'>[] = [
   {
     id: 'arabic',
@@ -542,18 +583,30 @@ export function buildModeSystemPrompt(params: {
     userQuery,
   } = params;
 
-  const trackLine = isEnglish
-    ? `\nمسار اللغة الإنجليزية المختار للطالب هو: ${englishTrack === 'A-Level' ? 'المستوى الرفيع (A-Level)' : 'المستوى العادي (O-Level)'}. التزم بمستوى الصعوبة والمفردات المناسب لهذا المسار.`
-    : '';
+  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
 
-  const stemLanguageLine =
-    subjectId && isEnglishStemSubject(subjectId, languageSchoolMode)
+  const effectivePersona = strictArabic
+    ? basePersona.trim() === DEFAULT_SYSTEM_INSTRUCTION.trim()
+      ? 'أنت معلم خبير ومتخصص في منهج الصف الأول الثانوي (نظام البكالوريا المصرية الجديدة).\nاعتمد بشكل أساسي على مصادر الطالب المرفوعة والنشطة إن وُجدت، ولا تخترع معلومات خارج نطاق المنهج.'
+      : basePersona
+    : basePersona;
+
+  const trackLine =
+    !strictArabic && isEnglish
+      ? `\nمسار اللغة الإنجليزية المختار للطالب هو: ${englishTrack === 'A-Level' ? 'المستوى الرفيع (A-Level)' : 'المستوى العادي (O-Level)'}. التزم بمستوى الصعوبة والمفردات المناسب لهذا المسار.`
+      : '';
+
+  const stemLanguageLine = strictArabic
+    ? `\nتعليمات اللغة الإلزامية الصارمة: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
+    : subjectId && isEnglishStemSubject(subjectId, languageSchoolMode)
       ? `\nقاعدة اللغة الإلزامية لطلاب مدارس اللغات (Language Schools):
 - الشرح نفسه، التوضيح، الربط المنطقي، والأسلوب يكونوا بالعامية المصرية الواضحة فقط.
 - لكن جميع المصطلحات العلمية والرياضية والبرمجية (Scientific, Math & Coding Terms) والرموز والوحدات والمعادلات والأكواد وأسئلة بنك الأسئلة تكتبها وتذكرها باللغة الإنجليزية كما هي في المنهج (مثلاً: استخدم Quadratic Equation, Roots, Discriminant, Photosynthesis, Variable, Loop داخل جملة الشرح المصرية دون ترجمتها للعربية).`
       : `\nقاعدة المصطلحات: اشرح بالعامية المصرية الواضحة، وإذا تضمن الدرس أي مصطلحات علمية أو رياضية أو تقنية باللغة الإنجليزية فاذكرها بالإنجليزية داخل الشرح العربي مع توضيح معناها.`;
 
-  const exceptionsRuleMarkdown = `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دائماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه جميع الحالات الشاذة، القيود (مثل القسمة على صفر، قيود المجال Domain، أو الجذور السالبة)، الاستثناءات النحوية أو العلمية، والحالات الحدية (Edge Cases) التي يقع فيها الطلاب في الامتحانات؛ وإذا كانت القاعدة مطلقة فوضح بدقة حدود تطبيقها ومتى لا تنطبق.`;
+  const exceptionsRuleMarkdown = strictArabic
+    ? `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دائماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه جميع الحالات الشاذة والقيود والاستثناءات العلمية أو اللغوية أو التاريخية والحالات الدقيقة التي يقع فيها الطلاب في الامتحانات؛ وإذا كانت القاعدة مطلقة فوضح بدقة حدود تطبيقها ومتى لا تنطبق.`
+    : `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دائماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه جميع الحالات الشاذة، القيود (مثل القسمة على صفر، قيود المجال Domain، أو الجذور السالبة)، الاستثناءات النحوية أو العلمية، والحالات الحدية (Edge Cases) التي يقع فيها الطلاب في الامتحانات؛ وإذا كانت القاعدة مطلقة فوضح بدقة حدود تطبيقها ومتى لا تنطبق.`;
 
   const cleanSpecificPart = (specificPart || '').trim();
   const cleanLessonTarget = (lessonTitle || '').trim();
@@ -571,21 +624,35 @@ export function buildModeSystemPrompt(params: {
       lessonTitle: cleanLessonTarget || cleanSpecificPart,
       branchTitle: cleanBranchTarget,
       userQuery: combinedLookupQuery || undefined,
+      arabicOnlyLabels: strictArabic,
     });
 
+    const formatSourceLevelLabel = (lvl: SourceLevel) =>
+      strictArabic
+        ? lvl === 'A-Level'
+          ? 'المستوى المتقدم'
+          : 'المستوى العادي'
+        : lvl;
+
     const levelSummaryList = Array.from(
-      new Set(activeSources.map((s) => getSourceLevel(s)))
+      new Set(activeSources.map((s) => formatSourceLevelLabel(getSourceLevel(s))))
     ).join(' / ');
 
-    const levelDirective = `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعِ مستوى كل مصدر (O-Level = مستوى عادي أساسي، A-Level = مستوى رفيع متقدم وموسّع) عند تقديم الشرح وصياغة الأسئلة.`;
+    const levelDirective = strictArabic
+      ? `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعِ مستوى كل مصدر عند تقديم الشرح وصياغة الأسئلة.`
+      : `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعِ مستوى كل مصدر (O-Level = مستوى عادي أساسي، A-Level = مستوى رفيع متقدم وموسّع) عند تقديم الشرح وصياغة الأسئلة.`;
 
     const effectiveTarget = cleanLessonTarget || cleanSpecificPart;
     const targetedDirective = effectiveTarget
-      ? `\nLocate the exact section covering the lesson '${effectiveTarget}'${
-          cleanBranchTarget ? ` under branch '${cleanBranchTarget}'` : ''
-        } within the provided source excerpts, and base your explanation/questions strictly on the content found in the source.\n${levelDirective}\nحدد بدقة الجزء الخاص بشرح درس "${effectiveTarget}"${
-          cleanBranchTarget ? ` تحت فرع "${cleanBranchTarget}"` : ''
-        } داخل مقتطفات المصادر التالية، واجعل شرحك وأسئلتك معتمدة بشكل صارم على المحتوى الموجود في المصدر فقط دون الخروج عنه.\n`
+      ? strictArabic
+        ? `\n${levelDirective}\nحدد بدقة الجزء الخاص بشرح درس "${effectiveTarget}"${
+            cleanBranchTarget ? ` تحت فرع "${cleanBranchTarget}"` : ''
+          } داخل مقتطفات المصادر التالية، واجعل شرحك وأسئلتك معتمدة بشكل صارم على المحتوى الموجود في المصدر فقط دون الخروج عنه.\n`
+        : `\nLocate the exact section covering the lesson '${effectiveTarget}'${
+            cleanBranchTarget ? ` under branch '${cleanBranchTarget}'` : ''
+          } within the provided source excerpts, and base your explanation/questions strictly on the content found in the source.\n${levelDirective}\nحدد بدقة الجزء الخاص بشرح درس "${effectiveTarget}"${
+            cleanBranchTarget ? ` تحت فرع "${cleanBranchTarget}"` : ''
+          } داخل مقتطفات المصادر التالية، واجعل شرحك وأسئلتك معتمدة بشكل صارم على المحتوى الموجود في المصدر فقط دون الخروج عنه.\n`
       : `\n${levelDirective}\nاعتمد على النصوص التالية كمصدر أساسي ورئيسي ولا تتعارض معها:\n`;
 
     sourcesContext = `\n\n--- المصادر النشطة والموثوقة للمادة (${activeSources.length} مصدر) ---${targetedDirective}${lookup.excerptsText}`;
@@ -595,13 +662,53 @@ export function buildModeSystemPrompt(params: {
     ? `\n- **الجزء المراد شرحه حصرياً (التزام صارم):** "${cleanSpecificPart}"\n- اشرح هذا الجزء المحدد فقط ("${cleanSpecificPart}") بالاعتماد الكامل على مقتطفات المصدر المرفقة، ولا تشرح بقية الدرس أو أجزاء أخرى لم يطلبها الطالب.`
     : '';
 
-  const modeRules: Record<StudyModeId, string> = {
-    detailed: `وضع الشرح: "بالتفصيل"
+  const modeRules: Record<StudyModeId, string> = strictArabic
+    ? {
+        detailed: `وضع الشرح: "بالتفصيل"
+- اشرح الدرس شرحاً شاملاً ومنظماً خطوة بخطوة باللغة العربية الفصحى الواضحة فقط، دون أي كلمات أجنبية أو حروف لاتينية.
+- قسم الشرح بعناوين عربية واضحة، وقدّم أمثلة محلولة وتطبيقات عملية، ثم لخص أهم النقاط المستفادة في نهاية الشرح.
+${exceptionsRuleMarkdown}`,
+
+        script: `وضع الشرح: "اسكريبت" (قواعد صارمة جداً - يجب الالتزام بها حرفياً)
+- اكتب نصاً تعليمياً متكاملاً بأسلوب حديث سلس باللغة العربية الفصحى الواضحة والميسرة فقط (معداً للقراءة الصوتية)، دون أي كلمات أجنبية أو حروف لاتينية.
+- قيود التنسيق الإجبارية الصارمة:
+  1. المخرجات يجب أن تكون فقرات سردية متصلة ومتدفقة فقط.
+  2. ممنوع منعاً باتاً استخدام أي نقاط نقطية (مثل * أو - أو •).
+  3. ممنوع منعاً باتاً استخدام أي قوائم مرقمة (1. 2. 3.).
+  4. ممنوع منعاً باتاً استخدام أي عناوين ماركداون (# أو ## أو ###).
+  5. ممنوع منعاً باتاً استخدام أي جداول ماركداون (| --- |).
+- ابدأ النص بمقدمة جذابة ترحب بالطالب وتشد انتباهه للدرس، وانتقل بسلاسة بين الأفكار باستخدام روابط كلامية طبيعية.
+- **في الفقرة الأخيرة من النص (قبل الخاتمة الودودة مباشرة):** اذكر الحالات الشاذة والاستثناءات الخاصة بالقاعدة المشروحة في صورة فقرة سردية متصلة بدون أي نقاط أو عناوين.`,
+
+        qa: `وضع الشرح: "اجابة سؤال"
+- أجب على سؤال الطالب إجابة مباشرة، دقيقة، ومنظمة خطوة بخطوة باللغة العربية الفصحى الواضحة فقط، دون أي كلمات أجنبية أو حروف لاتينية.
+- وضح سبب صحة الإجابة أو خطوات التحليل المنطقية، وإذا كان السؤال اختياراً من متعدد فاشرح لماذا الإجابة الصحيحة هي الأدق ولماذا بقية الاختيارات مستبعدة.`,
+
+        specific: `وضع الشرح: "شرح جزء معين بذاته"
+- ركّز بشكل عميق ومكثف فقط على القاعدة أو المفهوم أو الجزئية المحددة التي طلبها الطالب باللغة العربية الفصحى الواضحة فقط، دون أي كلمات أجنبية أو حروف لاتينية.${specificFocusDirective}
+- لا تتشتت في باقي أجزاء الدرس ولا تشرح موضوعات أخرى لم يطلبها الطالب؛ وقدّم أمثلة مركزة على هذه الجزئية تحديداً.
+${exceptionsRuleMarkdown}`,
+
+        quick_review: `وضع الشرح: "مراجعة سريعه"
+- قدّم ملخصاً مكثفاً وسريعاً ليلة الامتحان في نقاط مركزة وواضحة باللغة العربية الفصحى الواضحة فقط، دون أي كلمات أجنبية أو حروف لاتينية.
+- ركز على القواعد الأساسية، المفاهيم المحورية، الفروق الجوهرية، وأشهر مواضع الالتباس في الامتحانات التي يقع فيها الطلاب.`,
+
+        comprehensive_review: `وضع الشرح: "مراجعه شامله"
+- قدّم مراجعة شاملة ومتكاملة للدرس أو الوحدة باللغة العربية الفصحى الواضحة فقط تغطي كافة القواعد والمفاهيم والمقارنات الأساسية دون أي كلمات أجنبية أو حروف لاتينية.
+- أضف جداول مقارنة منظمة وأنماط الأسئلة المتوقعة في امتحانات البكالوريا المصرية.
+${exceptionsRuleMarkdown}`,
+
+        question_bank: `وضع الشرح: "بنك اسئلة"
+- أنشئ بنك أسئلة شامل مكوناً من 100 سؤال بالضبط متدرج الصعوبة (35 سؤالاً سهلاً، 40 سؤالاً متوسطاً، 25 سؤالاً لمستويات التفكير العليا).
+- اكتب جميع الأسئلة والاختيارات الأربعة والتفسيرات والعناوين باللغة العربية الفصحى الواضحة فقط دون أي كلمات أجنبية أو حروف لاتينية.`,
+      }
+    : {
+        detailed: `وضع الشرح: "بالتفصيل"
 - اشرح الدرس شرحاً شاملاً ومنظماً خطوة بخطوة بالعامية المصرية الواضحة مع ذكر المصطلحات العلمية والرياضية بالإنجليزية داخل الشرح.
 - قسم الشرح بعناوين واضحة، وأعطِ أمثلة محلولة وتطبيقات عملية، ثم لخص أهم النقاط المستفادة (Key Takeaways).
 ${exceptionsRuleMarkdown}`,
 
-    script: `وضع الشرح: "اسكريبت" (قواعد صارمة جداً - يجب الالتزام بها حرفياً)
+        script: `وضع الشرح: "اسكريبت" (قواعد صارمة جداً - يجب الالتزام بها حرفياً)
 - اكتب سكريبت تعليمي كامل بصيغة حديث طبيعي جداً بالعامية المصرية (معد للقراءة الصوتية كحلقة بودكاست أو فيديو يوتيوب تعليمي)، مع نطق وكتابة المصطلحات العلمية والرياضية بالإنجليزية بطبيعية داخل الجمل العربية.
 - قيود التنسيق الإجبارية الصارمة:
   1. المخرجات يجب أن تكون فقرات سردية متصلة ومتدفقة فقط (Continuous flowing narrative paragraphs ONLY).
@@ -612,33 +719,129 @@ ${exceptionsRuleMarkdown}`,
 - ابدأ الاسكريبت بمقدمة جذابة (Hook) ترحب بالطالب وتشد انتباهه للدرس، وانتقل بسلاسة بين الأفكار باستخدام روابط كلامية طبيعية.
 - **في الفقرة الأخيرة من الاسكريبت (قبل الخاتمة الودودة مباشرة):** اذكر الحالات الشاذة والاستثناءات الخاصة بالقاعدة المشروحة في صورة فقرة سردية متصلة بدون أي نقاط أو عناوين (مثلاً: "وقبل ما نقفل حلقتنا، خلي بالك من الحالات الشاذة والاستثناءات الخاصة بالقاعدة دي...").`,
 
-    qa: `وضع الشرح: "اجابة سؤال"
+        qa: `وضع الشرح: "اجابة سؤال"
 - أجب على سؤال الطالب إجابة مباشرة، دقيقة، ومنظمة خطوة بخطوة بالعامية المصرية مع الحفاظ على المصطلحات العلمية والرياضية بالإنجليزية.
 - وضح سبب صحة الإجابة أو خطوات الحل المنطقية، ولو كان السؤال اختيار من متعدد اشرح لماذا الإجابة الصحيحة هي الأدق ولماذا باقي الاختيارات مستبعدة.`,
 
-    specific: `وضع الشرح: "شرح جزء معين بذاته"
+        specific: `وضع الشرح: "شرح جزء معين بذاته"
 - ركّز بشكل عميق ومكثف فقط على القاعدة أو المفهوم أو الجزئية المحددة التي طلبها الطالب بالعامية المصرية مع ذكر المصطلحات العلمية والرياضية بالإنجليزية.${specificFocusDirective}
 - لا تتشتت في باقي أجزاء الدرس ولا تشرح موضوعات أخرى لم يطلبها الطالب؛ أعطِ أمثلة مركزة على هذه الجزئية تحديداً.
 ${exceptionsRuleMarkdown}`,
 
-    quick_review: `وضع الشرح: "مراجعة سريعه" (الزتونة)
+        quick_review: `وضع الشرح: "مراجعة سريعه" (الزتونة)
 - قدم ملخصاً مكثفاً وسريعاً ليلة الامتحان ("الزتونة") في نقاط مركزة وواضحة بالعامية المصرية مع الإبقاء على المصطلحات العلمية والرياضية بالإنجليزية.
 - ركز على القواعد الأساسية، القوانين والمعادلات الهامة، الفروق الجوهرية، وأشهر تريكات الامتحانات التي يقع فيها الطلاب.`,
 
-    comprehensive_review: `وضع الشرح: "مراجعه شامله"
+        comprehensive_review: `وضع الشرح: "مراجعه شامله"
 - قدم مراجعة شاملة ومتكاملة للدرس أو الوحدة بالعامية المصرية تغطي كافة القواعد والمفاهيم والمفردات والمقارنات الأساسية مع الإبقاء على المصطلحات العلمية والرياضية بالإنجليزية.
 - أضف جداول مقارنة منظمة وأنماط الأسئلة المتوقعة في امتحانات البكالوريا المصرية.
 ${exceptionsRuleMarkdown}`,
 
-    question_bank: `وضع الشرح: "بنك اسئلة"
+        question_bank: `وضع الشرح: "بنك اسئلة"
 - أنشئ بنك أسئلة شامل مكون من 100 سؤال بالضبط متدرج الصعوبة (35 سؤال سهل، 40 سؤال متوسط، 25 سؤال مستويات تفكير عليا).
 - التزم بالبنية المطلوبة بدقة مع تقديم 4 اختيارات لكل سؤال والإجابة الصحيحة وشرح مختصر لسبب الإجابة.`,
-  };
+      };
 
-  return `${basePersona}
+  const finalStrictReminder = strictArabic
+    ? `\n\nتنبيه نهائي إلزامي: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
+    : '';
+
+  return `${effectivePersona}
 المادة الحالية: ${subjectNameAr}${trackLine}${stemLanguageLine}
 
-${modeRules[modeId]}${sourcesContext}`;
+${modeRules[modeId]}${sourcesContext}${finalStrictReminder}`;
+}
+
+export function buildQuestionBankBatchPrompts(
+  userPrompt: string,
+  strictArabic: boolean
+): [string, string] {
+  if (strictArabic) {
+    return [
+      `${userPrompt}\n\nأنشئ الدفعة الأولى: 50 سؤال اختيار من متعدد بالضبط (35 سؤالاً بدرجة صعوبة "easy" و 15 سؤالاً بدرجة صعوبة "medium"). لكل سؤال 4 اختيارات دقيقة وقيمة correctIndex من 0 إلى 3، مع كتابة نصوص الأسئلة والاختيارات والتفسير المختصر باللغة العربية الفصحى الواضحة فقط دون أي كلمات أجنبية أو حروف لاتينية.`,
+      `${userPrompt}\n\nأنشئ الدفعة الثانية (أسئلة جديدة تماماً ومختلفة): 50 سؤال اختيار من متعدد بالضبط (25 سؤالاً بدرجة صعوبة "medium" و 25 سؤالاً بدرجة صعوبة "hard" لمستويات التفكير العليا والتطبيق والتحليل). لكل سؤال 4 اختيارات دقيقة وقيمة correctIndex من 0 إلى 3، مع كتابة نصوص الأسئلة والاختيارات والتفسير المختصر باللغة العربية الفصحى الواضحة فقط دون أي كلمات أجنبية أو حروف لاتينية.`,
+    ];
+  }
+
+  return [
+    `${userPrompt}\n\nأنشئ الدفعة الأولى: 50 سؤال اختيار من متعدد بالضبط (35 سؤال difficulty="easy" و 15 سؤال difficulty="medium"). كل سؤال به 4 اختيارات دقيقة وcorrectIndex من 0 إلى 3 وتفسير مختصر بالعامية المصرية.`,
+    `${userPrompt}\n\nأنشئ الدفعة الثانية (أسئلة جديدة تماماً ومختلفة عن الأسئلة البديهية): 50 سؤال اختيار من متعدد بالضبط (25 سؤال difficulty="medium" و 25 سؤال difficulty="hard" مستويات تفكير عليا وتطبيق وتحليل). كل سؤال به 4 اختيارات دقيقة وcorrectIndex من 0 إلى 3 وتفسير مختصر بالعامية المصرية.`,
+  ];
+}
+
+export function buildLessonVerificationSystemPrompt(params: {
+  subjectId: SubjectId;
+  subjectNameAr: string;
+  branchTitle: string;
+  lessonTitle: string;
+  activeSources: SourceItem[];
+  excerptsText: string;
+  languageSchoolMode?: boolean;
+}): string {
+  const {
+    subjectId,
+    subjectNameAr,
+    branchTitle,
+    lessonTitle,
+    activeSources,
+    excerptsText,
+    languageSchoolMode = true,
+  } = params;
+
+  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
+  const isEngStem = !strictArabic && isEnglishStemSubject(subjectId, languageSchoolMode);
+
+  const levelSummary =
+    activeSources.length > 0
+      ? Array.from(
+          new Set(
+            activeSources.map((s) => {
+              const lvl = getSourceLevel(s);
+              if (!strictArabic) return lvl;
+              return lvl === 'A-Level' ? 'المستوى المتقدم' : 'المستوى العادي';
+            })
+          )
+        ).join(' / ')
+      : '';
+
+  const languageDirective = strictArabic
+    ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION} التزم بكتابة نص كل سؤال والاختيارات الأربعة والتفسير باللغة العربية الفصحى الواضحة فقط.`
+    : isEngStem
+      ? 'قاعدة مدارس اللغات (Language Schools): اكتب نص الأسئلة والاختيارات والمصطلحات العلمية/الرياضية/البرمجية باللغة الإنجليزية الأكاديمية، بينما اكتب حقل التفسير (explanation) بالعامية المصرية الواضحة مع الحفاظ على المصطلحات بالإنجليزية.'
+      : 'اكتب الأسئلة والاختيارات بلغة المادة الرسمية الدقيقة، واكتب حقل التفسير (explanation) بالعامية المصرية الواضحة والمختصرة.';
+
+  const sourceBlock =
+    activeSources.length > 0
+      ? strictArabic
+        ? `\n\n--- مقتطفات المصادر المرجعية المفعّلة للمادة (${activeSources.length} مصدر · مستوى: ${levelSummary}) ---\nحدد بدقة الجزء الخاص بدرس "${lessonTitle}"${
+            branchTitle ? ` تحت فرع "${branchTitle}"` : ''
+          } داخل مقتطفات المصادر التالية، واجعل الأسئلة العشرة معتمدة بشكل صارم على المحتوى الموجود في المصدر فقط:\n${excerptsText}`
+        : `\n\n--- مقتطفات المصادر المرجعية المفعّلة للمادة (${activeSources.length} مصدر · مستوى: ${levelSummary}) ---\nLocate the exact section covering the lesson '${lessonTitle}'${
+            branchTitle ? ` under branch '${branchTitle}'` : ''
+          } within the provided source excerpts, and base all 10 verification questions strictly on the content found in the source:\n${excerptsText}`
+      : `\n\nملاحظة: لا توجد مصادر مرفوعة مفعّلة حالياً، فاعتمد على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) لدرس "${lessonTitle}".`;
+
+  if (strictArabic) {
+    return `${STRICT_ARABIC_SYSTEM_INSTRUCTION}
+
+أنت واضع اختبارات خبير لنظام البكالوريا المصرية (الصف الأول الثانوي).
+مهمتك: إنشاء اختبار تحقق إلزامي مكوّن من 10 أسئلة اختيار من متعدد بالضبط لقياس إتقان الطالب للدرس المحدد قبل السماح له بتعليمه كمكتمل.
+القواعد:
+1. أنشئ 10 أسئلة بالضبط متدرجة الصعوبة (4 أسئلة سهلة، 4 أسئلة متوسطة، وسؤالان لمستويات التفكير العليا، مع ضبط حقل الصعوبة في البنية البرمجية على القيم المطلوبة فقط) تدور حصراً حول درس "${lessonTitle}"${
+      branchTitle ? ` ضمن فرع "${branchTitle}"` : ''
+    } لمادة "${subjectNameAr}".
+2. لكل سؤال 4 اختيارات دقيقة وإجابة واحدة صحيحة فقط وشرح وتصحيح مختصر وواضح يوضح سبب صحة الإجابة.
+3. ${languageDirective}${sourceBlock}`;
+  }
+
+  return `أنت واضع اختبارات خبير لنظام البكالوريا المصرية (الصف الأول الثانوي).
+مهمتك: إنشاء اختبار تحقق إلزامي مكوّن من 10 أسئلة اختيار من متعدد (10 questions EXACTLY) لقياس إتقان الطالب للدرس المحدد قبل السماح له بتعليمه كمكتمل.
+القواعد:
+1. أنشئ 10 أسئلة بالضبط متدرجة الصعوبة (4 سهل "easy"، 4 متوسط "medium"، 2 مستويات تفكير عليا "hard") تدور حصراً حول درس "${lessonTitle}"${
+    branchTitle ? ` ضمن فرع "${branchTitle}"` : ''
+  } لمادة "${subjectNameAr}".
+2. لكل سؤال 4 اختيارات دقيقة (options) وإجابة واحدة صحيحة فقط (correctIndex من 0 إلى 3) وشرح/تصحيح مختصر وواضح (explanation) يوضح سبب صحة الإجابة.
+3. ${languageDirective}${sourceBlock}`;
 }
 
 /**

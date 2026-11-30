@@ -256,6 +256,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         modeId: selectedMode,
         systemInstruction,
         userPrompt: promptParts.join('\n'),
+        subjectId: currentSubject.id,
+        subjectNameAr: currentSubjectDisplay,
       });
 
       if (selectedMode === 'question_bank') {

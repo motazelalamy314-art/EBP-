@@ -6,7 +6,13 @@ const SOURCE_TYPE_NAMES: Record<SourceType, string> = {
   video_article: 'رابط فيديو / مقال',
 };
 
-function formatSourceLevelTag(src: Pick<SourceItem, 'level'>): string {
+function formatSourceLevelTag(
+  src: Pick<SourceItem, 'level'>,
+  arabicOnlyLabels = false
+): string {
+  if (arabicOnlyLabels) {
+    return src.level === 'A-Level' ? 'المستوى المتقدم' : 'المستوى العادي';
+  }
   return src.level === 'A-Level'
     ? 'A-Level (مستوى رفيع / متقدم)'
     : 'O-Level (مستوى عادي)';
@@ -405,6 +411,7 @@ export function extractRelevantSourceExcerpts(params: {
   branchTitle?: string;
   userQuery?: string;
   maxTotalChars?: number;
+  arabicOnlyLabels?: boolean;
 }): RelevantSourceExcerptsResult {
   const {
     activeSources,
@@ -412,6 +419,7 @@ export function extractRelevantSourceExcerpts(params: {
     branchTitle = '',
     userQuery = '',
     maxTotalChars = 24000,
+    arabicOnlyLabels = false,
   } = params;
 
   if (!activeSources || activeSources.length === 0) {
@@ -451,7 +459,7 @@ export function extractRelevantSourceExcerpts(params: {
     const text = activeSources
       .map(
         (s, idx) =>
-          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s)})]\n${s.content.slice(0, perSource)}`
+          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)})]\n${s.content.slice(0, perSource)}`
       )
       .join('\n\n');
     return {
@@ -619,7 +627,7 @@ export function extractRelevantSourceExcerpts(params: {
     const text = activeSources
       .map(
         (s, idx) =>
-          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s)}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${s.content.slice(0, perSource)}`
+          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${s.content.slice(0, perSource)}`
       )
       .join('\n\n');
     return {
@@ -652,7 +660,7 @@ export function extractRelevantSourceExcerpts(params: {
       if (r.pageLabel) pages.push(r.pageLabel);
 
       const locationTag = r.pageLabel ? ` · ${r.pageLabel}` : '';
-      const levelTag = formatSourceLevelTag(hit.source);
+      const levelTag = formatSourceLevelTag(hit.source, arabicOnlyLabels);
       blocksForSource.push(
         `[مصدر ${hit.sourceIdx + 1}: ${hit.source.title} (${SOURCE_TYPE_NAMES[hit.source.type]} · مستوى: ${levelTag})${locationTag} — مقتطف ${rIdx + 1}]\n${slice}`
       );

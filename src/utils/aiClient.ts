@@ -10,9 +10,12 @@ import type {
 import type { OcrImagePayload } from './pdfExtractor';
 import {
   OFFICIAL_SUBJECTS,
+  STRICT_ARABIC_SYSTEM_INSTRUCTION,
   STUDY_MODES,
-  getSourceLevel,
+  buildLessonVerificationSystemPrompt,
+  buildQuestionBankBatchPrompts,
   isEnglishStemSubject,
+  isStrictArabicSubject,
   sanitizeSpokenScript,
 } from './studyLogic';
 import {
@@ -470,8 +473,13 @@ export async function generateStudyContent(params: {
   modeId: StudyModeId;
   systemInstruction: string;
   userPrompt: string;
+  subjectId?: SubjectId;
+  subjectNameAr?: string;
 }): Promise<{ text: string; questions?: QuizQuestion[] }> {
-  const { settings, modeId, systemInstruction, userPrompt } = params;
+  const { settings, modeId, systemInstruction, userPrompt, subjectId, subjectNameAr } = params;
+  const strictArabic =
+    isStrictArabicSubject(subjectNameAr, subjectId) ||
+    systemInstruction.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION);
 
   if (settings.provider === 'ollama') {
     if (modeId === 'question_bank') {
@@ -574,10 +582,7 @@ export async function generateStudyContent(params: {
       required: ['questions'],
     };
 
-    const batchPrompts = [
-      `${userPrompt}\n\nأنشئ الدفعة الأولى: 50 سؤال اختيار من متعدد بالضبط (35 سؤال difficulty="easy" و 15 سؤال difficulty="medium"). كل سؤال به 4 اختيارات دقيقة وcorrectIndex من 0 إلى 3 وتفسير مختصر بالعامية المصرية.`,
-      `${userPrompt}\n\nأنشئ الدفعة الثانية (أسئلة جديدة تماماً ومختلفة عن الأسئلة البديهية): 50 سؤال اختيار من متعدد بالضبط (25 سؤال difficulty="medium" و 25 سؤال difficulty="hard" مستويات تفكير عليا وتطبيق وتحليل). كل سؤال به 4 اختيارات دقيقة وcorrectIndex من 0 إلى 3 وتفسير مختصر بالعامية المصرية.`,
-    ];
+    const batchPrompts = buildQuestionBankBatchPrompts(userPrompt, strictArabic);
 
     const batchResults = await Promise.all(
       batchPrompts.map(async (instruction) => {
@@ -684,38 +689,23 @@ export async function generateLessonVerificationQuiz(params: {
     languageSchoolMode = true,
   } = params;
 
-  const isEngStem = isEnglishStemSubject(subjectId, languageSchoolMode);
   const lookup = extractRelevantSourceExcerpts({
     activeSources,
     lessonTitle,
     branchTitle,
     maxTotalChars: 20000,
+    arabicOnlyLabels: isStrictArabicSubject(subjectNameAr, subjectId),
   });
 
-  const levelSummary =
-    activeSources.length > 0
-      ? Array.from(new Set(activeSources.map((s) => getSourceLevel(s)))).join(' / ')
-      : '';
-
-  const languageDirective = isEngStem
-    ? 'قاعدة مدارس اللغات (Language Schools): اكتب نص الأسئلة والاختيارات والمصطلحات العلمية/الرياضية/البرمجية باللغة الإنجليزية الأكاديمية، بينما اكتب حقل التفسير (explanation) بالعامية المصرية الواضحة مع الحفاظ على المصطلحات بالإنجليزية.'
-    : 'اكتب الأسئلة والاختيارات بلغة المادة الرسمية الدقيقة، واكتب حقل التفسير (explanation) بالعامية المصرية الواضحة والمختصرة.';
-
-  const sourceBlock =
-    activeSources.length > 0
-      ? `\n\n--- مقتطفات المصادر المرجعية المفعّلة للمادة (${activeSources.length} مصدر · مستوى: ${levelSummary}) ---\nLocate the exact section covering the lesson '${lessonTitle}'${
-          branchTitle ? ` under branch '${branchTitle}'` : ''
-        } within the provided source excerpts, and base all 10 verification questions strictly on the content found in the source:\n${lookup.excerptsText}`
-      : `\n\nملاحظة: لا توجد مصادر مرفوعة مفعّلة حالياً، فاعتمد على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) لدرس "${lessonTitle}".`;
-
-  const systemInstruction = `أنت واضع اختبارات خبير لنظام البكالوريا المصرية (الصف الأول الثانوي).
-مهمتك: إنشاء اختبار تحقق إلزامي مكوّن من 10 أسئلة اختيار من متعدد (10 questions EXACTLY) لقياس إتقان الطالب للدرس المحدد قبل السماح له بتعليمه كمكتمل.
-القواعد:
-1. أنشئ 10 أسئلة بالضبط متدرجة الصعوبة (4 سهل "easy"، 4 متوسط "medium"، 2 مستويات تفكير عليا "hard") تدور حصراً حول درس "${lessonTitle}"${
-    branchTitle ? ` ضمن فرع "${branchTitle}"` : ''
-  } لمادة "${subjectNameAr}".
-2. لكل سؤال 4 اختيارات دقيقة (options) وإجابة واحدة صحيحة فقط (correctIndex من 0 إلى 3) وشرح/تصحيح مختصر وواضح (explanation) يوضح سبب صحة الإجابة.
-3. ${languageDirective}${sourceBlock}`;
+  const systemInstruction = buildLessonVerificationSystemPrompt({
+    subjectId,
+    subjectNameAr,
+    branchTitle,
+    lessonTitle,
+    activeSources,
+    excerptsText: lookup.excerptsText,
+    languageSchoolMode,
+  });
 
   const userPrompt = `أنشئ الآن 10 أسئلة اختيار من متعدد بالضبط لاجتياز درس "${lessonTitle}" (${branchTitle} - ${subjectNameAr}). أعد JSON فقط بالشكل المطلوب.`;
 
