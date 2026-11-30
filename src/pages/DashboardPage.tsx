@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type {
   AppState,
+  BranchItem,
   EnglishTrack,
   PageId,
   StudyContextPrefill,
@@ -24,6 +25,7 @@ import type {
 import {
   calculateDashboardKPIs,
   formatSecondsToClock,
+  getBranchStats,
   getSubjectDisplayDescription,
   getSubjectDisplayName,
   getSubjectStats,
@@ -549,81 +551,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
                       {isExpanded && (
                         <div className="space-y-2.5 pt-1 max-h-80 overflow-y-auto pl-1">
-                          {subject.branches.map((branch) => {
-                            const branchOpen = expandedBranches[branch.id] ?? true;
-                            const doneInBranch = branch.lessons.filter((l) => l.completed).length;
-
-                            return (
-                              <div
-                                key={branch.id}
-                                className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-3"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => toggleBranchExpand(branch.id)}
-                                  aria-expanded={branchOpen}
-                                  className="w-full flex items-center justify-between gap-2 text-xs font-bold text-slate-800 dark:text-slate-200"
-                                >
-                                  <span
-                                    dir={isEngStem ? 'ltr' : 'rtl'}
-                                    className={`truncate ${isEngStem ? 'text-right' : ''}`}
-                                  >
-                                    {branch.title}
-                                  </span>
-                                  <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums shrink-0">
-                                    {doneInBranch}/{branch.lessons.length}
-                                  </span>
-                                </button>
-
-                                {branchOpen && (
-                                  <ul className="mt-2.5 space-y-2">
-                                    {branch.lessons.map((lesson) => (
-                                      <li
-                                        key={lesson.id}
-                                        className="flex items-center justify-between gap-2 text-xs"
-                                      >
-                                        <label className="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
-                                          <input
-                                            type="checkbox"
-                                            checked={lesson.completed}
-                                            onChange={() =>
-                                              onToggleLesson(subject.id, branch.id, lesson.id)
-                                            }
-                                            className="w-4 h-4 rounded border-slate-400 dark:border-slate-600 text-emerald-500 focus:ring-indigo-500 shrink-0"
-                                          />
-                                          <span
-                                            dir={isEngStem ? 'ltr' : 'rtl'}
-                                            className={`truncate ${isEngStem ? 'text-right' : ''} ${
-                                              lesson.completed
-                                                ? 'line-through text-slate-400 dark:text-slate-500'
-                                                : 'text-slate-700 dark:text-slate-300'
-                                            }`}
-                                          >
-                                            {lesson.title}
-                                          </span>
-                                        </label>
-
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            onStudyLesson({
-                                              subjectId: subject.id,
-                                              branchTitle: branch.title,
-                                              lessonTitle: lesson.title,
-                                              modeId: 'detailed',
-                                            })
-                                          }
-                                          className="px-2.5 py-1 rounded-lg bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white font-semibold transition-colors whitespace-nowrap shrink-0"
-                                        >
-                                          ذاكر الآن
-                                        </button>
-                                      </li>
-                                    ))}
-                                  </ul>
-                                )}
-                              </div>
-                            );
-                          })}
+                          {subject.branches.map((branch) => (
+                            <DashboardBranchNode
+                              key={branch.id}
+                              branch={branch}
+                              parentPath={[]}
+                              subjectId={subject.id}
+                              isEngStem={isEngStem}
+                              expandedBranches={expandedBranches}
+                              onToggleBranchExpand={toggleBranchExpand}
+                              onToggleLesson={onToggleLesson}
+                              onStudyLesson={onStudyLesson}
+                            />
+                          ))}
                         </div>
                       )}
                     </div>
@@ -634,6 +574,122 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           })}
         </div>
       </section>
+    </div>
+  );
+};
+
+interface DashboardBranchNodeProps {
+  branch: BranchItem;
+  parentPath: string[];
+  subjectId: SubjectId;
+  isEngStem: boolean;
+  expandedBranches: Record<string, boolean>;
+  onToggleBranchExpand: (branchId: string) => void;
+  onToggleLesson: (subjectId: SubjectId, branchId: string, lessonId: string) => void;
+  onStudyLesson: (prefill: StudyContextPrefill) => void;
+}
+
+const DashboardBranchNode: React.FC<DashboardBranchNodeProps> = ({
+  branch,
+  parentPath,
+  subjectId,
+  isEngStem,
+  expandedBranches,
+  onToggleBranchExpand,
+  onToggleLesson,
+  onStudyLesson,
+}) => {
+  const branchOpen = expandedBranches[branch.id] ?? true;
+  const stats = getBranchStats(branch);
+  const currentPath = [...parentPath, branch.title];
+  const fullBranchPath = currentPath.join(' > ');
+  const childBranches = branch.subBranches || [];
+
+  return (
+    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-3">
+      <button
+        type="button"
+        onClick={() => onToggleBranchExpand(branch.id)}
+        aria-expanded={branchOpen}
+        className="w-full flex items-center justify-between gap-2 text-xs font-bold text-slate-800 dark:text-slate-200"
+      >
+        <span
+          dir={isEngStem ? 'ltr' : 'rtl'}
+          className={`truncate ${isEngStem ? 'text-right' : ''}`}
+        >
+          {branch.title}
+        </span>
+        <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums shrink-0">
+          {stats.completedCount}/{stats.lessonCount}
+        </span>
+      </button>
+
+      {branchOpen && (
+        <div className="mt-2.5 space-y-2.5">
+          {branch.lessons.length > 0 && (
+            <ul className="space-y-2">
+              {branch.lessons.map((lesson) => (
+                <li
+                  key={lesson.id}
+                  className="flex items-center justify-between gap-2 text-xs"
+                >
+                  <label className="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
+                    <input
+                      type="checkbox"
+                      checked={lesson.completed}
+                      onChange={() => onToggleLesson(subjectId, branch.id, lesson.id)}
+                      className="w-4 h-4 rounded border-slate-400 dark:border-slate-600 text-emerald-500 focus:ring-indigo-500 shrink-0"
+                    />
+                    <span
+                      dir={isEngStem ? 'ltr' : 'rtl'}
+                      className={`truncate ${isEngStem ? 'text-right' : ''} ${
+                        lesson.completed
+                          ? 'line-through text-slate-400 dark:text-slate-500'
+                          : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {lesson.title}
+                    </span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onStudyLesson({
+                        subjectId,
+                        branchTitle: fullBranchPath,
+                        lessonTitle: lesson.title,
+                        modeId: 'detailed',
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white font-semibold transition-colors whitespace-nowrap shrink-0"
+                  >
+                    ذاكر الآن
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {childBranches.length > 0 && (
+            <div className="pr-2.5 mr-1 border-r-2 border-indigo-500/25 space-y-2">
+              {childBranches.map((child) => (
+                <DashboardBranchNode
+                  key={child.id}
+                  branch={child}
+                  parentPath={currentPath}
+                  subjectId={subjectId}
+                  isEngStem={isEngStem}
+                  expandedBranches={expandedBranches}
+                  onToggleBranchExpand={onToggleBranchExpand}
+                  onToggleLesson={onToggleLesson}
+                  onStudyLesson={onStudyLesson}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

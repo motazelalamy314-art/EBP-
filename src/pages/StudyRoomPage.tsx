@@ -25,6 +25,8 @@ import type {
 import {
   STUDY_MODES,
   buildModeSystemPrompt,
+  flattenBranchesWithPaths,
+  flattenLessonsWithPaths,
   formatQuizBankToMarkdown,
   getSubjectDisplayName,
   isEnglishStemSubject,
@@ -61,6 +63,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const [selectedLessonTitle, setSelectedLessonTitle] = useState<string>(
     prefill?.lessonTitle || ''
   );
+  const [selectedLessonKey, setSelectedLessonKey] = useState<string>('');
   const [customTopic, setCustomTopic] = useState<string>('');
   const [selectedMode, setSelectedMode] = useState<StudyModeId>(
     prefill?.modeId || 'detailed'
@@ -97,17 +100,34 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     if (prefill) {
       setSelectedSubjectId(prefill.subjectId);
       const sub = state.subjects.find((s) => s.id === prefill.subjectId);
-      const matchedBranch = sub?.branches.find((b) => b.title === prefill.branchTitle);
-      const matchedLesson = matchedBranch?.lessons.find(
-        (l) => l.title === prefill.lessonTitle
-      );
+      const allBranches = sub ? flattenBranchesWithPaths(sub.branches) : [];
+      const allLessons = sub ? flattenLessonsWithPaths(sub.branches) : [];
 
-      setSelectedBranchTitle(matchedBranch ? matchedBranch.title : prefill.branchTitle || '');
+      const matchedBranch = allBranches.find(
+        (b) => b.fullPath === prefill.branchTitle || b.title === prefill.branchTitle
+      );
+      const matchedLesson = allLessons.find(
+        (entry) =>
+          entry.lesson.title === prefill.lessonTitle &&
+          (!prefill.branchTitle ||
+            entry.branchPath === prefill.branchTitle ||
+            entry.branchTitle === prefill.branchTitle)
+      ) || allLessons.find((entry) => entry.lesson.title === prefill.lessonTitle);
+
+      setSelectedBranchTitle(
+        matchedLesson
+          ? matchedLesson.branchPath
+          : matchedBranch
+            ? matchedBranch.fullPath
+            : prefill.branchTitle || ''
+      );
       if (matchedLesson) {
-        setSelectedLessonTitle(matchedLesson.title);
+        setSelectedLessonTitle(matchedLesson.lesson.title);
+        setSelectedLessonKey(`${matchedLesson.branchId}::${matchedLesson.lesson.id}`);
         setCustomTopic('');
       } else {
         setSelectedLessonTitle('');
+        setSelectedLessonKey('');
         setCustomTopic(prefill.lessonTitle || '');
       }
       if (prefill.modeId) {
@@ -140,9 +160,27 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     [state.sources, selectedSubjectId]
   );
 
-  const availableBranches = currentSubject.branches;
-  const currentBranch = availableBranches.find((b) => b.title === selectedBranchTitle);
-  const availableLessons = currentBranch ? currentBranch.lessons : [];
+  const availableBranches = useMemo(
+    () => flattenBranchesWithPaths(currentSubject.branches),
+    [currentSubject.branches]
+  );
+  const currentBranchNode = useMemo(
+    () =>
+      availableBranches.find(
+        (b) => b.fullPath === selectedBranchTitle || b.title === selectedBranchTitle
+      ),
+    [availableBranches, selectedBranchTitle]
+  );
+  const availableLessonEntries = useMemo(
+    () =>
+      currentBranchNode
+        ? flattenLessonsWithPaths(
+            [currentBranchNode.branch],
+            currentBranchNode.path.slice(0, -1)
+          )
+        : flattenLessonsWithPaths(currentSubject.branches),
+    [currentBranchNode, currentSubject.branches]
+  );
 
   const isSpecificMode = selectedMode === 'specific';
   const isLessonRequired = isLessonRequiredForMode(selectedMode);
@@ -180,12 +218,14 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setSelectedSubjectId(newId);
     setSelectedBranchTitle('');
     setSelectedLessonTitle('');
+    setSelectedLessonKey('');
     setLessonWarning('');
   };
 
   const handleBranchChange = (branchTitle: string) => {
     setSelectedBranchTitle(branchTitle);
     setSelectedLessonTitle('');
+    setSelectedLessonKey('');
     setLessonWarning('');
   };
 
@@ -490,8 +530,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   : 'لا توجد فروع مستخرجة بعد'}
               </option>
               {availableBranches.map((b) => (
-                <option key={b.id} value={b.title}>
-                  {b.title} ({b.lessons.length})
+                <option key={b.id} value={b.fullPath}>
+                  {b.fullPath} ({b.totalLessons})
                 </option>
               ))}
             </select>
@@ -518,13 +558,23 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             <select
               ref={lessonSelectRef}
               id="study-lesson"
-              value={selectedLessonTitle}
+              value={selectedLessonKey}
               aria-required={isLessonRequired}
               aria-invalid={Boolean(lessonWarning)}
               onChange={(e) => {
-                setSelectedLessonTitle(e.target.value);
-                if (lessonWarning && e.target.value.trim()) {
-                  setLessonWarning('');
+                const key = e.target.value;
+                setSelectedLessonKey(key);
+                const matched = availableLessonEntries.find(
+                  (entry) => `${entry.branchId}::${entry.lesson.id}` === key
+                );
+                if (matched) {
+                  setSelectedLessonTitle(matched.lesson.title);
+                  setSelectedBranchTitle(matched.branchPath);
+                  if (lessonWarning) {
+                    setLessonWarning('');
+                  }
+                } else {
+                  setSelectedLessonTitle('');
                 }
               }}
               className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 transition-colors ${
@@ -536,13 +586,16 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               }`}
             >
               <option value="">
-                {availableLessons.length > 0 ? 'اختر الدرس...' : 'اختر موضوعاً مخصصاً'}
+                {availableLessonEntries.length > 0 ? 'اختر الدرس...' : 'اختر موضوعاً مخصصاً'}
               </option>
-              {availableLessons.map((l) => (
-                <option key={l.id} value={l.title}>
-                  {l.title}
-                </option>
-              ))}
+              {availableLessonEntries.map((entry) => {
+                const optionKey = `${entry.branchId}::${entry.lesson.id}`;
+                return (
+                  <option key={optionKey} value={optionKey}>
+                    {entry.fullLabel}
+                  </option>
+                );
+              })}
             </select>
             {lessonWarning ? (
               <p

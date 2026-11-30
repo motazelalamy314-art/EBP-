@@ -16,9 +16,11 @@ import type {
 import {
   STORAGE_KEY,
   createInitialState,
+  findBranchAndLessonById,
   getSubjectDisplayName,
   getTodayDateString,
   mergeExtractedCurriculum,
+  toggleLessonCompletionInTree,
   validateAndParseBackup,
 } from './utils/studyLogic';
 import { Sidebar } from './components/Sidebar';
@@ -88,15 +90,11 @@ export default function App() {
             ? sub
             : {
                 ...sub,
-                branches: sub.branches.map((branch) =>
-                  branch.id !== branchId
-                    ? branch
-                    : {
-                        ...branch,
-                        lessons: branch.lessons.map((lesson) =>
-                          lesson.id !== lessonId ? lesson : { ...lesson, completed }
-                        ),
-                      }
+                branches: toggleLessonCompletionInTree(
+                  sub.branches,
+                  branchId,
+                  lessonId,
+                  completed
                 ),
               }
         ),
@@ -108,11 +106,12 @@ export default function App() {
   const handleToggleLesson = useCallback(
     (subjectId: SubjectId, branchId: string, lessonId: string) => {
       const subject = state.subjects.find((s) => s.id === subjectId);
-      const branch = subject?.branches.find((b) => b.id === branchId);
-      const lesson = branch?.lessons.find((l) => l.id === lessonId);
-      if (!lesson) return;
+      const found = subject
+        ? findBranchAndLessonById(subject.branches, branchId, lessonId)
+        : null;
+      if (!found) return;
 
-      if (!lesson.completed) {
+      if (!found.lesson.completed) {
         setVerificationTarget({ subjectId, branchId, lessonId });
         return;
       }
@@ -404,13 +403,13 @@ export default function App() {
         const targetSubject = state.subjects.find(
           (s) => s.id === verificationTarget.subjectId
         );
-        const targetBranch = targetSubject?.branches.find(
-          (b) => b.id === verificationTarget.branchId
+        if (!targetSubject) return null;
+        const found = findBranchAndLessonById(
+          targetSubject.branches,
+          verificationTarget.branchId,
+          verificationTarget.lessonId
         );
-        const targetLesson = targetBranch?.lessons.find(
-          (l) => l.id === verificationTarget.lessonId
-        );
-        if (!targetSubject || !targetBranch || !targetLesson) return null;
+        if (!found) return null;
 
         const languageSchoolMode = state.settings.languageSchoolMode ?? true;
         const subjectName = getSubjectDisplayName(targetSubject, languageSchoolMode);
@@ -423,8 +422,8 @@ export default function App() {
             settings={state.settings}
             subjectId={targetSubject.id}
             subjectName={subjectName}
-            branchTitle={targetBranch.title}
-            lessonTitle={targetLesson.title}
+            branchTitle={found.branchPath}
+            lessonTitle={found.lesson.title}
             activeSources={subjectActiveSources}
             onClose={() => setVerificationTarget(null)}
             onPassed={() =>

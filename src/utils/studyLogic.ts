@@ -312,18 +312,354 @@ export function createInitialState(): AppState {
   };
 }
 
+export function normalizeBranchTree(rawBranches: unknown): BranchItem[] {
+  if (!Array.isArray(rawBranches)) return [];
+  return rawBranches
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((b, idx) => {
+      const rawLessons = Array.isArray(b.lessons) ? b.lessons : [];
+      const lessons = rawLessons
+        .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
+        .map((l, lIdx) => ({
+          id:
+            typeof l.id === 'string' && l.id.trim()
+              ? l.id
+              : `lesson_${Date.now()}_${idx}_${lIdx}_${Math.random().toString(36).slice(2, 6)}`,
+          title: typeof l.title === 'string' ? l.title : '',
+          completed: Boolean(l.completed),
+        }));
+
+      const rawChildren = Array.isArray(b.subBranches)
+        ? b.subBranches
+        : Array.isArray(b.children)
+          ? b.children
+          : [];
+
+      return {
+        id:
+          typeof b.id === 'string' && b.id.trim()
+            ? b.id
+            : `branch_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        title: typeof b.title === 'string' ? b.title : '',
+        lessons,
+        subBranches: normalizeBranchTree(rawChildren),
+      };
+    });
+}
+
+export function getBranchStats(branch: BranchItem): {
+  branchCount: number;
+  lessonCount: number;
+  completedCount: number;
+} {
+  let branchCount = 1;
+  let lessonCount = Array.isArray(branch.lessons) ? branch.lessons.length : 0;
+  let completedCount = Array.isArray(branch.lessons)
+    ? branch.lessons.filter((l) => l.completed).length
+    : 0;
+
+  for (const child of branch.subBranches || []) {
+    const childStats = getBranchStats(child);
+    branchCount += childStats.branchCount;
+    lessonCount += childStats.lessonCount;
+    completedCount += childStats.completedCount;
+  }
+
+  return { branchCount, lessonCount, completedCount };
+}
+
+export interface FlattenedBranchNode {
+  id: string;
+  title: string;
+  path: string[];
+  fullPath: string;
+  depth: number;
+  branch: BranchItem;
+  totalLessons: number;
+  completedLessons: number;
+}
+
+export function flattenBranchesWithPaths(
+  branches: BranchItem[],
+  parentPath: string[] = []
+): FlattenedBranchNode[] {
+  const out: FlattenedBranchNode[] = [];
+  for (const branch of branches) {
+    const path = [...parentPath, branch.title];
+    const stats = getBranchStats(branch);
+    out.push({
+      id: branch.id,
+      title: branch.title,
+      path,
+      fullPath: path.join(' > '),
+      depth: parentPath.length,
+      branch,
+      totalLessons: stats.lessonCount,
+      completedLessons: stats.completedCount,
+    });
+    if (branch.subBranches && branch.subBranches.length > 0) {
+      out.push(...flattenBranchesWithPaths(branch.subBranches, path));
+    }
+  }
+  return out;
+}
+
+export interface FlattenedLessonEntry {
+  branchId: string;
+  branchTitle: string;
+  branchPath: string;
+  fullLabel: string;
+  lesson: BranchItem['lessons'][number];
+}
+
+export function flattenLessonsWithPaths(
+  branches: BranchItem[],
+  parentPath: string[] = []
+): FlattenedLessonEntry[] {
+  const out: FlattenedLessonEntry[] = [];
+  for (const branch of branches) {
+    const path = [...parentPath, branch.title];
+    const branchPath = path.join(' > ');
+    for (const lesson of branch.lessons) {
+      out.push({
+        branchId: branch.id,
+        branchTitle: branch.title,
+        branchPath,
+        fullLabel: `${branchPath} > ${lesson.title}`,
+        lesson,
+      });
+    }
+    if (branch.subBranches && branch.subBranches.length > 0) {
+      out.push(...flattenLessonsWithPaths(branch.subBranches, path));
+    }
+  }
+  return out;
+}
+
+export function findBranchAndLessonById(
+  branches: BranchItem[],
+  branchId: string,
+  lessonId: string,
+  parentPath: string[] = []
+): {
+  branch: BranchItem;
+  lesson: BranchItem['lessons'][number];
+  branchPath: string;
+  fullLabel: string;
+} | null {
+  for (const branch of branches) {
+    const path = [...parentPath, branch.title];
+    const branchPath = path.join(' > ');
+    if (branch.id === branchId) {
+      const lesson = branch.lessons.find((l) => l.id === lessonId);
+      if (lesson) {
+        return {
+          branch,
+          lesson,
+          branchPath,
+          fullLabel: `${branchPath} > ${lesson.title}`,
+        };
+      }
+    }
+    if (branch.subBranches && branch.subBranches.length > 0) {
+      const nested = findBranchAndLessonById(branch.subBranches, branchId, lessonId, path);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+export function addSubBranchToTree(
+  branches: BranchItem[],
+  parentBranchId: string,
+  subBranchTitle: string
+): BranchItem[] {
+  const cleanTitle = subBranchTitle.trim();
+  if (!cleanTitle) return branches;
+
+  return branches.map((branch) => {
+    const existingChildren = branch.subBranches || [];
+    if (branch.id === parentBranchId) {
+      const newChild: BranchItem = {
+        id: `branch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: cleanTitle,
+        lessons: [],
+        subBranches: [],
+      };
+      return {
+        ...branch,
+        subBranches: [...existingChildren, newChild],
+      };
+    }
+    if (existingChildren.length > 0) {
+      return {
+        ...branch,
+        subBranches: addSubBranchToTree(existingChildren, parentBranchId, cleanTitle),
+      };
+    }
+    return branch;
+  });
+}
+
+export function renameBranchInTree(
+  branches: BranchItem[],
+  branchId: string,
+  newTitle: string
+): BranchItem[] {
+  const cleanTitle = newTitle.trim();
+  if (!cleanTitle) return branches;
+
+  return branches.map((branch) => {
+    const children = branch.subBranches || [];
+    if (branch.id === branchId) {
+      return { ...branch, title: cleanTitle };
+    }
+    if (children.length > 0) {
+      return {
+        ...branch,
+        subBranches: renameBranchInTree(children, branchId, cleanTitle),
+      };
+    }
+    return branch;
+  });
+}
+
+export function deleteBranchFromTree(branches: BranchItem[], branchId: string): BranchItem[] {
+  return branches
+    .filter((branch) => branch.id !== branchId)
+    .map((branch) => {
+      const children = branch.subBranches || [];
+      if (children.length > 0) {
+        return {
+          ...branch,
+          subBranches: deleteBranchFromTree(children, branchId),
+        };
+      }
+      return branch;
+    });
+}
+
+export function addLessonToBranchInTree(
+  branches: BranchItem[],
+  branchId: string,
+  lessonTitle: string
+): BranchItem[] {
+  const cleanTitle = lessonTitle.trim();
+  if (!cleanTitle) return branches;
+
+  return branches.map((branch) => {
+    const children = branch.subBranches || [];
+    if (branch.id === branchId) {
+      return {
+        ...branch,
+        lessons: [
+          ...branch.lessons,
+          {
+            id: `lesson_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            title: cleanTitle,
+            completed: false,
+          },
+        ],
+      };
+    }
+    if (children.length > 0) {
+      return {
+        ...branch,
+        subBranches: addLessonToBranchInTree(children, branchId, cleanTitle),
+      };
+    }
+    return branch;
+  });
+}
+
+export function renameLessonInBranchTree(
+  branches: BranchItem[],
+  branchId: string,
+  lessonId: string,
+  newTitle: string
+): BranchItem[] {
+  const cleanTitle = newTitle.trim();
+  if (!cleanTitle) return branches;
+
+  return branches.map((branch) => {
+    const children = branch.subBranches || [];
+    if (branch.id === branchId) {
+      return {
+        ...branch,
+        lessons: branch.lessons.map((l) =>
+          l.id === lessonId ? { ...l, title: cleanTitle } : l
+        ),
+      };
+    }
+    if (children.length > 0) {
+      return {
+        ...branch,
+        subBranches: renameLessonInBranchTree(children, branchId, lessonId, cleanTitle),
+      };
+    }
+    return branch;
+  });
+}
+
+export function deleteLessonFromBranchTree(
+  branches: BranchItem[],
+  branchId: string,
+  lessonId: string
+): BranchItem[] {
+  return branches.map((branch) => {
+    const children = branch.subBranches || [];
+    if (branch.id === branchId) {
+      return {
+        ...branch,
+        lessons: branch.lessons.filter((l) => l.id !== lessonId),
+      };
+    }
+    if (children.length > 0) {
+      return {
+        ...branch,
+        subBranches: deleteLessonFromBranchTree(children, branchId, lessonId),
+      };
+    }
+    return branch;
+  });
+}
+
+export function toggleLessonCompletionInTree(
+  branches: BranchItem[],
+  branchId: string,
+  lessonId: string,
+  completed: boolean
+): BranchItem[] {
+  return branches.map((branch) => {
+    const children = branch.subBranches || [];
+    if (branch.id === branchId) {
+      return {
+        ...branch,
+        lessons: branch.lessons.map((l) =>
+          l.id === lessonId ? { ...l, completed } : l
+        ),
+      };
+    }
+    if (children.length > 0) {
+      return {
+        ...branch,
+        subBranches: toggleLessonCompletionInTree(children, branchId, lessonId, completed),
+      };
+    }
+    return branch;
+  });
+}
+
 export function getSubjectStats(subject: SubjectData) {
-  const branchCount = subject.branches.length;
+  let branchCount = 0;
   let lessonCount = 0;
   let completedCount = 0;
 
   for (const branch of subject.branches) {
-    for (const lesson of branch.lessons) {
-      lessonCount += 1;
-      if (lesson.completed) {
-        completedCount += 1;
-      }
-    }
+    const stats = getBranchStats(branch);
+    branchCount += stats.branchCount;
+    lessonCount += stats.lessonCount;
+    completedCount += stats.completedCount;
   }
 
   const completionPercent =
@@ -431,11 +767,17 @@ export function mergeExtractedCurriculum(
   extractedBranches: { title: string; lessons: string[] }[]
 ): BranchItem[] {
   const completionMap = new Map<string, boolean>();
-  for (const branch of existingBranches) {
-    for (const lesson of branch.lessons) {
-      completionMap.set(normalizeTitle(lesson.title), lesson.completed);
+  const collectCompletion = (branches: BranchItem[]) => {
+    for (const branch of branches) {
+      for (const lesson of branch.lessons) {
+        completionMap.set(normalizeTitle(lesson.title), lesson.completed);
+      }
+      if (branch.subBranches && branch.subBranches.length > 0) {
+        collectCompletion(branch.subBranches);
+      }
     }
-  }
+  };
+  collectCompletion(existingBranches);
 
   return extractedBranches
     .filter((b) => b.title && b.title.trim().length > 0)
@@ -459,6 +801,7 @@ export function mergeExtractedCurriculum(
           title: lessonTitle,
           completed: completionMap.get(normalizeTitle(lessonTitle)) ?? false,
         })),
+        subBranches: [],
       };
     });
 }
@@ -467,10 +810,7 @@ export function mergeManualCurriculum(
   existingBranches: BranchItem[],
   importedBranches: { title: string; lessons: string[] }[]
 ): BranchItem[] {
-  const result: BranchItem[] = existingBranches.map((b) => ({
-    ...b,
-    lessons: b.lessons.map((l) => ({ ...l })),
-  }));
+  const result: BranchItem[] = normalizeBranchTree(existingBranches);
 
   const branchIndexByKey = new Map<string, number>();
   result.forEach((b, idx) => {
@@ -525,6 +865,7 @@ export function mergeManualCurriculum(
         id: `branch_${Date.now()}_${bOffset}_${Math.random().toString(36).slice(2, 6)}`,
         title: cleanBranchTitle,
         lessons,
+        subBranches: [],
       });
     }
   });
@@ -1059,9 +1400,14 @@ export function validateAndParseBackup(rawJson: string): AppState {
       }))
     : [];
 
+  const normalizedSubjects: SubjectData[] = parsed.subjects.map((sub) => ({
+    ...sub,
+    branches: normalizeBranchTree(sub?.branches),
+  }));
+
   return {
     version: typeof parsed.version === 'number' ? parsed.version : 1,
-    subjects: parsed.subjects,
+    subjects: normalizedSubjects,
     englishTrack: parsed.englishTrack === 'A-Level' ? 'A-Level' : 'O-Level',
     sources: normalizedSources,
     notes: Array.isArray(parsed.notes) ? parsed.notes : [],

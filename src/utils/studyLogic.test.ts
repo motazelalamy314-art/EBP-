@@ -13,16 +13,29 @@ import {
   createInitialState,
   evaluateVerificationQuiz,
   LESSON_QUIZ_PASS_PERCENT,
+  addLessonToBranchInTree,
+  addSubBranchToTree,
+  deleteBranchFromTree,
+  deleteLessonFromBranchTree,
+  findBranchAndLessonById,
+  flattenBranchesWithPaths,
+  flattenLessonsWithPaths,
   formatSecondsToClock,
+  getBranchStats,
   getSubjectDisplayDescription,
   getSubjectDisplayName,
+  getSubjectStats,
   hasDisallowedScriptFormatting,
   isEnglishStemSubject,
   isLessonRequiredForMode,
   isStrictArabicSubject,
   mergeExtractedCurriculum,
   mergeManualCurriculum,
+  normalizeBranchTree,
+  renameBranchInTree,
+  renameLessonInBranchTree,
   sanitizeSpokenScript,
+  toggleLessonCompletionInTree,
   validateAndParseBackup,
   validateStudyRoomInput,
 } from './studyLogic';
@@ -650,5 +663,134 @@ test('Quiz generators enforce strict Standard Arabic for Arabic-only subjects an
   assert.equal(verificationStem.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION), false);
   assert.ok(verificationStem.includes('قاعدة مدارس اللغات'));
 });
+
+test('normalizeBranchTree provides backward compatibility for legacy flat localStorage branches and supports arbitrary nested children', () => {
+  const legacyFlat = [
+    {
+      id: 'b_flat',
+      title: 'النحو',
+      lessons: [{ id: 'l_flat', title: 'كان وأخواتها', completed: true }],
+    },
+    {
+      id: 'b_parent',
+      title: 'الأدب',
+      lessons: [],
+      children: [
+        {
+          id: 'b_child',
+          title: 'العصر الجاهلي',
+          lessons: [{ id: 'l_child', title: 'المعلقات', completed: false }],
+          subBranches: [
+            {
+              id: 'b_grandchild',
+              title: 'شعراء المعلقات',
+              lessons: [{ id: 'l_grand', title: 'امرؤ القيس', completed: true }],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const normalized = normalizeBranchTree(legacyFlat);
+  assert.equal(normalized.length, 2);
+  assert.deepEqual(normalized[0].subBranches, []);
+  assert.equal(normalized[0].lessons[0].completed, true);
+
+  assert.equal(normalized[1].subBranches?.length, 1);
+  assert.equal(normalized[1].subBranches?.[0].title, 'العصر الجاهلي');
+  assert.equal(normalized[1].subBranches?.[0].subBranches?.[0].title, 'شعراء المعلقات');
+  assert.deepEqual(normalized[1].subBranches?.[0].subBranches?.[0].subBranches, []);
+
+  // Backward compatibility through validateAndParseBackup (used when loading localStorage)
+  const initial = createInitialState();
+  (initial.subjects[0].branches as unknown) = legacyFlat;
+  const restored = validateAndParseBackup(JSON.stringify(initial));
+  assert.deepEqual(restored.subjects[0].branches[0].subBranches, []);
+  assert.equal(
+    restored.subjects[0].branches[1].subBranches?.[0].subBranches?.[0].lessons[0].title,
+    'امرؤ القيس'
+  );
+});
+
+test('recursive tree CRUD operations, deep stats, and full path formatting work across unlimited sub-branch depths', () => {
+  let tree = normalizeBranchTree([
+    { id: 'root_1', title: 'الفرع الرئيسي', lessons: [] },
+  ]);
+
+  // Add depth-1, depth-2, and depth-3 nested sub-branches
+  tree = addSubBranchToTree(tree, 'root_1', 'الفرع الفرعي');
+  const sub1Id = tree[0].subBranches![0].id;
+
+  tree = addSubBranchToTree(tree, sub1Id, 'فرع أعمق');
+  const sub2Id = tree[0].subBranches![0].subBranches![0].id;
+
+  // Add lessons at root and nested levels
+  tree = addLessonToBranchInTree(tree, 'root_1', 'درس تمهيدي');
+  tree = addLessonToBranchInTree(tree, sub1Id, 'اسم الدرس');
+  tree = addLessonToBranchInTree(tree, sub2Id, 'درس متقدم');
+
+  const sub1LessonId = tree[0].subBranches![0].lessons[0].id;
+  const sub2LessonId = tree[0].subBranches![0].subBranches![0].lessons[0].id;
+
+  // Toggle completion inside deep sub-branch and rename lesson/branch
+  tree = toggleLessonCompletionInTree(tree, sub2Id, sub2LessonId, true);
+  tree = renameLessonInBranchTree(tree, sub2Id, sub2LessonId, 'درس متقدم محدث');
+  tree = renameBranchInTree(tree, sub2Id, 'فرع مستوى ثالث');
+
+  // Verify stats aggregate recursively across all depths
+  const branchStats = getBranchStats(tree[0]);
+  assert.equal(branchStats.branchCount, 3);
+  assert.equal(branchStats.lessonCount, 3);
+  assert.equal(branchStats.completedCount, 1);
+
+  const subjectStats = getSubjectStats({
+    id: 'arabic',
+    nameAr: 'اللغة العربية',
+    nameEn: 'Arabic Language',
+    description: '',
+    branches: tree,
+  });
+  assert.equal(subjectStats.branchCount, 3);
+  assert.equal(subjectStats.lessonCount, 3);
+  assert.equal(subjectStats.completedCount, 1);
+  assert.equal(subjectStats.completionPercent, 33);
+
+  // Verify flattened paths match "الفرع الرئيسي > الفرع الفرعي > اسم الدرس"
+  const flatBranches = flattenBranchesWithPaths(tree);
+  assert.deepEqual(
+    flatBranches.map((b) => `${b.depth}:${b.fullPath}`),
+    [
+      '0:الفرع الرئيسي',
+      '1:الفرع الرئيسي > الفرع الفرعي',
+      '2:الفرع الرئيسي > الفرع الفرعي > فرع مستوى ثالث',
+    ]
+  );
+
+  const flatLessons = flattenLessonsWithPaths(tree);
+  assert.deepEqual(
+    flatLessons.map((l) => l.fullLabel),
+    [
+      'الفرع الرئيسي > درس تمهيدي',
+      'الفرع الرئيسي > الفرع الفرعي > اسم الدرس',
+      'الفرع الرئيسي > الفرع الفرعي > فرع مستوى ثالث > درس متقدم محدث',
+    ]
+  );
+
+  // Verify recursive lookup for Mastery Quiz modal
+  const found = findBranchAndLessonById(tree, sub1Id, sub1LessonId);
+  assert.ok(found);
+  assert.equal(found.branchPath, 'الفرع الرئيسي > الفرع الفرعي');
+  assert.equal(found.fullLabel, 'الفرع الرئيسي > الفرع الفرعي > اسم الدرس');
+
+  // Verify recursive deletion of lesson and nested sub-branch
+  tree = deleteLessonFromBranchTree(tree, sub2Id, sub2LessonId);
+  assert.equal(getBranchStats(tree[0]).lessonCount, 2);
+
+  tree = deleteBranchFromTree(tree, sub1Id);
+  assert.equal(tree[0].subBranches?.length, 0);
+  assert.equal(getBranchStats(tree[0]).lessonCount, 1);
+});
+
 
 

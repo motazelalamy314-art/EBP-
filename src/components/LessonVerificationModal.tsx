@@ -159,10 +159,12 @@ export const LessonVerificationModal: React.FC<LessonVerificationModalProps> = (
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               <bdi dir={isEngStem ? 'ltr' : 'rtl'}>{subjectName}</bdi> ·{' '}
-              <bdi dir={isEngStem ? 'ltr' : 'rtl'}>{branchTitle}</bdi> ·{' '}
-              <strong className="text-slate-700 dark:text-slate-200">
-                <bdi dir={isEngStem ? 'ltr' : 'rtl'}>{lessonTitle}</bdi>
-              </strong>
+              <bdi dir={isEngStem ? 'ltr' : 'rtl'}>
+                {branchTitle} &gt;{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {lessonTitle}
+                </strong>
+              </bdi>
             </p>
             {!isLoading && !errorMsg && (
               <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">

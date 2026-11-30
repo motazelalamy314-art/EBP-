@@ -46,6 +46,7 @@ export interface BranchItem {
   id: string;
   title: string;
   lessons: LessonItem[];
+  subBranches?: BranchItem[];
 }
 
 export interface SubjectData {

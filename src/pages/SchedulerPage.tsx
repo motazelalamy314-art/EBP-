@@ -15,6 +15,7 @@ import type {
 } from '../types/study';
 import {
   STUDY_MODES,
+  flattenBranchesWithPaths,
   getSubjectDisplayName,
   getSubjectStats,
   isEnglishStemSubject,
@@ -64,14 +65,17 @@ export const SchedulerPage: React.FC<SchedulerPageProps> = ({
         .map((s) => {
           const displayName = getSubjectDisplayName(s, languageSchoolMode);
           const isEngStem = isEnglishStemSubject(s.id, languageSchoolMode);
+          const flatBranches = flattenBranchesWithPaths(s.branches).filter(
+            (n) => n.branch.lessons.length > 0
+          );
           return {
             id: s.id,
             nameAr: displayName,
             branches:
-              s.branches.length > 0
-                ? s.branches.map((b) => ({
-                    title: b.title,
-                    lessons: b.lessons.map((l) => l.title),
+              flatBranches.length > 0
+                ? flatBranches.map((n) => ({
+                    title: n.fullPath,
+                    lessons: n.branch.lessons.map((l) => l.title),
                   }))
                 : [
                     {
