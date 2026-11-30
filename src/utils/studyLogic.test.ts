@@ -18,6 +18,7 @@ import {
   getSubjectDisplayName,
   hasDisallowedScriptFormatting,
   isEnglishStemSubject,
+  isLessonRequiredForMode,
   isStrictArabicSubject,
   mergeExtractedCurriculum,
   mergeManualCurriculum,
@@ -395,9 +396,57 @@ test('evaluateVerificationQuiz passes at >=70% and blocks completion below 70% w
   assert.equal(failedEval.wrongItems.length, 4);
 });
 
-test('validateStudyRoomInput blocks specific mode when specificPart is empty and preserves qa mode validation', () => {
+test('validateStudyRoomInput requires a specific lesson for detailed, qa, and specific modes while keeping specificPart and qa checks', () => {
+  for (const modeId of ['detailed', 'qa', 'specific'] as const) {
+    assert.equal(isLessonRequiredForMode(modeId), true);
+    const missingLesson = validateStudyRoomInput({
+      modeId,
+      lessonTitle: '',
+      specificPart: 'أنواع خبر كان',
+      userQuestion: 'سؤال',
+    });
+    assert.equal(missingLesson.ok, false);
+    if (!missingLesson.ok) {
+      assert.equal(missingLesson.field, 'lessonTitle');
+      assert.equal(
+        missingLesson.message,
+        'يرجى اختيار درس محدد أولاً لتفعيل هذا الوضع'
+      );
+    }
+
+    const allOptionLesson = validateStudyRoomInput({
+      modeId,
+      lessonTitle: 'الكل',
+      specificPart: 'أنواع خبر كان',
+      userQuestion: 'سؤال',
+    });
+    assert.equal(allOptionLesson.ok, false);
+    if (!allOptionLesson.ok) {
+      assert.equal(allOptionLesson.field, 'lessonTitle');
+    }
+  }
+
+  for (const modeId of [
+    'script',
+    'quick_review',
+    'comprehensive_review',
+    'question_bank',
+  ] as const) {
+    assert.equal(isLessonRequiredForMode(modeId), false);
+    assert.deepEqual(
+      validateStudyRoomInput({
+        modeId,
+        lessonTitle: '',
+        specificPart: '',
+        userQuestion: '',
+      }),
+      { ok: true }
+    );
+  }
+
   const emptySpecific = validateStudyRoomInput({
     modeId: 'specific',
+    lessonTitle: 'كان وأخواتها',
     specificPart: '   ',
     userQuestion: 'ملاحظة إضافية',
   });
@@ -412,6 +461,7 @@ test('validateStudyRoomInput blocks specific mode when specificPart is empty and
 
   const validSpecific = validateStudyRoomInput({
     modeId: 'specific',
+    lessonTitle: 'كان وأخواتها',
     specificPart: 'أنواع خبر كان',
     userQuestion: '',
   });
@@ -419,6 +469,7 @@ test('validateStudyRoomInput blocks specific mode when specificPart is empty and
 
   const emptyQa = validateStudyRoomInput({
     modeId: 'qa',
+    lessonTitle: 'كان وأخواتها',
     specificPart: 'أنواع خبر كان',
     userQuestion: '  ',
   });
@@ -429,6 +480,7 @@ test('validateStudyRoomInput blocks specific mode when specificPart is empty and
 
   const validDetailed = validateStudyRoomInput({
     modeId: 'detailed',
+    lessonTitle: 'كان وأخواتها',
     specificPart: '',
     userQuestion: '',
   });

@@ -28,6 +28,7 @@ import {
   formatQuizBankToMarkdown,
   getSubjectDisplayName,
   isEnglishStemSubject,
+  isLessonRequiredForMode,
   validateStudyRoomInput,
 } from '../utils/studyLogic';
 import { extractRelevantSourceExcerpts } from '../utils/sourceLookup';
@@ -68,9 +69,11 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [lessonWarning, setLessonWarning] = useState<string>('');
   const [specificPartWarning, setSpecificPartWarning] = useState<string>('');
   const [responseText, setResponseText] = useState<string>('');
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
+  const lessonSelectRef = useRef<HTMLSelectElement | null>(null);
   const specificInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quiz interactive state
@@ -142,6 +145,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const availableLessons = currentBranch ? currentBranch.lessons : [];
 
   const isSpecificMode = selectedMode === 'specific';
+  const isLessonRequired = isLessonRequiredForMode(selectedMode);
   const activeLessonTarget = selectedLessonTitle || customTopic.trim();
 
   const sourceLookupPreview = useMemo(() => {
@@ -176,28 +180,35 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setSelectedSubjectId(newId);
     setSelectedBranchTitle('');
     setSelectedLessonTitle('');
+    setLessonWarning('');
   };
 
   const handleBranchChange = (branchTitle: string) => {
     setSelectedBranchTitle(branchTitle);
     setSelectedLessonTitle('');
+    setLessonWarning('');
   };
 
   const handleGenerate = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setErrorMsg('');
+    setLessonWarning('');
     setSpecificPartWarning('');
     setSavedNotice(false);
 
     const specificPartText = customTopic.trim();
     const validation = validateStudyRoomInput({
       modeId: selectedMode,
+      lessonTitle: selectedLessonTitle,
       specificPart: specificPartText,
       userQuestion,
     });
 
     if (!validation.ok) {
-      if (validation.field === 'specificPart') {
+      if (validation.field === 'lessonTitle') {
+        setLessonWarning(validation.message);
+        lessonSelectRef.current?.focus();
+      } else if (validation.field === 'specificPart') {
         setSpecificPartWarning(validation.message);
         specificInputRef.current?.focus();
       } else {
@@ -487,17 +498,42 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           </div>
 
           <div>
-            <label
-              htmlFor="study-lesson"
-              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
-            >
-              الدرس المستخرج
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label
+                htmlFor="study-lesson"
+                className={`block text-xs font-semibold ${
+                  isLessonRequired
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                الدرس المستخرج
+              </label>
+              {isLessonRequired && (
+                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                  (مطلوب لهذا الوضع)
+                </span>
+              )}
+            </div>
             <select
+              ref={lessonSelectRef}
               id="study-lesson"
               value={selectedLessonTitle}
-              onChange={(e) => setSelectedLessonTitle(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              aria-required={isLessonRequired}
+              aria-invalid={Boolean(lessonWarning)}
+              onChange={(e) => {
+                setSelectedLessonTitle(e.target.value);
+                if (lessonWarning && e.target.value.trim()) {
+                  setLessonWarning('');
+                }
+              }}
+              className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 transition-colors ${
+                lessonWarning
+                  ? 'border-2 border-red-500 focus:ring-red-500'
+                  : isLessonRequired
+                    ? 'border-2 border-amber-500/80 ring-2 ring-amber-500/20 focus:ring-amber-500'
+                    : 'border border-slate-200 dark:border-slate-800 focus:ring-indigo-500'
+              }`}
             >
               <option value="">
                 {availableLessons.length > 0 ? 'اختر الدرس...' : 'اختر موضوعاً مخصصاً'}
@@ -508,6 +544,19 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 </option>
               ))}
             </select>
+            {lessonWarning ? (
+              <p
+                role="alert"
+                className="mt-1.5 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{lessonWarning}</span>
+              </p>
+            ) : isLessonRequired ? (
+              <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+                اختر درساً محدداً من القائمة أعلاه لتفعيل هذا الوضع.
+              </p>
+            ) : null}
           </div>
 
           <div>
@@ -611,6 +660,9 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   type="button"
                   onClick={() => {
                     setSelectedMode(mode.id);
+                    if (!isLessonRequiredForMode(mode.id)) {
+                      setLessonWarning('');
+                    }
                     if (mode.id !== 'specific') {
                       setSpecificPartWarning('');
                     }

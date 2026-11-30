@@ -532,11 +532,32 @@ export function mergeManualCurriculum(
   return result;
 }
 
+export const LESSON_REQUIRED_MODE_IDS = new Set<StudyModeId>([
+  'detailed',
+  'qa',
+  'specific',
+]);
+
+export function isLessonRequiredForMode(modeId: StudyModeId): boolean {
+  return LESSON_REQUIRED_MODE_IDS.has(modeId);
+}
+
 export function validateStudyRoomInput(params: {
   modeId: StudyModeId;
+  lessonTitle?: string;
   specificPart: string;
   userQuestion: string;
-}): { ok: true } | { ok: false; field: 'specificPart' | 'userQuestion'; message: string } {
+}):
+  | { ok: true }
+  | { ok: false; field: 'lessonTitle' | 'specificPart' | 'userQuestion'; message: string } {
+  const cleanLesson = (params.lessonTitle || '').trim();
+  if (isLessonRequiredForMode(params.modeId) && (!cleanLesson || cleanLesson === 'الكل')) {
+    return {
+      ok: false,
+      field: 'lessonTitle',
+      message: 'يرجى اختيار درس محدد أولاً لتفعيل هذا الوضع',
+    };
+  }
   if (params.modeId === 'specific' && !params.specificPart.trim()) {
     return {
       ok: false,
