@@ -1206,6 +1206,145 @@ export function buildLessonVerificationSystemPrompt(params: {
 3. ${languageDirective}${sourceBlock}`;
 }
 
+export function normalizeTeacherChatTurns(
+  messages: Array<{ role: 'user' | 'model'; content: string }>
+): Array<{ role: 'user' | 'model'; content: string }> {
+  const cleaned = messages
+    .map((m) => ({
+      role: m.role,
+      content: (m.content || '').trim(),
+    }))
+    .filter((m) => m.content.length > 0);
+
+  // Drop leading model turns so Gemini contents always start with 'user'
+  let startIdx = 0;
+  while (startIdx < cleaned.length && cleaned[startIdx].role !== 'user') {
+    startIdx += 1;
+  }
+
+  const merged: Array<{ role: 'user' | 'model'; content: string }> = [];
+  for (let i = startIdx; i < cleaned.length; i += 1) {
+    const item = cleaned[i];
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === item.role) {
+      prev.content = `${prev.content}\n\n${item.content}`;
+    } else {
+      merged.push({ ...item });
+    }
+  }
+
+  return merged;
+}
+
+export function buildTeacherChatSystemPrompt(params: {
+  basePersona: string;
+  subjectId?: SubjectId | 'general';
+  subjectNameAr?: string;
+  englishTrack?: EnglishTrack;
+  languageSchoolMode?: boolean;
+  branchTitle?: string;
+  lessonTitle?: string;
+  activeSources: SourceItem[];
+  latestUserQuery?: string;
+}): string {
+  const {
+    basePersona,
+    subjectId = 'general',
+    subjectNameAr = 'محادثة عامة في المنهج',
+    englishTrack = 'O-Level',
+    languageSchoolMode = true,
+    branchTitle,
+    lessonTitle,
+    activeSources,
+    latestUserQuery,
+  } = params;
+
+  const isGeneral = subjectId === 'general';
+  const strictArabic = !isGeneral && isStrictArabicSubject(subjectNameAr, subjectId);
+  const isEngStem =
+    !isGeneral && !strictArabic && isEnglishStemSubject(subjectId as SubjectId, languageSchoolMode);
+
+  const cleanBranch = (branchTitle || '').trim();
+  const cleanLesson = (lessonTitle || '').trim();
+
+  const teacherRoleRules = strictArabic
+    ? `أنت معلم مصري خبير، صبور، مشجع، ودقيق أكاديمياً لطلبة الصف الأول الثانوي (نظام البكالوريا المصرية الجديدة).
+${STRICT_ARABIC_SYSTEM_INSTRUCTION}
+قواعد الحوار التفاعلي مع الطالب:
+1. تحاور مع الطالب بصبر ولطف وتشجيع مستمر، واشرح المفاهيم خطوة بخطوة بتدرج منطقي واضح دون تعقيد أو قفز على الأساسيات.
+2. بعد كل خطوة أو شرح، اطرح على الطالب سؤال متابعة وتوجيه لطيف يتأكد من فهمه للجزئية الحالية ويشجعه على التفكير والمشاركة قبل الانتقال إلى النقطة التالية.
+3. إذا أخطأ الطالب في إجابته أو فهمه، صحّح له برفق ووضوح مع بيان السبب دون إحباط.
+4. حافظ على إجابات مركزة ومنظمة ومناسبة للحوار المتبادل، واستخدم تنسيقاً واضحاً يسهل قراءته.`
+    : `أنت معلم مصري خبير، صبور، مشجع، ودقيق أكاديمياً لطلبة الصف الأول الثانوي (نظام البكالوريا المصرية الجديدة).
+قواعد الحوار التفاعلي مع الطالب:
+1. تحاور مع الطالب بصبر وروح مشجعة وودودة، واشرح المفاهيم خطوة بخطوة بتدرج منطقي واضح من السهل إلى المتقدم دون قفز على الأساسيات.
+2. بعد كل فكرة أو خطوة تشرحها، اطرح على الطالب سؤال متابعة وتوجيه بسيط للتأكد من فهمه وإشراكه في التفكير قبل الانتقال للخطوة التالية (Check-in Question).
+3. إذا أخطأ الطالب أو احتار، طمئنه وشجعه وصحّح له الخطأ بلطف مع توضيح السبب العلمي أو المنطقي خطوة بخطوة.
+4. التزم بالدقة الأكاديمية الكاملة، واستخدم معادلات LaTeX ($...$ أو $$...$$) والرموز المنظمة متى احتاج الشرح ذلك.`;
+
+  const customPersonaNote =
+    !strictArabic &&
+    basePersona.trim() &&
+    basePersona.trim() !== DEFAULT_SYSTEM_INSTRUCTION.trim()
+      ? `\nتوجيه إضافي من إعدادات الطالب:\n${basePersona.trim()}`
+      : '';
+
+  const languageContextLine = strictArabic
+    ? `\nتعليمات اللغة الإلزامية الصارمة: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
+    : isEngStem
+      ? `\nقاعدة اللغة لمدارس اللغات: تحاور واشرح بالعامية المصرية الواضحة، مع كتابة جميع المصطلحات العلمية والرياضية والبرمجية والرموز والمعادلات باللغة الإنجليزية بدقة دون ترجمتها للعربية.`
+      : !isGeneral && subjectId === 'english'
+        ? `\nمسار اللغة الإنجليزية المختار: ${englishTrack === 'A-Level' ? 'المستوى الرفيع (A-Level)' : 'المستوى العادي (O-Level)'}. راعِ هذا المستوى في الشرح والمفردات وأسئلة المتابعة، مع التحاور بالعامية المصرية الواضحة.`
+        : `\nأسلوب اللغة: تحاور بالعامية المصرية الواضحة والمشجعة، ومع المصطلحات الأجنبية أو العلمية في المواد العلمية واللغات اكتب المصطلح بدقته مع توضيح معناه.`;
+
+  const contextHeader = isGeneral
+    ? 'نطاق الجلسة الحالي: محادثة تعليمية عامة حرة (يمكن للطالب السؤال في أي مادة أو مهارة مذاكرة).'
+    : `المادة المختارة: ${subjectNameAr}${cleanBranch ? ` · الفرع: ${cleanBranch}` : ''}${
+        cleanLesson ? ` · الدرس: ${cleanLesson}` : ''
+      }`;
+
+  let sourcesBlock = '';
+  if (activeSources.length > 0) {
+    const lookup = extractRelevantSourceExcerpts({
+      activeSources,
+      lessonTitle: cleanLesson,
+      branchTitle: cleanBranch,
+      userQuery: latestUserQuery,
+      maxTotalChars: 18000,
+      arabicOnlyLabels: strictArabic,
+    });
+
+    const formatLvl = (lvl: SourceLevel) =>
+      strictArabic ? (lvl === 'A-Level' ? 'المستوى المتقدم' : 'المستوى العادي') : lvl;
+
+    const levelSummary = Array.from(
+      new Set(activeSources.map((s) => formatLvl(getSourceLevel(s))))
+    ).join(' / ');
+
+    const targetLabel = cleanLesson || cleanBranch;
+    const groundingRule = strictArabic
+      ? targetLabel
+        ? `استند في شرحك وأمثلتك على مقتطفات المصادر المرفقة أدناه الخاصة بموضوع "${targetLabel}"، ولا تخرج عن منهج المادة.`
+        : 'استند في شرحك وإجاباتك على مقتطفات المصادر المرفقة أدناه قدر الإمكان مع الالتزام التام بالمنهج.'
+      : targetLabel
+        ? `Locate and ground your step-by-step explanation and check-in questions in the uploaded source excerpts below covering '${targetLabel}' (levels: ${levelSummary}).`
+        : `Use the uploaded active source excerpts below (${levelSummary}) as your primary academic reference whenever relevant.`;
+
+    sourcesBlock = `\n\n--- المصادر المرجعية المرفوعة والنشطة (${activeSources.length} مصدر) ---\n${groundingRule}\n${lookup.excerptsText}`;
+  } else if (!isGeneral) {
+    sourcesBlock =
+      '\n\nملاحظة: لا توجد مصادر مرفوعة مفعّلة لهذه المادة حالياً، فاعتمد على المنهج الرسمي المصري للصف الأول الثانوي بدقة تامة.';
+  }
+
+  const finalStrictReminder = strictArabic
+    ? `\n\nتنبيه نهائي إلزامي: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
+    : '';
+
+  return `${teacherRoleRules}${customPersonaNote}
+
+${contextHeader}${languageContextLine}${sourcesBlock}${finalStrictReminder}`;
+}
+
 /**
  * Ensures spoken script output strictly adheres to continuous narrative paragraphs
  * without markdown headers, bullet lists, numbered lists, or markdown tables.

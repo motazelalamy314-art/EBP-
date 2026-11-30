@@ -8,6 +8,7 @@ import {
   buildLessonVerificationSystemPrompt,
   buildModeSystemPrompt,
   buildQuestionBankBatchPrompts,
+  buildTeacherChatSystemPrompt,
   calculateDailyStreak,
   calculateDashboardKPIs,
   createInitialState,
@@ -32,6 +33,7 @@ import {
   mergeExtractedCurriculum,
   mergeManualCurriculum,
   normalizeBranchTree,
+  normalizeTeacherChatTurns,
   renameBranchInTree,
   renameLessonInBranchTree,
   sanitizeSpokenScript,
@@ -791,6 +793,90 @@ test('recursive tree CRUD operations, deep stats, and full path formatting work 
   assert.equal(tree[0].subBranches?.length, 0);
   assert.equal(getBranchStats(tree[0]).lessonCount, 1);
 });
+
+test('normalizeTeacherChatTurns drops leading model turns, trims blanks, and merges consecutive same-role turns', () => {
+  const normalized = normalizeTeacherChatTurns([
+    { role: 'model', content: 'مرحباً بك' },
+    { role: 'user', content: '   ' },
+    { role: 'user', content: 'سؤال أول' },
+    { role: 'user', content: 'توضيح إضافي' },
+    { role: 'model', content: 'إجابة المعلم' },
+    { role: 'user', content: 'سؤال متابعة' },
+  ]);
+
+  assert.equal(normalized.length, 3);
+  assert.deepEqual(normalized, [
+    { role: 'user', content: 'سؤال أول\n\nتوضيح إضافي' },
+    { role: 'model', content: 'إجابة المعلم' },
+    { role: 'user', content: 'سؤال متابعة' },
+  ]);
+});
+
+test('buildTeacherChatSystemPrompt supports step-by-step check-ins, source grounding, and strict Standard Arabic for humanities', () => {
+  const mathPrompt = buildTeacherChatSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'math',
+    subjectNameAr: 'Mathematics',
+    languageSchoolMode: true,
+    branchTitle: 'Algebra',
+    lessonTitle: 'Complex Numbers',
+    latestUserQuery: 'Imaginary unit i',
+    activeSources: [
+      {
+        id: 's_math_chat',
+        subjectId: 'math',
+        title: 'Official Algebra Book',
+        type: 'ministry_book',
+        level: 'O-Level',
+        content: 'Complex Numbers: The imaginary unit i satisfies i^2 = -1.',
+        charCount: 60,
+        active: true,
+        createdAt: '2026-11-30T00:00:00Z',
+      },
+    ],
+  });
+
+  assert.ok(mathPrompt.includes('خطوة بخطوة'));
+  assert.ok(mathPrompt.includes('سؤال متابعة'));
+  assert.ok(mathPrompt.includes('imaginary unit i satisfies i^2 = -1.'));
+  assert.ok(mathPrompt.includes('مدارس اللغات'));
+
+  for (const subject of [
+    { id: 'philosophy' as const, name: 'الفلسفة والمنطق' },
+    { id: 'arabic' as const, name: 'اللغة العربية' },
+    { id: 'religion' as const, name: 'التربية الدينية' },
+    { id: 'history' as const, name: 'التاريخ' },
+  ]) {
+    const strictPrompt = buildTeacherChatSystemPrompt({
+      basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+      subjectId: subject.id,
+      subjectNameAr: subject.name,
+      branchTitle: 'الوحدة الأولى',
+      lessonTitle: 'الدرس الأول',
+      latestUserQuery: 'اشرح الفكرة الأولى',
+      activeSources: [
+        {
+          id: `src_${subject.id}`,
+          subjectId: subject.id,
+          title: 'الكتاب المدرسي',
+          type: 'ministry_book',
+          level: 'O-Level',
+          content: 'نص الدرس الأول في المنهج المصري باللغة العربية الفصحى.',
+          charCount: 55,
+          active: true,
+          createdAt: '2026-11-30T00:00:00Z',
+        },
+      ],
+    });
+
+    assert.ok(strictPrompt.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION));
+    assert.ok(strictPrompt.includes('نص الدرس الأول في المنهج المصري'));
+    assert.equal(strictPrompt.includes('O-Level'), false);
+    assert.equal(strictPrompt.includes('Check-in Question'), false);
+    assert.equal(strictPrompt.includes('Locate and ground'), false);
+  }
+});
+
 
 
 

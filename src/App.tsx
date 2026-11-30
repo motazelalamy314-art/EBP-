@@ -12,6 +12,7 @@ import type {
   StudyContextPrefill,
   StudySchedule,
   SubjectId,
+  TeacherChatMessage,
 } from './types/study';
 import {
   STORAGE_KEY,
@@ -27,6 +28,7 @@ import { Sidebar } from './components/Sidebar';
 import { LessonVerificationModal } from './components/LessonVerificationModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { StudyRoomPage } from './pages/StudyRoomPage';
+import { TeacherChatPage } from './pages/TeacherChatPage';
 import { SourcesHubPage } from './pages/SourcesHubPage';
 import { SchedulerPage } from './pages/SchedulerPage';
 import { NotesLibraryPage } from './pages/NotesLibraryPage';
@@ -56,6 +58,11 @@ export default function App() {
     branchId: string;
     lessonId: string;
   } | null>(null);
+  const [teacherChatMessages, setTeacherChatMessages] = useState<TeacherChatMessage[]>([]);
+  const [teacherChatSubjectId, setTeacherChatSubjectId] = useState<SubjectId | 'general'>('general');
+  const [teacherChatBranchTitle, setTeacherChatBranchTitle] = useState<string>('');
+  const [teacherChatLessonKey, setTeacherChatLessonKey] = useState<string>('');
+  const [teacherChatLessonTitle, setTeacherChatLessonTitle] = useState<string>('');
 
   // Attach dedicated JavaScript interactive card border & hover controller
   useEffect(() => {
@@ -357,6 +364,22 @@ export default function App() {
               onChangeEnglishTrack={handleChangeEnglishTrack}
               onSaveNote={handleSaveNote}
               onRecordQuizAttempt={handleRecordQuizAttempt}
+            />
+          )}
+
+          {activePage === 'teacher-chat' && (
+            <TeacherChatPage
+              state={state}
+              messages={teacherChatMessages}
+              onChangeMessages={setTeacherChatMessages}
+              selectedSubjectId={teacherChatSubjectId}
+              onChangeSubjectId={setTeacherChatSubjectId}
+              selectedBranchTitle={teacherChatBranchTitle}
+              onChangeBranchTitle={setTeacherChatBranchTitle}
+              selectedLessonKey={teacherChatLessonKey}
+              onChangeLessonKey={setTeacherChatLessonKey}
+              selectedLessonTitle={teacherChatLessonTitle}
+              onChangeLessonTitle={setTeacherChatLessonTitle}
             />
           )}
 

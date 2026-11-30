@@ -2,6 +2,7 @@ import React from 'react';
 import {
   LayoutDashboard,
   BookOpenCheck,
+  MessagesSquare,
   FolderUp,
   CalendarClock,
   BookmarkCheck,
@@ -26,6 +27,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
   { id: 'study-room', label: 'غرفة المذاكرة', icon: BookOpenCheck },
+  { id: 'teacher-chat', label: 'اتكلم مع المدرس', icon: MessagesSquare },
   { id: 'sources', label: 'مصادر المنهج', icon: FolderUp },
   { id: 'scheduler', label: 'الجدول الذكي', icon: CalendarClock },
   { id: 'notes', label: 'مكتبة الملخصات', icon: BookmarkCheck },

@@ -16,6 +16,7 @@ import {
   buildQuestionBankBatchPrompts,
   isEnglishStemSubject,
   isStrictArabicSubject,
+  normalizeTeacherChatTurns,
   sanitizeSpokenScript,
 } from './studyLogic';
 import {
@@ -72,7 +73,8 @@ function getRequiredGeminiKey(settings: AppSettings): string {
 async function callGeminiDirect(params: {
   apiKey: string;
   model: string;
-  parts: GeminiPart[];
+  parts?: GeminiPart[];
+  contents?: Array<{ role: 'user' | 'model'; parts: GeminiPart[] }>;
   systemInstruction?: string;
   responseMimeType?: string;
   responseSchema?: Record<string, unknown>;
@@ -83,6 +85,7 @@ async function callGeminiDirect(params: {
     apiKey,
     model,
     parts,
+    contents,
     systemInstruction,
     responseMimeType,
     responseSchema,
@@ -97,12 +100,15 @@ async function callGeminiDirect(params: {
 
   const url = buildGeminiGenerateUrl(model, cleanKey);
   const body: Record<string, unknown> = {
-    contents: [
-      {
-        role: 'user',
-        parts,
-      },
-    ],
+    contents:
+      contents && contents.length > 0
+        ? contents
+        : [
+            {
+              role: 'user',
+              parts: parts || [],
+            },
+          ],
   };
 
   if (systemInstruction && systemInstruction.trim()) {
@@ -1293,3 +1299,105 @@ ${englishStemNote}
     })),
   }));
 }
+
+export async function sendTeacherChatTurn(params: {
+  settings: AppSettings;
+  systemInstruction: string;
+  messages: Array<{ role: 'user' | 'model'; content: string }>;
+}): Promise<string> {
+  const { settings, systemInstruction, messages } = params;
+  const turns = normalizeTeacherChatTurns(messages);
+  if (turns.length === 0) {
+    throw new Error('يرجى كتابة سؤالك أو رسالتك أولاً.');
+  }
+
+  if (settings.provider === 'ollama') {
+    const base = (settings.ollamaBaseUrl || 'http://localhost:11434').replace(/\/+$/, '');
+    const model = settings.customModelId.trim() || settings.modelId || 'llama3.2';
+    const resp = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        stream: false,
+        messages: [
+          { role: 'system', content: systemInstruction },
+          ...turns.map((t) => ({
+            role: t.role === 'model' ? 'assistant' : 'user',
+            content: t.content,
+          })),
+        ],
+      }),
+    });
+    const data = await parseSafeJsonResponse<{ message?: { content?: string } }>(
+      resp,
+      'تعذر الاتصال بـ Ollama. تأكد من تشغيل Ollama محلياً وتفعيل CORS'
+    );
+    const reply = (data?.message?.content || '').trim();
+    if (!reply) throw new Error('لم يُرجع المعلم أي رد.');
+    return reply;
+  }
+
+  const model = resolveEffectiveModel(settings);
+
+  if (settings.provider === 'openai_compatible') {
+    const cleanUrl = validateExternalOpenAiUrl(settings.openAiBaseUrl || '');
+    const key = (settings.openAiApiKey || '').trim();
+    if (!key) {
+      throw new Error('يرجى إدخال مفتاح الـ API الخاص بالمزود في صفحة الإعدادات.');
+    }
+    const resp = await fetch(`${cleanUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemInstruction },
+          ...turns.map((t) => ({
+            role: t.role === 'model' ? 'assistant' : 'user',
+            content: t.content,
+          })),
+        ],
+      }),
+    });
+    const data = await parseSafeJsonResponse<{
+      choices?: Array<{ message?: { content?: string } }>;
+    }>(resp, 'خطأ في قراءة استجابة المزود الخارجي');
+    const reply = (data?.choices?.[0]?.message?.content || '').trim();
+    if (!reply) throw new Error('لم يُرجع المزود أي رد.');
+    return reply;
+  }
+
+  const apiKey = getRequiredGeminiKey(settings);
+  const contents = turns.map((t) => ({
+    role: t.role,
+    parts: [{ text: t.content }],
+  }));
+
+  const { result } = await callGeminiWithDirectFallback({
+    primaryModel: model,
+    fallbackModel: DEFAULT_GEMINI_MODEL,
+    maxAttempts: 2,
+    timeoutMs: 30000,
+    operation: (activeModel) =>
+      callGeminiDirect({
+        apiKey,
+        model: activeModel,
+        systemInstruction,
+        contents,
+        thinkingLevel:
+          activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
+            ? 'LOW'
+            : undefined,
+      }),
+  });
+
+  if (!result) {
+    throw new Error('لم يتمكن المعلم من توليد رد. حاول مرة أخرى.');
+  }
+  return result;
+}
+

@@ -1,10 +1,20 @@
 export type PageId =
   | 'dashboard'
   | 'study-room'
+  | 'teacher-chat'
   | 'sources'
   | 'scheduler'
   | 'notes'
   | 'settings';
+
+export interface TeacherChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  content: string;
+  createdAt: string;
+  subjectLabel?: string;
+  lessonLabel?: string;
+}
 
 export type SubjectId =
   | 'arabic'
