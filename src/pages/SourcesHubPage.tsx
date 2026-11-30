@@ -20,6 +20,8 @@ import {
   X,
   ListPlus,
   FolderTree,
+  Video,
+  ExternalLink,
 } from 'lucide-react';
 import type {
   AppState,
@@ -41,9 +43,11 @@ import {
   getSourceLevel,
   getSubjectDisplayName,
   isEnglishStemSubject,
+  isValidHttpUrl,
   mergeManualCurriculum,
   renameBranchInTree,
   renameLessonInBranchTree,
+  validateSourceSubmission,
 } from '../utils/studyLogic';
 import { parseManualCurriculumOutline } from '../utils/sourceLookup';
 import {
@@ -84,6 +88,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const [levelFilter, setLevelFilter] = useState<'all' | SourceLevel>('all');
   const [title, setTitle] = useState<string>('');
   const [rawText, setRawText] = useState<string>('');
+  const [sourceContentError, setSourceContentError] = useState<string>('');
   const [pageCount, setPageCount] = useState<number | undefined>(undefined);
 
   // PDF progress & warnings
@@ -402,18 +407,23 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const handleSaveSource = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    setSourceContentError('');
     setStatusMessage('');
 
-    const cleanTitle = title.trim();
-    const cleanContent = rawText.trim();
-    if (!cleanTitle) {
-      setErrorMsg('من فضلك أدخل عنواناً للمصدر.');
+    const validation = validateSourceSubmission({
+      title,
+      type: sourceType,
+      content: rawText,
+    });
+    if (!validation.ok) {
+      if (validation.field === 'content') {
+        setSourceContentError(validation.message);
+      }
+      setErrorMsg(validation.message);
       return;
     }
-    if (!cleanContent) {
-      setErrorMsg('محتوى المصدر فارغ. ارفع ملفاً أو صورة للـ OCR أو الصق النص أولاً.');
-      return;
-    }
+
+    const { cleanTitle, cleanContent } = validation;
 
     const newSourceDraft: Omit<SourceItem, 'id' | 'createdAt'> = {
       subjectId: selectedSubjectId,
@@ -429,6 +439,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     onAddSource(newSourceDraft);
     setTitle('');
     setRawText('');
+    setSourceContentError('');
     setPageCount(undefined);
     setPdfProgress(null);
     setScannedWarning(false);
@@ -492,6 +503,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 setSelectedSubjectId(sub.id);
                 setLevelFilter('all');
                 setErrorMsg('');
+                setSourceContentError('');
                 setStatusMessage('');
                 setAnalysisSummary('');
                 setAnalysisReport(null);
@@ -564,12 +576,17 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
               <select
                 id="source-type"
                 value={sourceType}
-                onChange={(e) => setSourceType(e.target.value as SourceType)}
+                onChange={(e) => {
+                  setSourceType(e.target.value as SourceType);
+                  setSourceContentError('');
+                  setErrorMsg('');
+                }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
                 <option value="ministry_book">كتاب الوزارة</option>
                 <option value="summary_sheet">ملزمة / تلخيص</option>
                 <option value="video_article">رابط فيديو / مقال</option>
+                <option value="video_link">لينك فيديو</option>
               </select>
             </div>
           </div>
@@ -794,12 +811,15 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
           {/* Raw Text / Link Input */}
           <div>
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
               <label
                 htmlFor="source-content"
                 className="text-xs font-semibold text-slate-600 dark:text-slate-300"
               >
                 محتوى المصدر (نص مستخرج بالـ OCR أو PDF أو لصق يدوي)
+                {sourceType === 'video_link' && (
+                  <span className="mr-1.5 text-rose-500 font-bold">· رابط الفيديو مطلوب *</span>
+                )}
               </label>
               <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 {rawText.trim().length.toLocaleString('en-US')} حرف
@@ -807,12 +827,42 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             </div>
             <textarea
               id="source-content"
-              rows={6}
+              rows={sourceType === 'video_link' ? 3 : 6}
               value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
-              placeholder="ارفع صوراً أو PDF ليتم تفريغها هنا تلقائياً، أو الصق فهرس الكتاب ونص الدروس..."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              onChange={(e) => {
+                setRawText(e.target.value);
+                if (sourceContentError) setSourceContentError('');
+              }}
+              dir={sourceType === 'video_link' && rawText.trim() ? 'ltr' : 'rtl'}
+              placeholder={
+                sourceType === 'video_link'
+                  ? 'أدخل رابط الفيديو هنا (مثل رابط يوتيوب https://www.youtube.com/watch?v=...)...'
+                  : 'ارفع صوراً أو PDF ليتم تفريغها هنا تلقائياً، أو الصق فهرس الكتاب ونص الدروس...'
+              }
+              aria-invalid={Boolean(sourceContentError)}
+              className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                sourceContentError
+                  ? 'border-red-500 focus:ring-red-500'
+                  : sourceType === 'video_link'
+                    ? 'border-indigo-400/70 dark:border-indigo-500/50 focus:ring-indigo-500'
+                    : 'border-slate-200 dark:border-slate-800 focus:ring-indigo-500'
+              }`}
             />
+            {sourceType === 'video_link' && !sourceContentError && (
+              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                أدخل رابطاً يبدأ بـ <span dir="ltr" className="font-mono">http://</span> أو{' '}
+                <span dir="ltr" className="font-mono">https://</span> ليتم حفظه كمرجع فيديو.
+              </p>
+            )}
+            {sourceContentError && (
+              <p
+                role="alert"
+                className="mt-1.5 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{sourceContentError}</span>
+              </p>
+            )}
           </div>
 
           <button
@@ -1046,6 +1096,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 {filteredSubjectSources.map((src) => {
                   const level = getSourceLevel(src);
                   const isALevel = level === 'A-Level';
+                  const isVideoLink = src.type === 'video_link';
                   return (
                     <div
                       key={src.id}
@@ -1067,6 +1118,12 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                             >
                               {isALevel ? 'A-Level · رفيع' : 'O-Level · عادي'}
                             </span>
+                            {isVideoLink && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30 shrink-0">
+                                <Video className="w-3 h-3" />
+                                <span>لينك فيديو</span>
+                              </span>
+                            )}
                           </div>
                           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             {SOURCE_TYPE_LABELS[src.type]} · {src.charCount.toLocaleString('en-US')} حرف
@@ -1099,9 +1156,22 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                         </div>
                       </div>
 
-                      <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                        {src.content}
-                      </p>
+                      {isVideoLink && isValidHttpUrl(src.content) ? (
+                        <a
+                          href={src.content}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          dir="ltr"
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline break-all"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                          <span>{src.content}</span>
+                        </a>
+                      ) : (
+                        <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                          {src.content}
+                        </p>
+                      )}
                     </div>
                   );
                 })}

@@ -4,6 +4,7 @@ const SOURCE_TYPE_NAMES: Record<SourceType, string> = {
   ministry_book: 'كتاب الوزارة',
   summary_sheet: 'ملزمة / تلخيص',
   video_article: 'رابط فيديو / مقال',
+  video_link: 'لينك فيديو',
 };
 
 function formatSourceLevelTag(

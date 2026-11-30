@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SYSTEM_INSTRUCTION,
   OFFICIAL_SUBJECTS,
+  SOURCE_TYPE_LABELS,
   STRICT_ARABIC_SYSTEM_INSTRUCTION,
   STUDY_MODES,
   buildLessonVerificationSystemPrompt,
@@ -30,6 +31,7 @@ import {
   isEnglishStemSubject,
   isLessonRequiredForMode,
   isStrictArabicSubject,
+  isValidHttpUrl,
   mergeExtractedCurriculum,
   mergeManualCurriculum,
   normalizeBranchTree,
@@ -39,6 +41,7 @@ import {
   sanitizeSpokenScript,
   toggleLessonCompletionInTree,
   validateAndParseBackup,
+  validateSourceSubmission,
   validateStudyRoomInput,
 } from './studyLogic';
 
@@ -876,6 +879,73 @@ test('buildTeacherChatSystemPrompt supports step-by-step check-ins, source groun
     assert.equal(strictPrompt.includes('Locate and ground'), false);
   }
 });
+
+test('video_link source type validates http/https URLs strictly and persists alongside existing source types', () => {
+  assert.equal(SOURCE_TYPE_LABELS.video_link, 'لينك فيديو');
+  assert.equal(isValidHttpUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), true);
+  assert.equal(isValidHttpUrl('http://example.com/lesson-1'), true);
+  assert.equal(isValidHttpUrl('youtube.com/watch?v=123'), false);
+  assert.equal(isValidHttpUrl('ftp://example.com/video.mp4'), false);
+  assert.equal(isValidHttpUrl('https://not valid spaces.com'), false);
+
+  const emptyVideo = validateSourceSubmission({
+    title: 'شرح الدرس الأول',
+    type: 'video_link',
+    content: '   ',
+  });
+  assert.equal(emptyVideo.ok, false);
+  if (!emptyVideo.ok) {
+    assert.equal(emptyVideo.field, 'content');
+    assert.ok(emptyVideo.message.includes('يرجى إدخال رابط فيديو صحيح'));
+  }
+
+  const invalidVideo = validateSourceSubmission({
+    title: 'شرح الدرس الأول',
+    type: 'video_link',
+    content: 'مجرد نص غير صالح كرابط',
+  });
+  assert.equal(invalidVideo.ok, false);
+  if (!invalidVideo.ok) {
+    assert.equal(invalidVideo.field, 'content');
+  }
+
+  const validVideo = validateSourceSubmission({
+    title: 'شرح الجبر',
+    type: 'video_link',
+    content: '  https://youtu.be/abc123xyz  ',
+  });
+  assert.deepEqual(validVideo, {
+    ok: true,
+    cleanTitle: 'شرح الجبر',
+    cleanContent: 'https://youtu.be/abc123xyz',
+  });
+
+  // Existing non-URL source types remain unchanged
+  const validBook = validateSourceSubmission({
+    title: 'كتاب الوزارة',
+    type: 'ministry_book',
+    content: 'نص الدرس الأول',
+  });
+  assert.equal(validBook.ok, true);
+
+  // Backup / localStorage persistence preserves video_link
+  const state = createInitialState();
+  state.sources.push({
+    id: 'src_vid_1',
+    subjectId: 'math',
+    title: 'فيديو شرح الأعداد المركبة',
+    type: 'video_link',
+    level: 'O-Level',
+    content: 'https://www.youtube.com/watch?v=abc123',
+    charCount: 39,
+    active: true,
+    createdAt: '2026-11-30T07:45:00Z',
+  });
+  const restored = validateAndParseBackup(JSON.stringify(state));
+  assert.equal(restored.sources[0].type, 'video_link');
+  assert.equal(restored.sources[0].content, 'https://www.youtube.com/watch?v=abc123');
+});
+
 
 
 

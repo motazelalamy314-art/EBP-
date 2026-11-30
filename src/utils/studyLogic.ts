@@ -225,7 +225,62 @@ export const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
   ministry_book: 'كتاب الوزارة',
   summary_sheet: 'ملزمة / تلخيص',
   video_article: 'رابط فيديو / مقال',
+  video_link: 'لينك فيديو',
 };
+
+export function isValidHttpUrl(rawValue: string): boolean {
+  const trimmed = (rawValue || '').trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      Boolean(parsed.hostname && parsed.hostname.includes('.'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function validateSourceSubmission(params: {
+  title: string;
+  type: SourceType;
+  content: string;
+}):
+  | { ok: true; cleanTitle: string; cleanContent: string }
+  | { ok: false; field: 'title' | 'content'; message: string } {
+  const cleanTitle = (params.title || '').trim();
+  const cleanContent = (params.content || '').trim();
+
+  if (!cleanTitle) {
+    return {
+      ok: false,
+      field: 'title',
+      message: 'من فضلك أدخل عنواناً للمصدر.',
+    };
+  }
+
+  if (params.type === 'video_link') {
+    if (!cleanContent || !isValidHttpUrl(cleanContent)) {
+      return {
+        ok: false,
+        field: 'content',
+        message: 'يرجى إدخال رابط فيديو صحيح في خانة محتوى المصدر (يبدأ بـ http:// أو https://)',
+      };
+    }
+    return { ok: true, cleanTitle, cleanContent };
+  }
+
+  if (!cleanContent) {
+    return {
+      ok: false,
+      field: 'content',
+      message: 'محتوى المصدر فارغ. ارفع ملفاً أو صورة للـ OCR أو الصق النص أولاً.',
+    };
+  }
+
+  return { ok: true, cleanTitle, cleanContent };
+}
 
 export const SOURCE_LEVEL_LABELS: Record<SourceLevel, string> = {
   'O-Level': 'O-Level (مستوى عادي)',

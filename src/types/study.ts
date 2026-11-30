@@ -38,7 +38,7 @@ export type StudyModeId =
   | 'comprehensive_review'
   | 'question_bank';
 
-export type SourceType = 'ministry_book' | 'summary_sheet' | 'video_article';
+export type SourceType = 'ministry_book' | 'summary_sheet' | 'video_article' | 'video_link';
 
 export type SourceLevel = 'O-Level' | 'A-Level';
 
