@@ -163,6 +163,17 @@ test('spoken script validator and sanitizer enforce continuous paragraphs withou
 
 test('all 7 study modes exist and prompt builder injects active sources, English track, and Language School STEM rules', () => {
   assert.equal(STUDY_MODES.length, 7);
+  const quickMode = STUDY_MODES.find((m) => m.id === 'quick_review');
+  assert.equal(quickMode?.label, 'ملخص');
+  assert.ok(
+    buildModeSystemPrompt({
+      modeId: 'quick_review',
+      basePersona: 'معلم مصري',
+      subjectNameAr: 'العلوم المتكاملة',
+      subjectId: 'science',
+      activeSources: [],
+    }).includes('وضع الشرح: "ملخص"')
+  );
   const prompt = buildModeSystemPrompt({
     modeId: 'script',
     basePersona: 'معلم مصري',
