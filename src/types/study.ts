@@ -2,6 +2,7 @@ export type PageId =
   | 'dashboard'
   | 'study-room'
   | 'teacher-chat'
+  | 'calculator'
   | 'sources'
   | 'scheduler'
   | 'notes'

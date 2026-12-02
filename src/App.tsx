@@ -29,6 +29,7 @@ import { LessonVerificationModal } from './components/LessonVerificationModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { StudyRoomPage } from './pages/StudyRoomPage';
 import { TeacherChatPage } from './pages/TeacherChatPage';
+import { CalculatorPage } from './pages/CalculatorPage';
 import { SourcesHubPage } from './pages/SourcesHubPage';
 import { SchedulerPage } from './pages/SchedulerPage';
 import { NotesLibraryPage } from './pages/NotesLibraryPage';
@@ -50,7 +51,16 @@ function loadPersistedState(): AppState {
 
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadPersistedState());
-  const [activePage, setActivePage] = useState<PageId>('dashboard');
+  const [activePage, setActivePage] = useState<PageId>(() => {
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname.toLowerCase();
+      const hash = window.location.hash.toLowerCase();
+      if (path.includes('calculator') || hash === '#calculator') {
+        return 'calculator';
+      }
+    }
+    return 'dashboard';
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [studyPrefill, setStudyPrefill] = useState<StudyContextPrefill | null>(null);
   const [verificationTarget, setVerificationTarget] = useState<{
@@ -382,6 +392,8 @@ export default function App() {
               onChangeLessonTitle={setTeacherChatLessonTitle}
             />
           )}
+
+          {activePage === 'calculator' && <CalculatorPage state={state} />}
 
           {activePage === 'sources' && (
             <SourcesHubPage
