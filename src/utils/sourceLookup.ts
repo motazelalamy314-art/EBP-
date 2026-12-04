@@ -5,7 +5,18 @@ const SOURCE_TYPE_NAMES: Record<SourceType, string> = {
   summary_sheet: 'ملزمة / تلخيص',
   video_article: 'رابط فيديو / مقال',
   video_link: 'لينك فيديو',
+  web_article: 'مقال / موقع خارجي',
 };
+
+export function sanitizeWebSourceContent(content: string): string {
+  return (content || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^(?:URL Source|Published Time|Markdown Content):\s*.*$/gim, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^)]+\)/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 function formatSourceLevelTag(
   src: Pick<SourceItem, 'level'>,
@@ -458,10 +469,12 @@ export function extractRelevantSourceExcerpts(params: {
   if (!hasSearchTarget) {
     const perSource = Math.max(2500, Math.floor(maxTotalChars / activeSources.length));
     const text = activeSources
-      .map(
-        (s, idx) =>
-          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)})]\n${s.content.slice(0, perSource)}`
-      )
+      .map((s, idx) => {
+        const cleanBody =
+          s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
+        const urlNote = s.sourceUrl ? ` · ${s.sourceUrl}` : '';
+        return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote})]\n${cleanBody.slice(0, perSource)}`;
+      })
       .join('\n\n');
     return {
       excerptsText: text,
@@ -475,13 +488,17 @@ export function extractRelevantSourceExcerpts(params: {
   const WINDOW_STEP = 750;
   const perSourceHits: Array<{
     source: SourceItem;
+    normalizedContent: string;
     sourceIdx: number;
     ranges: Array<{ start: number; end: number; score: number; pageLabel: string }>;
   }> = [];
 
   for (let sIdx = 0; sIdx < activeSources.length; sIdx += 1) {
     const src = activeSources[sIdx];
-    const content = src.content || '';
+    const content =
+      src.type === 'web_article'
+        ? sanitizeWebSourceContent(src.content || '')
+        : src.content || '';
     if (!content.trim()) continue;
 
     // Short sources fit wholly without window slicing
@@ -498,6 +515,7 @@ export function extractRelevantSourceExcerpts(params: {
         const pageLabel = detectPageLabelNearIndex(content, 0, content.length);
         perSourceHits.push({
           source: src,
+          normalizedContent: content,
           sourceIdx: sIdx,
           ranges: [
             {
@@ -617,6 +635,7 @@ export function extractRelevantSourceExcerpts(params: {
 
     perSourceHits.push({
       source: src,
+      normalizedContent: content,
       sourceIdx: sIdx,
       ranges: topMerged,
     });
@@ -626,10 +645,12 @@ export function extractRelevantSourceExcerpts(params: {
   if (perSourceHits.length === 0) {
     const perSource = Math.max(2500, Math.floor(maxTotalChars / activeSources.length));
     const text = activeSources
-      .map(
-        (s, idx) =>
-          `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${s.content.slice(0, perSource)}`
-      )
+      .map((s, idx) => {
+        const cleanBody =
+          s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
+        const urlNote = s.sourceUrl ? ` · ${s.sourceUrl}` : '';
+        return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${cleanBody.slice(0, perSource)}`;
+      })
       .join('\n\n');
     return {
       excerptsText: text,
@@ -653,7 +674,9 @@ export function extractRelevantSourceExcerpts(params: {
     for (let rIdx = 0; rIdx < hit.ranges.length; rIdx += 1) {
       if (remainingChars <= 300) break;
       const r = hit.ranges[rIdx];
-      const slice = hit.source.content.slice(r.start, Math.min(r.end, r.start + remainingChars)).trim();
+      const slice = hit.normalizedContent
+        .slice(r.start, Math.min(r.end, r.start + remainingChars))
+        .trim();
       if (!slice) continue;
 
       remainingChars -= slice.length;
@@ -662,8 +685,9 @@ export function extractRelevantSourceExcerpts(params: {
 
       const locationTag = r.pageLabel ? ` · ${r.pageLabel}` : '';
       const levelTag = formatSourceLevelTag(hit.source, arabicOnlyLabels);
+      const urlNote = hit.source.sourceUrl ? ` · ${hit.source.sourceUrl}` : '';
       blocksForSource.push(
-        `[مصدر ${hit.sourceIdx + 1}: ${hit.source.title} (${SOURCE_TYPE_NAMES[hit.source.type]} · مستوى: ${levelTag})${locationTag} — مقتطف ${rIdx + 1}]\n${slice}`
+        `[مصدر ${hit.sourceIdx + 1}: ${hit.source.title} (${SOURCE_TYPE_NAMES[hit.source.type]} · مستوى: ${levelTag}${urlNote})${locationTag} — مقتطف ${rIdx + 1}]\n${slice}`
       );
     }
 

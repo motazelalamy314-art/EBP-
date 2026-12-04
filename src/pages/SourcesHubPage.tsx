@@ -22,6 +22,8 @@ import {
   FolderTree,
   Video,
   ExternalLink,
+  Globe,
+  Link2,
 } from 'lucide-react';
 import type {
   AppState,
@@ -37,13 +39,16 @@ import {
   SOURCE_TYPE_LABELS,
   addLessonToBranchInTree,
   addSubBranchToTree,
+  buildModeSystemPrompt,
   deleteBranchFromTree,
   deleteLessonFromBranchTree,
+  detectLinkSourceKind,
   getBranchStats,
   getSourceLevel,
   getSubjectDisplayName,
   isEnglishStemSubject,
   isValidHttpUrl,
+  isYouTubeUrl,
   mergeManualCurriculum,
   renameBranchInTree,
   renameLessonInBranchTree,
@@ -56,7 +61,12 @@ import {
   renderPdfPageRangeToImages,
   type PdfExtractionProgress,
 } from '../utils/pdfExtractor';
-import { extractCurriculumFromSources, performOcrOnImages } from '../utils/aiClient';
+import {
+  extractCurriculumFromSources,
+  generateStudyContent,
+  performOcrOnImages,
+  scrapeExternalSourceUrl,
+} from '../utils/aiClient';
 
 interface SourcesHubPageProps {
   state: AppState;
@@ -88,6 +98,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const [levelFilter, setLevelFilter] = useState<'all' | SourceLevel>('all');
   const [title, setTitle] = useState<string>('');
   const [rawText, setRawText] = useState<string>('');
+  const [externalUrlInput, setExternalUrlInput] = useState<string>('');
+  const [scrapedSourceUrl, setScrapedSourceUrl] = useState<string>('');
+  const [isScrapingUrl, setIsScrapingUrl] = useState<boolean>(false);
   const [sourceContentError, setSourceContentError] = useState<string>('');
   const [pageCount, setPageCount] = useState<number | undefined>(undefined);
 
@@ -108,11 +121,16 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   } | null>(null);
   const ocrCancelRef = useRef<boolean>(false);
 
-  // Curriculum AI extraction state
+  // Curriculum AI extraction & Egyptian study notes state
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
+  const [isGeneratingNotes, setIsGeneratingNotes] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [analysisSummary, setAnalysisSummary] = useState<string>('');
   const [analysisReport, setAnalysisReport] = useState<SourceAnalysisReport | null>(null);
+  const [egyptianStudyNotes, setEgyptianStudyNotes] = useState<{
+    sourceTitle: string;
+    content: string;
+  } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
   // Manual Branch & Lesson Editor state
@@ -213,6 +231,98 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       );
     } finally {
       setIsAnalyzing(false);
+    }
+  };
+
+  const runEgyptianStudyNotesForSource = async (targetSource: SourceItem) => {
+    if (!targetSource.content.trim()) return;
+    setIsGeneratingNotes(true);
+    setEgyptianStudyNotes(null);
+    try {
+      const systemInstruction = buildModeSystemPrompt({
+        modeId: 'quick_review',
+        basePersona: state.settings.systemInstruction,
+        subjectNameAr: currentSubjectDisplay,
+        subjectId: selectedSubjectId,
+        englishTrack: state.englishTrack,
+        isEnglish: selectedSubjectId === 'english',
+        languageSchoolMode,
+        activeSources: [targetSource],
+        lessonTitle: targetSource.title,
+      });
+
+      const userPrompt = `لخّص واشرح محتوى المصدر التالي ("${targetSource.title}") لمادة ${currentSubjectDisplay} في مذكرة مذاكرة عملية بالعامية المصرية الواضحة مع إبراز أهم الأفكار والنقاط والقوانين وأشهر أسئلة الامتحان المتوقعة.`;
+
+      const res = await generateStudyContent({
+        settings: state.settings,
+        modeId: 'quick_review',
+        systemInstruction,
+        userPrompt,
+        subjectId: selectedSubjectId,
+        subjectNameAr: currentSubjectDisplay,
+      });
+
+      if (res.text.trim()) {
+        setEgyptianStudyNotes({
+          sourceTitle: targetSource.title,
+          content: res.text.trim(),
+        });
+      }
+    } catch (err) {
+      setErrorMsg((prev) =>
+        prev
+          ? prev
+          : err instanceof Error
+            ? `تم حفظ المصدر، لكن تعذر توليد مذكرة العامية المصرية: ${err.message}`
+            : 'تم حفظ المصدر، لكن تعذر توليد مذكرة المذاكرة.'
+      );
+    } finally {
+      setIsGeneratingNotes(false);
+    }
+  };
+
+  const handleScrapeUrlPreview = async (urlToFetch: string) => {
+    const cleanUrl = urlToFetch.trim();
+    if (!isValidHttpUrl(cleanUrl)) {
+      setSourceContentError(
+        'يرجى إدخال رابط صحيح يبدأ بـ http:// أو https:// (رابط يوتيوب أو مقال/موقع خارجي).'
+      );
+      return;
+    }
+
+    if (isYouTubeUrl(cleanUrl)) {
+      setSourceType('video_link');
+      setRawText(cleanUrl);
+      setScrapedSourceUrl(cleanUrl);
+      if (!title.trim()) {
+        setTitle('شرح فيديو يوتيوب');
+      }
+      setStatusMessage('تم التعرف على رابط فيديو يوتيوب. اضغط "حفظ المصدر وتفعيله" لإضافته للمادة.');
+      return;
+    }
+
+    setErrorMsg('');
+    setSourceContentError('');
+    setStatusMessage('');
+    setIsScrapingUrl(true);
+    try {
+      const scraped = await scrapeExternalSourceUrl(cleanUrl);
+      setSourceType('web_article');
+      if (!title.trim()) {
+        setTitle(scraped.title);
+      }
+      setRawText(scraped.content);
+      setScrapedSourceUrl(scraped.url);
+      setStatusMessage(
+        `تم جلب نص المقال بنجاح من (${new URL(scraped.url).hostname}) بعدد ${scraped.content.length.toLocaleString('en-US')} حرف. يمكنك مراجعته أو الضغط على "حفظ المصدر وتفعيله".`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'تعذر جلب النص من الرابط الخارجي.';
+      setErrorMsg(msg);
+      setSourceContentError(msg);
+    } finally {
+      setIsScrapingUrl(false);
     }
   };
 
@@ -410,10 +520,70 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setSourceContentError('');
     setStatusMessage('');
 
+    const trimmedInput = rawText.trim() || externalUrlInput.trim();
+    const isLinkType =
+      sourceType === 'video_link' ||
+      sourceType === 'video_article' ||
+      sourceType === 'web_article';
+
+    let effectiveType: SourceType = sourceType;
+    let effectiveTitle = title.trim();
+    let effectiveContent = rawText.trim();
+    let effectiveSourceUrl = scrapedSourceUrl.trim() || undefined;
+    let shouldAutoRunWebPipeline = false;
+
+    if (isLinkType || isValidHttpUrl(trimmedInput)) {
+      if (!trimmedInput) {
+        const msg =
+          sourceType === 'video_link'
+            ? 'يرجى إدخال رابط فيديو أو مقال/موقع خارجي صحيح في خانة محتوى المصدر (يبدأ بـ http:// أو https://)'
+            : 'يرجى إدخال رابط الموقع/المقال أو نصه المستخرج في خانة محتوى المصدر.';
+        setSourceContentError(msg);
+        setErrorMsg(msg);
+        return;
+      }
+
+      if (isValidHttpUrl(trimmedInput)) {
+        const linkKind = detectLinkSourceKind(trimmedInput);
+        if (linkKind === 'youtube') {
+          effectiveType = 'video_link';
+          effectiveContent = trimmedInput;
+          effectiveSourceUrl = trimmedInput;
+        } else if (linkKind === 'web_article') {
+          setIsScrapingUrl(true);
+          try {
+            const scraped = await scrapeExternalSourceUrl(trimmedInput);
+            effectiveType = 'web_article';
+            effectiveTitle = effectiveTitle || scraped.title;
+            effectiveContent = scraped.content;
+            effectiveSourceUrl = scraped.url;
+            shouldAutoRunWebPipeline = true;
+          } catch (err) {
+            const msg =
+              err instanceof Error ? err.message : 'تعذر استخراج النص من الرابط الخارجي.';
+            setSourceContentError(msg);
+            setErrorMsg(msg);
+            setIsScrapingUrl(false);
+            return;
+          } finally {
+            setIsScrapingUrl(false);
+          }
+        }
+      } else if (sourceType === 'video_link') {
+        const msg =
+          'يرجى إدخال رابط فيديو صحيح أو رابط مقال خارجي في خانة محتوى المصدر (يبدأ بـ http:// أو https://)';
+        setSourceContentError(msg);
+        setErrorMsg(msg);
+        return;
+      } else if (effectiveType === 'web_article' && effectiveSourceUrl) {
+        shouldAutoRunWebPipeline = true;
+      }
+    }
+
     const validation = validateSourceSubmission({
-      title,
-      type: sourceType,
-      content: rawText,
+      title: effectiveTitle,
+      type: effectiveType,
+      content: effectiveContent,
     });
     if (!validation.ok) {
       if (validation.field === 'content') {
@@ -428,9 +598,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     const newSourceDraft: Omit<SourceItem, 'id' | 'createdAt'> = {
       subjectId: selectedSubjectId,
       title: cleanTitle,
-      type: sourceType,
+      type: effectiveType,
       level: sourceLevel,
       content: cleanContent,
+      sourceUrl: effectiveSourceUrl,
       charCount: cleanContent.length,
       pageCount,
       active: true,
@@ -439,6 +610,8 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     onAddSource(newSourceDraft);
     setTitle('');
     setRawText('');
+    setExternalUrlInput('');
+    setScrapedSourceUrl('');
     setSourceContentError('');
     setPageCount(undefined);
     setPdfProgress(null);
@@ -448,16 +621,19 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       `تمت إضافة "${cleanTitle}" (${sourceLevel}) وتفعيله كمصدر لمادة ${currentSubjectDisplay}.`
     );
 
-    if (state.settings.autoSyncSources) {
-      const syntheticList: SourceItem[] = [
-        ...activeSubjectSources,
-        {
-          ...newSourceDraft,
-          id: 'temp',
-          createdAt: new Date().toISOString(),
-        },
-      ];
+    const syntheticNewSource: SourceItem = {
+      ...newSourceDraft,
+      id: 'temp_new',
+      createdAt: new Date().toISOString(),
+    };
+
+    if (shouldAutoRunWebPipeline || state.settings.autoSyncSources) {
+      const syntheticList: SourceItem[] = [...activeSubjectSources, syntheticNewSource];
       await runCurriculumAnalysis(syntheticList);
+    }
+
+    if (shouldAutoRunWebPipeline) {
+      await runEgyptianStudyNotesForSource(syntheticNewSource);
     }
   };
 
@@ -507,6 +683,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 setStatusMessage('');
                 setAnalysisSummary('');
                 setAnalysisReport(null);
+                setEgyptianStudyNotes(null);
                 setManualNotice('');
                 setManualError('');
                 setEditingBranchId(null);
@@ -587,6 +764,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 <option value="summary_sheet">ملزمة / تلخيص</option>
                 <option value="video_article">رابط فيديو / مقال</option>
                 <option value="video_link">لينك فيديو</option>
+                <option value="web_article">مقال / موقع خارجي</option>
               </select>
             </div>
           </div>
@@ -663,6 +841,75 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 className="sr-only"
               />
             </label>
+          </div>
+
+          {/* Quick URL Importer (YouTube + Any External Website / Article) */}
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="source-url-input"
+                className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+              >
+                <Link2 className="w-3.5 h-3.5 text-indigo-500" />
+                <span>استيراد من رابط ويب (يوتيوب أو موقع / مقال تعليمي)</span>
+              </label>
+
+              {isValidHttpUrl(externalUrlInput) && (
+                isYouTubeUrl(externalUrlInput) ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30">
+                    <Video className="w-3 h-3" />
+                    <span>فيديو يوتيوب</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30">
+                    <Globe className="w-3 h-3" />
+                    <span>مقال / موقع خارجي</span>
+                  </span>
+                )
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="source-url-input"
+                type="url"
+                dir="ltr"
+                value={externalUrlInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setExternalUrlInput(val);
+                  if (sourceContentError) setSourceContentError('');
+                  if (isValidHttpUrl(val)) {
+                    setSourceType(isYouTubeUrl(val) ? 'video_link' : 'web_article');
+                    setRawText(val);
+                  }
+                }}
+                placeholder="https://moe.gov.eg/... أو https://www.youtube.com/watch?v=..."
+                className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <button
+                type="button"
+                disabled={isScrapingUrl || !isValidHttpUrl(externalUrlInput)}
+                onClick={() => handleScrapeUrlPreview(externalUrlInput)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors shrink-0"
+              >
+                {isScrapingUrl ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جاري الجلب...</span>
+                  </>
+                ) : (
+                  <>
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>جلب النص من الرابط</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              يدعم روابط يوتيوب ومواقع الوزارة والمقالات التعليمية الخارجية مثل{' '}
+              <span dir="ltr" className="font-mono">https://moe.gov.eg/</span>
+            </p>
           </div>
 
           {/* Live PDF Progress Bar */}
@@ -812,48 +1059,78 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
           {/* Raw Text / Link Input */}
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-              <label
-                htmlFor="source-content"
-                className="text-xs font-semibold text-slate-600 dark:text-slate-300"
-              >
-                محتوى المصدر (نص مستخرج بالـ OCR أو PDF أو لصق يدوي)
-                {sourceType === 'video_link' && (
-                  <span className="mr-1.5 text-rose-500 font-bold">· رابط الفيديو مطلوب *</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="source-content"
+                  className="text-xs font-semibold text-slate-600 dark:text-slate-300"
+                >
+                  محتوى المصدر (نص مستخرج بالـ OCR أو PDF أو رابط ويب أو لصق يدوي)
+                  {(sourceType === 'video_link' || sourceType === 'web_article') && (
+                    <span className="mr-1.5 text-rose-500 font-bold">· مطلوب *</span>
+                  )}
+                </label>
+
+                {isValidHttpUrl(rawText) && (
+                  isYouTubeUrl(rawText) ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30">
+                      <Video className="w-3 h-3" />
+                      <span>فيديو يوتيوب</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30">
+                      <Globe className="w-3 h-3" />
+                      <span>مقال / موقع خارجي</span>
+                    </span>
+                  )
                 )}
-              </label>
+              </div>
               <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 {rawText.trim().length.toLocaleString('en-US')} حرف
               </span>
             </div>
             <textarea
               id="source-content"
-              rows={sourceType === 'video_link' ? 3 : 6}
+              rows={
+                sourceType === 'video_link' ||
+                (sourceType === 'web_article' && isValidHttpUrl(rawText))
+                  ? 3
+                  : 6
+              }
               value={rawText}
               onChange={(e) => {
-                setRawText(e.target.value);
+                const nextVal = e.target.value;
+                setRawText(nextVal);
                 if (sourceContentError) setSourceContentError('');
+                if (isValidHttpUrl(nextVal)) {
+                  setExternalUrlInput(nextVal.trim());
+                }
               }}
-              dir={sourceType === 'video_link' && rawText.trim() ? 'ltr' : 'rtl'}
+              dir={isValidHttpUrl(rawText) ? 'ltr' : 'rtl'}
               placeholder={
-                sourceType === 'video_link'
-                  ? 'أدخل رابط الفيديو هنا (مثل رابط يوتيوب https://www.youtube.com/watch?v=...)...'
-                  : 'ارفع صوراً أو PDF ليتم تفريغها هنا تلقائياً، أو الصق فهرس الكتاب ونص الدروس...'
+                sourceType === 'video_link' ||
+                sourceType === 'web_article' ||
+                sourceType === 'video_article'
+                  ? 'أدخل رابط يوتيوب أو رابط أي مقال/موقع تعليمي (مثل https://moe.gov.eg/... أو https://www.youtube.com/watch?v=...)...'
+                  : 'ارفع صوراً أو PDF ليتم تفريغها هنا تلقائياً، أو الصق رابط موقع/مقال أو فهرس الكتاب ونص الدروس...'
               }
               aria-invalid={Boolean(sourceContentError)}
               className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
                 sourceContentError
                   ? 'border-red-500 focus:ring-red-500'
-                  : sourceType === 'video_link'
+                  : sourceType === 'video_link' || sourceType === 'web_article'
                     ? 'border-indigo-400/70 dark:border-indigo-500/50 focus:ring-indigo-500'
                     : 'border-slate-200 dark:border-slate-800 focus:ring-indigo-500'
               }`}
             />
-            {sourceType === 'video_link' && !sourceContentError && (
-              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                أدخل رابطاً يبدأ بـ <span dir="ltr" className="font-mono">http://</span> أو{' '}
-                <span dir="ltr" className="font-mono">https://</span> ليتم حفظه كمرجع فيديو.
-              </p>
-            )}
+            {(sourceType === 'video_link' ||
+              sourceType === 'web_article' ||
+              isValidHttpUrl(rawText)) &&
+              !sourceContentError && (
+                <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  عند إدخال رابط يبدأ بـ <span dir="ltr" className="font-mono">http://</span> أو{' '}
+                  <span dir="ltr" className="font-mono">https://</span> سيتم التعرف تلقائياً على كونه فيديو يوتيوب أو مقال/موقع خارجي وجلب نصه وتحليله بالذكاء الاصطناعي.
+                </p>
+              )}
             {sourceContentError && (
               <p
                 role="alert"
@@ -867,10 +1144,17 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
           <button
             type="submit"
-            disabled={isExtractingPdf || isRunningOcr}
-            className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors"
+            disabled={isExtractingPdf || isRunningOcr || isScrapingUrl || isAnalyzing}
+            className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
           >
-            حفظ المصدر وتفعيله
+            {isScrapingUrl ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>جاري استخراج محتوى الموقع وحفظه...</span>
+              </>
+            ) : (
+              <span>حفظ المصدر وتفعيله</span>
+            )}
           </button>
         </form>
 
@@ -971,6 +1255,28 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                         <li key={idx}>{rec}</li>
                       ))}
                     </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(isGeneratingNotes || egyptianStudyNotes) && (
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                    مذكرات وملخص المذاكرة بالعامية المصرية
+                    {egyptianStudyNotes ? ` — ${egyptianStudyNotes.sourceTitle}` : ''}
+                  </span>
+                  {isGeneratingNotes && (
+                    <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>جاري التلخيص...</span>
+                    </span>
+                  )}
+                </div>
+                {egyptianStudyNotes && (
+                  <div className="max-h-64 overflow-y-auto p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                    {egyptianStudyNotes.content}
                   </div>
                 )}
               </div>
@@ -1096,7 +1402,20 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 {filteredSubjectSources.map((src) => {
                   const level = getSourceLevel(src);
                   const isALevel = level === 'A-Level';
-                  const isVideoLink = src.type === 'video_link';
+                  const isVideoLink =
+                    src.type === 'video_link' ||
+                    (Boolean(src.sourceUrl) && isYouTubeUrl(src.sourceUrl || ''));
+                  const isWebArticle =
+                    src.type === 'web_article' ||
+                    (!isVideoLink &&
+                      Boolean(src.sourceUrl) &&
+                      isValidHttpUrl(src.sourceUrl || ''));
+                  const linkTarget =
+                    src.sourceUrl && isValidHttpUrl(src.sourceUrl)
+                      ? src.sourceUrl
+                      : isValidHttpUrl(src.content)
+                        ? src.content
+                        : '';
                   return (
                     <div
                       key={src.id}
@@ -1121,7 +1440,13 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                             {isVideoLink && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30 shrink-0">
                                 <Video className="w-3 h-3" />
-                                <span>لينك فيديو</span>
+                                <span>فيديو يوتيوب</span>
+                              </span>
+                            )}
+                            {isWebArticle && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30 shrink-0">
+                                <Globe className="w-3 h-3" />
+                                <span>مقال / موقع خارجي</span>
                               </span>
                             )}
                           </div>
@@ -1132,6 +1457,18 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
+                          {!isVideoLink && src.content.trim().length > 40 && (
+                            <button
+                              type="button"
+                              disabled={isGeneratingNotes}
+                              onClick={() => runEgyptianStudyNotesForSource(src)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 hover:bg-indigo-500/25 disabled:opacity-50 transition-colors whitespace-nowrap"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              <span>ملخص بالعامية</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => onToggleSourceActive(src.id)}
@@ -1156,18 +1493,20 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                         </div>
                       </div>
 
-                      {isVideoLink && isValidHttpUrl(src.content) ? (
+                      {linkTarget && (
                         <a
-                          href={src.content}
+                          href={linkTarget}
                           target="_blank"
                           rel="noopener noreferrer"
                           dir="ltr"
                           className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline break-all"
                         >
                           <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                          <span>{src.content}</span>
+                          <span>{linkTarget}</span>
                         </a>
-                      ) : (
+                      )}
+
+                      {(!linkTarget || src.content.trim() !== linkTarget) && (
                         <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
                           {src.content}
                         </p>

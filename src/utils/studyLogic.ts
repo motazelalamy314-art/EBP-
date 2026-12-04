@@ -17,8 +17,12 @@ import { extractRelevantSourceExcerpts, normalizeSearchText } from './sourceLook
 
 export const STORAGE_KEY = 'bacc_ai_study_hub_state_v1';
 
+export const EGYPTIAN_ARABIC_SYSTEM_RULE =
+  'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام الفصحى أو أي حروف صينية أو روسية أو إنجليزية إلا لو مصطلح علمي ضروري جداً.';
+
 export const DEFAULT_SYSTEM_INSTRUCTION = `أنت معلم خبير ومتخصص في منهج الصف الأول الثانوي (نظام البكالوريا المصرية الجديدة).
 أسلوبك: داعم، مشجع، واضح، وبتشرح بالعامية المصرية المفهومة والقريبة من الطالب.
+${EGYPTIAN_ARABIC_SYSTEM_RULE}
 التزاماتك:
 - الشرح نفسه والحوار والأمثلة التوضيحية يكونوا بالعامية المصرية السلسة، بينما تذكر وتكتب جميع المصطلحات العلمية والرياضية والبرمجية (Scientific, Mathematical & Programming Terms) باللغة الإنجليزية بدقة داخل الشرح (مثلاً: Discriminant, Complex Numbers, Ecosystem, Algorithm) ولا تترجم المصطلحات العلمية للعربية في المواد العلمية واللغات.
 - اعتمد بشكل أساسي على مصادر الطالب المرفوعة والنشطة إن وُجدت، ولا تخترع معلومات خارج نطاق المنهج.
@@ -226,6 +230,7 @@ export const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
   summary_sheet: 'ملزمة / تلخيص',
   video_article: 'رابط فيديو / مقال',
   video_link: 'لينك فيديو',
+  web_article: 'مقال / موقع خارجي',
 };
 
 export function isValidHttpUrl(rawValue: string): boolean {
@@ -240,6 +245,31 @@ export function isValidHttpUrl(rawValue: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isYouTubeUrl(rawValue: string): boolean {
+  if (!isValidHttpUrl(rawValue)) return false;
+  try {
+    const parsed = new URL(rawValue.trim());
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'youtu.be' ||
+      host.endsWith('.youtu.be') ||
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host === 'youtube-nocookie.com' ||
+      host.endsWith('.youtube-nocookie.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export type DetectedLinkKind = 'youtube' | 'web_article' | 'invalid';
+
+export function detectLinkSourceKind(rawValue: string): DetectedLinkKind {
+  if (!isValidHttpUrl(rawValue)) return 'invalid';
+  return isYouTubeUrl(rawValue) ? 'youtube' : 'web_article';
 }
 
 export function validateSourceSubmission(params: {
@@ -271,6 +301,17 @@ export function validateSourceSubmission(params: {
     return { ok: true, cleanTitle, cleanContent };
   }
 
+  if (params.type === 'web_article') {
+    if (!cleanContent) {
+      return {
+        ok: false,
+        field: 'content',
+        message: 'يرجى إدخال رابط المقال/الموقع أو نصه المستخرج في خانة محتوى المصدر.',
+      };
+    }
+    return { ok: true, cleanTitle, cleanContent };
+  }
+
   if (!cleanContent) {
     return {
       ok: false,
@@ -291,6 +332,21 @@ export function getSourceLevel(source: Pick<SourceItem, 'level'>): SourceLevel {
   return source.level === 'A-Level' ? 'A-Level' : 'O-Level';
 }
 
+export const OPENROUTER_BACKEND_MODELS = [
+  {
+    id: 'google/gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash (Default — Google AI Studio)',
+  },
+  {
+    id: 'mistralai/mistral-small-2603',
+    label: 'Mistral Small 2603 (Fallback — Mistral)',
+  },
+  {
+    id: 'google/gemma-3-27b-it',
+    label: 'Gemma 3 27B IT (Fallback — Google AI Studio / Groq)',
+  },
+];
+
 export const GEMINI_MODELS = [
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Default — فائق السرعة ومستقر)' },
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (متوازن للشرح التفصيلي)' },
@@ -310,12 +366,12 @@ export const OPENAI_PRESETS: Record<
   openrouter: {
     label: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'google/gemini-3-flash-preview',
+    defaultModel: 'google/gemini-2.5-flash',
   },
   mistral: {
     label: 'Mistral AI',
     baseUrl: 'https://api.mistral.ai/v1',
-    defaultModel: 'mistral-large-latest',
+    defaultModel: 'mistral-small-latest',
   },
   custom: {
     label: 'مخصص (Custom OpenAI)',
@@ -326,12 +382,12 @@ export const OPENAI_PRESETS: Record<
 
 export function createDefaultSettings(): AppSettings {
   return {
-    provider: 'gemini',
-    modelId: 'gemini-3.8-flash',
+    provider: 'openrouter_backend',
+    modelId: 'google/gemini-2.5-flash',
     customModelId: '',
     customGeminiApiKey: '',
-    openAiPreset: 'groq',
-    openAiBaseUrl: OPENAI_PRESETS.groq.baseUrl,
+    openAiPreset: 'openrouter',
+    openAiBaseUrl: OPENAI_PRESETS.openrouter.baseUrl,
     openAiApiKey: '',
     ollamaBaseUrl: 'http://localhost:11434',
     systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
@@ -1016,10 +1072,10 @@ export function buildModeSystemPrompt(params: {
   const stemLanguageLine = strictArabic
     ? `\nتعليمات اللغة الإلزامية الصارمة: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
     : subjectId && isEnglishStemSubject(subjectId, languageSchoolMode)
-      ? `\nقاعدة اللغة الإلزامية لطلاب مدارس اللغات (Language Schools):
+      ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة اللغة الإلزامية لطلاب مدارس اللغات (Language Schools):
 - الشرح نفسه، التوضيح، الربط المنطقي، والأسلوب يكونوا بالعامية المصرية الواضحة فقط.
 - لكن جميع المصطلحات العلمية والرياضية والبرمجية (Scientific, Math & Coding Terms) والرموز والوحدات والمعادلات والأكواد وأسئلة بنك الأسئلة تكتبها وتذكرها باللغة الإنجليزية كما هي في المنهج (مثلاً: استخدم Quadratic Equation, Roots, Discriminant, Photosynthesis, Variable, Loop داخل جملة الشرح المصرية دون ترجمتها للعربية).`
-      : `\nقاعدة المصطلحات: اشرح بالعامية المصرية الواضحة، وإذا تضمن الدرس أي مصطلحات علمية أو رياضية أو تقنية باللغة الإنجليزية فاذكرها بالإنجليزية داخل الشرح العربي مع توضيح معناها.`;
+      : `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة المصطلحات: اشرح بالعامية المصرية الواضحة، وإذا تضمن الدرس أي مصطلحات علمية أو رياضية أو تقنية باللغة الإنجليزية فاذكرها بالإنجليزية داخل الشرح العربي مع توضيح معناها.`;
 
   const exceptionsRuleMarkdown = strictArabic
     ? `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دائماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه جميع الحالات الشاذة والقيود والاستثناءات العلمية أو اللغوية أو التاريخية والحالات الدقيقة التي يقع فيها الطلاب في الامتحانات؛ وإذا كانت القاعدة مطلقة فوضح بدقة حدود تطبيقها ومتى لا تنطبق.`
@@ -1347,10 +1403,10 @@ ${STRICT_ARABIC_SYSTEM_INSTRUCTION}
   const languageContextLine = strictArabic
     ? `\nتعليمات اللغة الإلزامية الصارمة: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
     : isEngStem
-      ? `\nقاعدة اللغة لمدارس اللغات: تحاور واشرح بالعامية المصرية الواضحة، مع كتابة جميع المصطلحات العلمية والرياضية والبرمجية والرموز والمعادلات باللغة الإنجليزية بدقة دون ترجمتها للعربية.`
+      ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة اللغة لمدارس اللغات: تحاور واشرح بالعامية المصرية الواضحة، مع كتابة جميع المصطلحات العلمية والرياضية والبرمجية والرموز والمعادلات باللغة الإنجليزية بدقة دون ترجمتها للعربية.`
       : !isGeneral && subjectId === 'english'
-        ? `\nمسار اللغة الإنجليزية المختار: ${englishTrack === 'A-Level' ? 'المستوى الرفيع (A-Level)' : 'المستوى العادي (O-Level)'}. راعِ هذا المستوى في الشرح والمفردات وأسئلة المتابعة، مع التحاور بالعامية المصرية الواضحة.`
-        : `\nأسلوب اللغة: تحاور بالعامية المصرية الواضحة والمشجعة، ومع المصطلحات الأجنبية أو العلمية في المواد العلمية واللغات اكتب المصطلح بدقته مع توضيح معناه.`;
+        ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nمسار اللغة الإنجليزية المختار: ${englishTrack === 'A-Level' ? 'المستوى الرفيع (A-Level)' : 'المستوى العادي (O-Level)'}. راعِ هذا المستوى في الشرح والمفردات وأسئلة المتابعة، مع التحاور بالعامية المصرية الواضحة.`
+        : `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}`;
 
   const contextHeader = isGeneral
     ? 'نطاق الجلسة الحالي: محادثة تعليمية عامة حرة (يمكن للطالب السؤال في أي مادة أو مهارة مذاكرة).'
@@ -1580,17 +1636,42 @@ export function validateAndParseBackup(rawJson: string): AppState {
     ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}),
   };
 
-  if (mergedSettings.provider === 'gemini') {
-    const normalized = normalizeGeminiModelId(mergedSettings.modelId);
-    mergedSettings.modelId = GEMINI_MODELS.some((m) => m.id === normalized)
-      ? normalized
-      : 'gemini-3.8-flash';
+  if (
+    mergedSettings.customModelId &&
+    ['meta-llama/llama-3.3-70b-instruct', 'google/gemini-3.8-flash'].includes(
+      mergedSettings.customModelId.trim().toLowerCase()
+    )
+  ) {
+    mergedSettings.customModelId = '';
+  }
+
+  if (mergedSettings.provider === 'openrouter_backend') {
+    mergedSettings.modelId = OPENROUTER_BACKEND_MODELS.some(
+      (m) => m.id === mergedSettings.modelId
+    )
+      ? mergedSettings.modelId
+      : 'google/gemini-2.5-flash';
+  } else if (mergedSettings.provider === 'gemini') {
+    if (!(mergedSettings.customGeminiApiKey || '').trim()) {
+      mergedSettings.provider = 'openrouter_backend';
+      mergedSettings.modelId = 'google/gemini-2.5-flash';
+      mergedSettings.customModelId = '';
+    } else {
+      const normalized = normalizeGeminiModelId(mergedSettings.modelId);
+      mergedSettings.modelId = GEMINI_MODELS.some((m) => m.id === normalized)
+        ? normalized
+        : 'gemini-3.8-flash';
+    }
   }
 
   const normalizedSources: SourceItem[] = Array.isArray(parsed.sources)
     ? parsed.sources.map((src) => ({
         ...src,
         level: src.level === 'A-Level' ? 'A-Level' : 'O-Level',
+        sourceUrl:
+          typeof src.sourceUrl === 'string' && isValidHttpUrl(src.sourceUrl)
+            ? src.sourceUrl.trim()
+            : undefined,
       }))
     : [];
 

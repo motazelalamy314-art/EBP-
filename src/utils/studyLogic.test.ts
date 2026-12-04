@@ -13,7 +13,9 @@ import {
   calculateDailyStreak,
   calculateDashboardKPIs,
   createInitialState,
+  detectLinkSourceKind,
   evaluateVerificationQuiz,
+  isYouTubeUrl,
   LESSON_QUIZ_PASS_PERCENT,
   addLessonToBranchInTree,
   addSubBranchToTree,
@@ -945,6 +947,41 @@ test('video_link source type validates http/https URLs strictly and persists alo
   assert.equal(restored.sources[0].type, 'video_link');
   assert.equal(restored.sources[0].content, 'https://www.youtube.com/watch?v=abc123');
 });
+
+test('detectLinkSourceKind distinguishes YouTube vs external web_article URLs and persists web_article', () => {
+  assert.equal(SOURCE_TYPE_LABELS.web_article, 'مقال / موقع خارجي');
+  assert.equal(isYouTubeUrl('https://www.youtube.com/watch?v=xyz'), true);
+  assert.equal(isYouTubeUrl('https://moe.gov.eg/ar/curriculum'), false);
+
+  assert.equal(detectLinkSourceKind('https://youtu.be/abc123'), 'youtube');
+  assert.equal(detectLinkSourceKind('https://moe.gov.eg/ar/physics'), 'web_article');
+  assert.equal(detectLinkSourceKind('not-a-url'), 'invalid');
+
+  const validArticle = validateSourceSubmission({
+    title: 'بوابة التعليم الإلكتروني',
+    type: 'web_article',
+    content: 'شرح الدرس الأول من موقع الوزارة الرسمي',
+  });
+  assert.equal(validArticle.ok, true);
+
+  const state = createInitialState();
+  state.sources.push({
+    id: 'src_web_1',
+    subjectId: 'science',
+    title: 'مقال وزارة التربية والتعليم',
+    type: 'web_article',
+    level: 'O-Level',
+    content: 'محتوى مستخرج من صفحة الوزارة',
+    sourceUrl: 'https://moe.gov.eg/ar/science',
+    charCount: 31,
+    active: true,
+    createdAt: '2026-12-04T00:00:00Z',
+  });
+  const restored = validateAndParseBackup(JSON.stringify(state));
+  assert.equal(restored.sources[0].type, 'web_article');
+  assert.equal(restored.sources[0].sourceUrl, 'https://moe.gov.eg/ar/science');
+});
+
 
 
 

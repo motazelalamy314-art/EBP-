@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Cpu,
   MessageSquareText,
@@ -28,6 +28,7 @@ import {
   DEFAULT_SYSTEM_INSTRUCTION,
   GEMINI_MODELS,
   OPENAI_PRESETS,
+  OPENROUTER_BACKEND_MODELS,
   validateAndParseBackup,
 } from '../utils/studyLogic';
 import { testAiConnection } from '../utils/aiClient';
@@ -54,10 +55,34 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [backupNotice, setBackupNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
+  const [serverAiConfigured, setServerAiConfigured] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/ai/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { configured?: boolean } | null) => {
+        if (active && data && typeof data.configured === 'boolean') {
+          setServerAiConfigured(data.configured);
+        }
+      })
+      .catch(() => {
+        if (active) setServerAiConfigured(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleProviderChange = (provider: AiProvider) => {
     setTestResult(null);
-    if (provider === 'gemini') {
+    if (provider === 'openrouter_backend') {
+      onUpdateSettings({
+        provider,
+        modelId: 'google/gemini-2.5-flash',
+        customModelId: '',
+      });
+    } else if (provider === 'gemini') {
       onUpdateSettings({
         provider,
         modelId: 'gemini-3.8-flash',
@@ -160,11 +185,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">
             مزود الذكاء الاصطناعي
           </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             {(
               [
-                { id: 'gemini', label: 'Google Gemini API' },
-                { id: 'openai_compatible', label: 'OpenAI-Compatible (Groq / OpenRouter / Mistral)' },
+                { id: 'openrouter_backend', label: 'OpenRouter Server (الافتراضي)' },
+                { id: 'gemini', label: 'Google Gemini API (مفتاح شخصي)' },
+                { id: 'openai_compatible', label: 'OpenAI-Compatible (مفتاح شخصي)' },
                 { id: 'ollama', label: 'Local Ollama (محلي)' },
               ] as Array<{ id: AiProvider; label: string }>
             ).map((item) => (
@@ -185,6 +211,63 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
 
         {/* Provider-specific fields */}
+        {settings.provider === 'openrouter_backend' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label
+                  htmlFor="openrouter-backend-model"
+                  className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                >
+                  النموذج الأساسي عبر OpenRouter
+                </label>
+                <select
+                  id="openrouter-backend-model"
+                  value={
+                    OPENROUTER_BACKEND_MODELS.some((m) => m.id === settings.modelId)
+                      ? settings.modelId
+                      : OPENROUTER_BACKEND_MODELS[0].id
+                  }
+                  onChange={(e) => onUpdateSettings({ modelId: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  {OPENROUTER_BACKEND_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col justify-center gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    مسار التحويل التلقائي (Fallbacks)
+                  </span>
+                  {serverAiConfigured !== null && (
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                        serverAiConfigured
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {serverAiConfigured
+                        ? 'مفتاح الخادم مفعّل'
+                        : 'بانتظار OPENROUTER_API_KEY على الخادم'}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed" dir="ltr">
+                  Models: google/gemini-2.5-flash → mistralai/mistral-small-2603 → google/gemma-3-27b-it
+                  <br />
+                  Providers: Google AI Studio → Mistral → Groq
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {settings.provider === 'gemini' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>

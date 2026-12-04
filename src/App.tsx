@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Menu } from 'lucide-react';
+import { CheckCircle2, Menu, MessagesSquare, X } from 'lucide-react';
 import type {
   AppSettings,
   AppState,
@@ -11,6 +11,7 @@ import type {
   SourceItem,
   StudyContextPrefill,
   StudySchedule,
+  StudyTask,
   SubjectId,
   TeacherChatMessage,
 } from './types/study';
@@ -24,6 +25,15 @@ import {
   toggleLessonCompletionInTree,
   validateAndParseBackup,
 } from './utils/studyLogic';
+import { recordUserEvent } from './utils/eventTracker';
+import {
+  PAGE_LABELS_AR,
+  describeWebsiteCommandEgyptian,
+  resolvePageFromTarget,
+  resolveStudyModeFromText,
+  resolveSubjectFromText,
+  type WebsiteControlCommand,
+} from './utils/websiteControl';
 import { Sidebar } from './components/Sidebar';
 import { LessonVerificationModal } from './components/LessonVerificationModal';
 import { DashboardPage } from './pages/DashboardPage';
@@ -73,11 +83,55 @@ export default function App() {
   const [teacherChatBranchTitle, setTeacherChatBranchTitle] = useState<string>('');
   const [teacherChatLessonKey, setTeacherChatLessonKey] = useState<string>('');
   const [teacherChatLessonTitle, setTeacherChatLessonTitle] = useState<string>('');
+  const [aiControlToast, setAiControlToast] = useState<{
+    message: string;
+    openedPage: PageId;
+  } | null>(null);
 
   // Attach dedicated JavaScript interactive card border & hover controller
   useEffect(() => {
     return attachInteractiveCards(document.body, '.interactive-card');
   }, []);
+
+  // Track page switches in sessionStorage ("bacc_user_events")
+  useEffect(() => {
+    recordUserEvent({
+      type: 'page_view',
+      label: PAGE_LABELS_AR[activePage] || activePage,
+      page: activePage,
+    });
+  }, [activePage]);
+
+  // Lightweight delegated button click tracker into sessionStorage ("bacc_user_events")
+  useEffect(() => {
+    const handleDocumentClick = (e: MouseEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      const btn = targetEl?.closest?.('button') as HTMLButtonElement | null;
+      if (!btn) return;
+      // Skip nav bar clicks since activePage effect records exact page_view
+      if (btn.closest('nav')) return;
+
+      const label = (
+        btn.getAttribute('aria-label') ||
+        btn.innerText ||
+        btn.textContent ||
+        ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 70);
+
+      if (!label) return;
+      recordUserEvent({
+        type: 'button_click',
+        label,
+        page: activePage,
+      });
+    };
+
+    document.addEventListener('click', handleDocumentClick, true);
+    return () => document.removeEventListener('click', handleDocumentClick, true);
+  }, [activePage]);
 
   // Persist all state updates to localStorage
   useEffect(() => {
@@ -158,6 +212,13 @@ export default function App() {
   }, []);
 
   const handleLaunchStudyRoom = useCallback((prefill: StudyContextPrefill) => {
+    const lessonLabel = prefill.lessonTitle || prefill.branchTitle || prefill.subjectId;
+    recordUserEvent({
+      type: 'lesson_open',
+      label: lessonLabel,
+      detail: `المادة: ${prefill.subjectId}`,
+      page: 'study-room',
+    });
     setStudyPrefill(prefill);
     setActivePage('study-room');
   }, []);
@@ -165,6 +226,128 @@ export default function App() {
   const handleClearPrefill = useCallback(() => {
     setStudyPrefill(null);
   }, []);
+
+  const handleExecuteWebsiteControl = useCallback(
+    (commands: WebsiteControlCommand[], replyText: string) => {
+      if (!commands || commands.length === 0) return;
+      let lastOpenedPage: PageId = activePage;
+
+      for (const cmd of commands) {
+        recordUserEvent({
+          type: 'ai_action',
+          label: `${cmd.action}: ${cmd.target}`,
+          detail: cmd.value,
+          page: activePage,
+        });
+
+        if (cmd.action === 'navigate' || cmd.action === 'open_tool') {
+          const targetPage = resolvePageFromTarget(cmd.target);
+          if (targetPage) {
+            if (targetPage === 'study-room' && cmd.value) {
+              const resolvedSub =
+                resolveSubjectFromText(cmd.value) ||
+                (teacherChatSubjectId !== 'general' ? teacherChatSubjectId : 'arabic');
+              setStudyPrefill({
+                subjectId: resolvedSub,
+                lessonTitle: cmd.value,
+                modeId: resolveStudyModeFromText(cmd.value),
+              });
+            }
+            setActivePage(targetPage);
+            lastOpenedPage = targetPage;
+            continue;
+          }
+
+          const fallbackSubject = resolveSubjectFromText(cmd.target);
+          if (fallbackSubject) {
+            setStudyPrefill({
+              subjectId: fallbackSubject,
+              lessonTitle: cmd.value || undefined,
+              modeId: resolveStudyModeFromText(cmd.value),
+            });
+            setActivePage('study-room');
+            lastOpenedPage = 'study-room';
+          }
+          continue;
+        }
+
+        if (cmd.action === 'create_task') {
+          const subjectId =
+            resolveSubjectFromText(cmd.target) ||
+            resolveSubjectFromText(cmd.value || '') ||
+            (teacherChatSubjectId !== 'general' ? teacherChatSubjectId : 'math');
+          const taskTitle = (cmd.value || cmd.target || 'مهمة مذاكرة جديدة').trim();
+          const modeId = resolveStudyModeFromText(cmd.value);
+
+          setStudyPrefill({
+            subjectId,
+            lessonTitle: taskTitle,
+            modeId,
+          });
+
+          const newTask: StudyTask = {
+            id: `task_ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            subjectId,
+            branchTitle: 'مهمة من المدرس الذكي',
+            lessonTitle: taskTitle,
+            modeId,
+            durationMinutes: 45,
+            completed: false,
+            notes: 'تم تجهيزها تلقائياً عبر المدرس الذكي',
+          };
+
+          setState((prev) => {
+            if (!prev.schedule || !Array.isArray(prev.schedule.days) || prev.schedule.days.length === 0) {
+              const examDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+              return {
+                ...prev,
+                schedule: {
+                  id: `schedule_ai_${Date.now()}`,
+                  examDate,
+                  dailyHours: 4,
+                  selectedSubjects: [subjectId],
+                  days: [
+                    {
+                      dayIndex: 1,
+                      dateLabel: 'اليوم',
+                      focusTheme: 'مهام المدرس الذكي',
+                      tasks: [newTask],
+                    },
+                  ],
+                  createdAt: new Date().toISOString(),
+                },
+              };
+            }
+
+            return {
+              ...prev,
+              schedule: {
+                ...prev.schedule,
+                days: prev.schedule.days.map((d, idx) =>
+                  idx === 0 ? { ...d, tasks: [newTask, ...d.tasks] } : d
+                ),
+              },
+            };
+          });
+
+          const requestedPage = resolvePageFromTarget(cmd.target);
+          const destPage: PageId = requestedPage === 'study-room' ? 'study-room' : 'scheduler';
+          setActivePage(destPage);
+          lastOpenedPage = destPage;
+        }
+      }
+
+      if (lastOpenedPage === 'teacher-chat') {
+        setAiControlToast(null);
+      } else {
+        setAiControlToast({
+          message: replyText.trim() || describeWebsiteCommandEgyptian(commands[0]),
+          openedPage: lastOpenedPage,
+        });
+      }
+    },
+    [activePage, teacherChatSubjectId]
+  );
 
   const handleAddSource = useCallback((source: Omit<SourceItem, 'id' | 'createdAt'>) => {
     const created: SourceItem = {
@@ -355,6 +538,39 @@ export default function App() {
       {/* Main Content Viewport */}
       <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
         <div className="max-w-7xl mx-auto">
+          {aiControlToast && (
+            <div
+              role="status"
+              className="mb-5 p-3.5 rounded-2xl bg-indigo-600/10 border border-indigo-500/35 text-xs sm:text-sm text-slate-800 dark:text-slate-100 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-indigo-500 shrink-0" />
+                <span className="leading-relaxed">{aiControlToast.message}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivePage('teacher-chat');
+                    setAiControlToast(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
+                >
+                  <MessagesSquare className="w-3.5 h-3.5" />
+                  <span>الرجوع للمدرس</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiControlToast(null)}
+                  aria-label="إغلاق الإشعار"
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {activePage === 'dashboard' && (
             <DashboardPage
               state={state}
@@ -390,6 +606,7 @@ export default function App() {
               onChangeLessonKey={setTeacherChatLessonKey}
               selectedLessonTitle={teacherChatLessonTitle}
               onChangeLessonTitle={setTeacherChatLessonTitle}
+              onExecuteWebsiteControl={handleExecuteWebsiteControl}
             />
           )}
 

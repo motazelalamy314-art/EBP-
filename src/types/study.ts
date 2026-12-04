@@ -15,6 +15,11 @@ export interface TeacherChatMessage {
   createdAt: string;
   subjectLabel?: string;
   lessonLabel?: string;
+  executedTools?: Array<{
+    action: 'navigate' | 'open_tool' | 'create_task';
+    target: string;
+    value?: string;
+  }>;
 }
 
 export type SubjectId =
@@ -39,11 +44,16 @@ export type StudyModeId =
   | 'comprehensive_review'
   | 'question_bank';
 
-export type SourceType = 'ministry_book' | 'summary_sheet' | 'video_article' | 'video_link';
+export type SourceType =
+  | 'ministry_book'
+  | 'summary_sheet'
+  | 'video_article'
+  | 'video_link'
+  | 'web_article';
 
 export type SourceLevel = 'O-Level' | 'A-Level';
 
-export type AiProvider = 'gemini' | 'openai_compatible' | 'ollama';
+export type AiProvider = 'openrouter_backend' | 'gemini' | 'openai_compatible' | 'ollama';
 
 export type OpenAiPreset = 'groq' | 'openrouter' | 'mistral' | 'custom';
 
@@ -75,6 +85,7 @@ export interface SourceItem {
   type: SourceType;
   level?: SourceLevel;
   content: string;
+  sourceUrl?: string;
   charCount: number;
   pageCount?: number;
   active: boolean;

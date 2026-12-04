@@ -97,3 +97,25 @@ test('safeParseAiJson parses markdown-fenced JSON responses cleanly', () => {
   assert.equal(parsed.branches.length, 1);
   assert.equal(parsed.branches[0].title, 'Algebra');
 });
+
+test('cleanCurriculumTitle and extractTableOfContentsSnippet handle web markdown links and Jina metadata cleanly', () => {
+  assert.equal(
+    cleanCurriculumTitle('## [الوحدة الأولى: الحركة الموجية](https://moe.gov.eg/unit1)'),
+    'الوحدة الأولى: الحركة الموجية'
+  );
+
+  const scrapedMarkdown = [
+    'Title: بوابة الوزارة',
+    'URL Source: https://moe.gov.eg/physics',
+    'Markdown Content:',
+    '## [الوحدة الأولى: القياس الفيزيائي](https://moe.gov.eg/u1)',
+    '## [الدرس الأول: الكميات الأساسية والمشتقة](https://moe.gov.eg/l1)',
+  ].join('\n');
+
+  const toc = extractTableOfContentsSnippet(scrapedMarkdown);
+  assert.equal(toc.includes('URL Source:'), false);
+  assert.equal(toc.includes('https://moe.gov.eg/u1'), false);
+  assert.ok(toc.includes('الوحدة الأولى: القياس الفيزيائي'));
+  assert.ok(toc.includes('الدرس الأول: الكميات الأساسية والمشتقة'));
+});
+

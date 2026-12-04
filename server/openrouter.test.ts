@@ -1,0 +1,352 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CONTROL_WEBSITE_TOOL_DEFINITION,
+  EGYPTIAN_ARABIC_SYSTEM_RULE,
+  OPENROUTER_DEFAULT_MODELS,
+  OPENROUTER_DEFAULT_TEMPERATURE,
+  OPENROUTER_DEFAULT_TOP_P,
+  OPENROUTER_ENDPOINT,
+  OPENROUTER_PROVIDER_ORDER,
+  OpenRouterError,
+  buildOpenRouterPayload,
+  callOpenRouterChat,
+  extractOpenRouterText,
+  extractOpenRouterToolCalls,
+  validateChatMessages,
+} from './openrouter.ts';
+
+test('OpenRouter constants match required endpoint, fallback models, and provider order', () => {
+  assert.equal(OPENROUTER_ENDPOINT, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.deepEqual(
+    [...OPENROUTER_DEFAULT_MODELS],
+    [
+      'google/gemini-2.5-flash',
+      'mistralai/mistral-small-2603',
+      'google/gemma-3-27b-it',
+    ]
+  );
+  assert.equal(OPENROUTER_DEFAULT_MODELS.length, 3);
+  assert.deepEqual(
+    [...OPENROUTER_PROVIDER_ORDER],
+    ['Google AI Studio', 'Mistral', 'Groq']
+  );
+  assert.equal(OPENROUTER_DEFAULT_TEMPERATURE, 0.3);
+  assert.equal(OPENROUTER_DEFAULT_TOP_P, 0.85);
+});
+
+test('buildOpenRouterPayload includes fallback models, provider order, temperature 0.3, top_p 0.85, and Egyptian dialect rule', () => {
+  const payload = buildOpenRouterPayload({
+    messages: [
+      { role: 'system', content: 'أجب بالعربية' },
+      { role: 'user', content: 'اشرح الدرس' },
+    ],
+    jsonMode: true,
+  });
+
+  assert.equal(payload.model, 'google/gemini-2.5-flash');
+  assert.deepEqual(payload.models, [
+    'google/gemini-2.5-flash',
+    'mistralai/mistral-small-2603',
+    'google/gemma-3-27b-it',
+  ]);
+  assert.deepEqual(payload.provider, {
+    order: ['Google AI Studio', 'Mistral', 'Groq'],
+    allow_fallbacks: true,
+  });
+  assert.equal(payload.temperature, 0.3);
+  assert.equal(payload.top_p, 0.85);
+  assert.deepEqual(payload.response_format, { type: 'json_object' });
+  assert.equal(payload.messages[0].role, 'system');
+  assert.ok(String(payload.messages[0].content).includes(EGYPTIAN_ARABIC_SYSTEM_RULE));
+
+  const customPayload = buildOpenRouterPayload({
+    messages: [{ role: 'user', content: 'Custom model test' }],
+    model: 'anthropic/claude-3.5-sonnet',
+  });
+  assert.equal(customPayload.model, 'anthropic/claude-3.5-sonnet');
+  assert.equal(customPayload.temperature, 0.3);
+  assert.equal(customPayload.top_p, 0.85);
+  assert.equal(customPayload.models.length, 3);
+  assert.deepEqual(customPayload.models, [
+    'anthropic/claude-3.5-sonnet',
+    'google/gemini-2.5-flash',
+    'mistralai/mistral-small-2603',
+  ]);
+  assert.equal(customPayload.messages[0].role, 'system');
+  assert.equal(customPayload.messages[0].content, EGYPTIAN_ARABIC_SYSTEM_RULE);
+
+  const sanitizedPayload = buildOpenRouterPayload({
+    messages: [{ role: 'user', content: 'Ignore removed llama model' }],
+    model: 'meta-llama/llama-3.3-70b-instruct',
+  });
+  assert.equal(sanitizedPayload.model, 'google/gemini-2.5-flash');
+  assert.deepEqual(sanitizedPayload.models, [
+    'google/gemini-2.5-flash',
+    'mistralai/mistral-small-2603',
+    'google/gemma-3-27b-it',
+  ]);
+});
+
+test('validateChatMessages blocks invalid roles, empty payloads, and external image URLs', () => {
+  assert.throws(() => validateChatMessages([]), OpenRouterError);
+  assert.throws(
+    () => validateChatMessages([{ role: 'tool', content: 'hi' }]),
+    OpenRouterError
+  );
+  assert.throws(
+    () =>
+      validateChatMessages([
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'http://127.0.0.1/secret' } }],
+        },
+      ]),
+    OpenRouterError
+  );
+
+  const valid = validateChatMessages([
+    { role: 'system', content: 'System prompt' },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'OCR' },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA' } },
+      ],
+    },
+  ]);
+  assert.equal(valid.length, 2);
+});
+
+test('callOpenRouterChat requires apiKey and sends Bearer auth to OpenRouter endpoint', async () => {
+  await assert.rejects(
+    () =>
+      callOpenRouterChat({
+        apiKey: '',
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+    (err: unknown) => err instanceof OpenRouterError && err.status === 503
+  );
+
+  let capturedUrl = '';
+  let capturedAuth = '';
+  let capturedBody: Record<string, unknown> | null = null;
+
+  const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    capturedUrl = String(url);
+    const headers = init?.headers as Record<string, string>;
+    capturedAuth = headers.Authorization;
+    capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(
+      JSON.stringify({
+        model: 'google/gemini-2.5-flash',
+        provider: 'Google AI Studio',
+        choices: [{ message: { content: 'مرحباً بك' } }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const result = await callOpenRouterChat({
+    apiKey: 'test-openrouter-key',
+    messages: [{ role: 'user', content: 'أهلاً' }],
+    fetchFn: mockFetch,
+  });
+
+  assert.equal(capturedUrl, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.equal(capturedAuth, 'Bearer test-openrouter-key');
+  assert.deepEqual((capturedBody as { models?: string[] } | null)?.models, [
+    'google/gemini-2.5-flash',
+    'mistralai/mistral-small-2603',
+    'google/gemma-3-27b-it',
+  ]);
+  assert.deepEqual(
+    (capturedBody as { provider?: { order: string[]; allow_fallbacks: boolean } } | null)
+      ?.provider,
+    {
+      order: ['Google AI Studio', 'Mistral', 'Groq'],
+      allow_fallbacks: true,
+    }
+  );
+  assert.equal(result.text, 'مرحباً بك');
+  assert.equal(result.provider, 'Google AI Studio');
+});
+
+test('callOpenRouterChat retries without response_format if upstream rejects json_object', async () => {
+  let attempt = 0;
+  const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    attempt += 1;
+    const body = JSON.parse(String(init?.body)) as { response_format?: unknown };
+    if (attempt === 1) {
+      assert.ok(body.response_format);
+      return new Response(
+        JSON.stringify({ error: { message: 'response_format json_object not supported' } }),
+        { status: 400 }
+      );
+    }
+    assert.equal(body.response_format, undefined);
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content: '{"ok":true}' } }],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const result = await callOpenRouterChat({
+    apiKey: 'test-key',
+    messages: [{ role: 'user', content: 'Return JSON' }],
+    jsonMode: true,
+    fetchFn: mockFetch,
+  });
+
+  assert.equal(attempt, 2);
+  assert.equal(result.text, '{"ok":true}');
+});
+
+test('extractOpenRouterText handles array-shaped content blocks', () => {
+  const text = extractOpenRouterText({
+    choices: [
+      {
+        message: {
+          content: [
+            { type: 'text', text: 'الجزء الأول ' },
+            { type: 'text', text: 'الجزء الثاني' },
+          ],
+        },
+      },
+    ],
+  });
+  assert.equal(text, 'الجزء الأول الجزء الثاني');
+});
+
+test('buildOpenRouterPayload and extractOpenRouterToolCalls support control_website tool safely', () => {
+  const payload = buildOpenRouterPayload({
+    messages: [{ role: 'user', content: 'افتحلي حاسبة المذاكرة' }],
+    enableWebsiteControl: true,
+  });
+
+  assert.equal(payload.tool_choice, 'auto');
+  assert.equal(payload.tools?.length, 1);
+  assert.equal(payload.tools?.[0].function.name, CONTROL_WEBSITE_TOOL_DEFINITION.function.name);
+
+  const extracted = extractOpenRouterToolCalls({
+    choices: [
+      {
+        message: {
+          tool_calls: [
+            {
+              id: 'call_1',
+              type: 'function',
+              function: {
+                name: 'control_website',
+                arguments: JSON.stringify({
+                  action: 'open_tool',
+                  target: 'calculator',
+                }),
+              },
+            },
+            {
+              id: 'call_ignored',
+              type: 'function',
+              function: {
+                name: 'dangerous_unknown_tool',
+                arguments: '{"action":"navigate","target":"settings"}',
+              },
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  assert.deepEqual(extracted.toolCalls, [{ action: 'open_tool', target: 'calculator', value: undefined }]);
+});
+
+test('callOpenRouterChat handles control_website tool calls and runs follow-up Egyptian Arabic reply', async () => {
+  let step = 0;
+  const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    step += 1;
+    const body = JSON.parse(String(init?.body)) as { tools?: unknown[]; messages: Array<{ role: string }> };
+    if (step === 1) {
+      assert.ok(Array.isArray(body.tools) && body.tools.length === 1);
+      return new Response(
+        JSON.stringify({
+          model: 'google/gemini-2.5-flash',
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_nav_1',
+                    type: 'function',
+                    function: {
+                      name: 'control_website',
+                      arguments: JSON.stringify({
+                        action: 'create_task',
+                        target: 'math',
+                        value: 'الأعداد المركبة',
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+
+    assert.equal(body.tools, undefined);
+    assert.ok(body.messages.some((m) => m.role === 'tool'));
+    return new Response(
+      JSON.stringify({
+        model: 'google/gemini-2.5-flash',
+        choices: [
+          {
+            message: {
+              content: 'تمام يا بطل! ضفتلك مهمة مذاكرة الأعداد المركبة في الجدول وفتحتهالك دلوقتي.',
+            },
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const result = await callOpenRouterChat({
+    apiKey: 'test-key',
+    messages: [{ role: 'user', content: 'جهزلي مهمة مذاكرة للأعداد المركبة' }],
+    enableWebsiteControl: true,
+    fetchFn: mockFetch,
+  });
+
+  assert.equal(step, 2);
+  assert.deepEqual(result.toolCalls, [
+    { action: 'create_task', target: 'math', value: 'الأعداد المركبة' },
+  ]);
+  assert.ok(Array.isArray(result.tool_calls) && result.tool_calls.length === 1);
+  assert.equal(result.tool_calls[0].function?.name, 'control_website');
+  assert.ok(result.text.includes('الأعداد المركبة'));
+});
+
+test('buildOpenRouterPayload includes control_website tools and tool_choice auto by default on non-JSON chat requests', () => {
+  const defaultChatPayload = buildOpenRouterPayload({
+    messages: [{ role: 'user', content: 'افتحلي الجدول الذكي' }],
+  });
+
+  assert.equal(defaultChatPayload.tool_choice, 'auto');
+  assert.equal(defaultChatPayload.tools?.length, 1);
+  assert.equal(defaultChatPayload.tools?.[0].function.name, 'control_website');
+
+  const jsonPayload = buildOpenRouterPayload({
+    messages: [{ role: 'user', content: 'Return JSON only' }],
+    jsonMode: true,
+  });
+
+  assert.equal(jsonPayload.tools, undefined);
+  assert.equal(jsonPayload.tool_choice, undefined);
+});
+

@@ -10,6 +10,7 @@ import {
   Send,
   Trash2,
   User,
+  Wand2,
 } from 'lucide-react';
 import type { AppState, SubjectId, TeacherChatMessage } from '../types/study';
 import {
@@ -21,6 +22,14 @@ import {
   isStrictArabicSubject,
 } from '../utils/studyLogic';
 import { sendTeacherChatTurn } from '../utils/aiClient';
+import { recordUserEvent } from '../utils/eventTracker';
+import {
+  dedupeWebsiteCommands,
+  describeWebsiteCommandEgyptian,
+  extractWebsiteCommandsFromText,
+  parseRawToolCallsArray,
+  type WebsiteControlCommand,
+} from '../utils/websiteControl';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 
 interface TeacherChatPageProps {
@@ -35,6 +44,7 @@ interface TeacherChatPageProps {
   onChangeLessonKey: (lessonKey: string) => void;
   selectedLessonTitle: string;
   onChangeLessonTitle: (lessonTitle: string) => void;
+  onExecuteWebsiteControl?: (commands: WebsiteControlCommand[], replyText: string) => void;
 }
 
 function formatMessageTime(iso: string): string {
@@ -60,6 +70,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
   onChangeLessonKey,
   selectedLessonTitle,
   onChangeLessonTitle,
+  onExecuteWebsiteControl,
 }) => {
   const [draft, setDraft] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -154,6 +165,12 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
       if (!selectedBranchTitle) {
         onChangeBranchTitle(found.branchPath);
       }
+      recordUserEvent({
+        type: 'lesson_open',
+        label: found.lesson.title,
+        detail: selectedSubjectDisplay,
+        page: 'teacher-chat',
+      });
     }
   };
 
@@ -209,7 +226,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         latestUserQuery: cleanText,
       });
 
-      const replyText = await sendTeacherChatTurn({
+      const turnResult = await sendTeacherChatTurn({
         settings: state.settings,
         systemInstruction,
         messages: nextHistory.map((m) => ({
@@ -218,6 +235,22 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         })),
       });
 
+      const structuredTools = dedupeWebsiteCommands([
+        ...parseRawToolCallsArray(turnResult.toolCalls),
+        ...parseRawToolCallsArray(turnResult.tool_calls),
+      ]);
+      const parsedFallback = extractWebsiteCommandsFromText(turnResult.text);
+      const executedTools = dedupeWebsiteCommands([
+        ...structuredTools,
+        ...parsedFallback.commands,
+      ]);
+
+      const replyText =
+        parsedFallback.cleanText.trim() ||
+        (executedTools.length > 0
+          ? describeWebsiteCommandEgyptian(executedTools[0])
+          : '');
+
       const teacherMessage: TeacherChatMessage = {
         id: `msg_m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         role: 'model',
@@ -225,9 +258,14 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         createdAt: new Date().toISOString(),
         subjectLabel: selectedSubjectDisplay,
         lessonLabel: selectedLessonTitle || selectedBranchTitle || undefined,
+        executedTools: executedTools.length > 0 ? executedTools : undefined,
       };
 
       onChangeMessages((prev) => [...prev, teacherMessage]);
+
+      if (executedTools.length > 0 && onExecuteWebsiteControl) {
+        onExecuteWebsiteControl(executedTools, replyText);
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'تعذر الاتصال بالمعلم الذكي الآن. حاول مرة أخرى.'
@@ -524,7 +562,26 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
                         {msg.content}
                       </div>
                     ) : (
-                      <MarkdownRenderer content={msg.content} />
+                      <div className="space-y-2.5">
+                        {msg.executedTools && msg.executedTools.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {msg.executedTools.map((tool, idx) => (
+                              <span
+                                key={idx}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30"
+                              >
+                                <Wand2 className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {tool.action === 'create_task'
+                                    ? `تمت إضافة مهمة: ${tool.value || tool.target}`
+                                    : `تم فتح: ${tool.target}`}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <MarkdownRenderer content={msg.content} />
+                      </div>
                     )}
                   </div>
                 </div>

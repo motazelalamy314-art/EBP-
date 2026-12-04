@@ -118,3 +118,30 @@ test('extractRelevantSourceExcerpts falls back gracefully when manual lesson has
   assert.equal(result.matchedCount, 0);
   assert.ok(result.excerptsText.includes('Ministry Math Book'));
 });
+
+test('extractRelevantSourceExcerpts cleans markdown links and includes web_article label & URL', () => {
+  const webSrc: SourceItem = {
+    id: 'src_web',
+    subjectId: 'science',
+    title: 'درس التمثيل الضوئي — بوابة الوزارة',
+    type: 'web_article',
+    sourceUrl: 'https://moe.gov.eg/science/photosynthesis',
+    content:
+      'URL Source: https://moe.gov.eg/science/photosynthesis\n# [التمثيل الضوئي](https://moe.gov.eg/link)\nتحدث عملية التمثيل الضوئي داخل البلاستيدات الخضراء لإنتاج الجلوكوز.',
+    charCount: 150,
+    active: true,
+    createdAt: '2026-12-04T00:00:00Z',
+  };
+
+  const result = extractRelevantSourceExcerpts({
+    activeSources: [webSrc],
+    lessonTitle: 'التمثيل الضوئي',
+  });
+
+  assert.equal(result.usedFallback, false);
+  assert.ok(result.excerptsText.includes('مقال / موقع خارجي'));
+  assert.ok(result.excerptsText.includes('https://moe.gov.eg/science/photosynthesis'));
+  assert.ok(result.excerptsText.includes('البلاستيدات الخضراء'));
+  assert.equal(result.excerptsText.includes('https://moe.gov.eg/link'), false);
+});
+

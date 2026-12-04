@@ -13,12 +13,25 @@ const NOISE_TITLES = new Set([
   'preface',
   'cover',
   'introduction to book',
+  'skip to content',
+  'privacy policy',
+  'terms of use',
+  'cookie policy',
+  'home',
+  'contact us',
+  'login',
+  'sign up',
   'الفهرس',
   'فهرس الكتاب',
   'المحتويات',
   'قائمه المحتويات',
   'الغلاف',
   'المقدمه',
+  'الرئيسيه',
+  'اتصل بنا',
+  'سياسه الخصوصيه',
+  'الشروط والاحكام',
+  'تسجيل الدخول',
 ]);
 
 /**
@@ -41,6 +54,9 @@ export function normalizeArabicKey(input: string): string {
 export function cleanCurriculumTitle(rawTitle: string): string {
   return rawTitle
     .trim()
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^)]+\)/g, '$1')
     .replace(/^[\u2022\-*•]+\s*/, '')
     .replace(/\.{2,}\s*\d*\s*$/g, '')
     .replace(/[\s\-–—|]*(?:ص|صفحة|p\.?|page)\s*\d+\s*$/i, '')
@@ -119,21 +135,29 @@ export function extractTableOfContentsSnippet(text: string, maxChars = 3500): st
   const lines = text.split(/\r?\n/);
   const headingPattern =
     /^(?:#{1,4}\s+|unit\s+\d+|chapter\s+\d+|module\s+\d+|lesson\s+\d+|topic\s+\d+|section\s+\d+|الوحدة|الفصل|الباب|الدرس|الموضوع|المحور|contents|table of contents|فهرس|المحتويات)/i;
+  const jinaMetaPattern = /^(?:Title|URL Source|Published Time|Markdown Content):/i;
 
   const picked: string[] = [];
   let total = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
+    const rawTrimmed = lines[i].trim();
+    if (!rawTrimmed || jinaMetaPattern.test(rawTrimmed)) continue;
 
-    const isEarlyToc = i < 160 && (headingPattern.test(trimmed) || /\.{3,}\s*\d+/.test(trimmed));
-    const isClearHeading = headingPattern.test(trimmed) && trimmed.length <= 140;
+    const cleanedLine = rawTrimmed
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^)]+\)/g, '$1')
+      .trim();
+    if (!cleanedLine) continue;
+
+    const isEarlyToc =
+      i < 160 && (headingPattern.test(cleanedLine) || /\.{3,}\s*\d+/.test(cleanedLine));
+    const isClearHeading = headingPattern.test(cleanedLine) && cleanedLine.length <= 140;
 
     if (isEarlyToc || isClearHeading) {
-      if (total + trimmed.length + 1 > maxChars) break;
-      picked.push(trimmed);
-      total += trimmed.length + 1;
+      if (total + cleanedLine.length + 1 > maxChars) break;
+      picked.push(cleanedLine);
+      total += cleanedLine.length + 1;
     }
   }
 

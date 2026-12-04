@@ -9,6 +9,7 @@ import type {
 } from '../types/study';
 import type { OcrImagePayload } from './pdfExtractor';
 import {
+  EGYPTIAN_ARABIC_SYSTEM_RULE,
   OFFICIAL_SUBJECTS,
   STRICT_ARABIC_SYSTEM_INSTRUCTION,
   STUDY_MODES,
@@ -29,6 +30,17 @@ import {
 } from './sourceAnalysis';
 import { extractRelevantSourceExcerpts } from './sourceLookup';
 import {
+  USER_EVENTS_PROMPT_HEADER,
+  formatUserEventsForPrompt,
+} from './eventTracker';
+import {
+  dedupeWebsiteCommands,
+  describeWebsiteCommandEgyptian,
+  extractWebsiteCommandsFromText,
+  parseRawToolCallsArray,
+  type WebsiteControlCommand,
+} from './websiteControl';
+import {
   DEFAULT_GEMINI_MODEL,
   buildGeminiGenerateUrl,
   callGeminiWithFallback,
@@ -37,6 +49,12 @@ import {
   parseUpstreamAiError,
   withRetryBackoff,
 } from './aiResilience';
+
+export {
+  extractWebsiteCommandsFromText,
+  parseRawToolCallsArray,
+  type WebsiteControlCommand,
+};
 
 type GeminiPart =
   | { text: string }
@@ -59,7 +77,181 @@ function resolveEffectiveModel(settings: AppSettings): string {
   if (settings.provider === 'gemini') {
     return normalizeGeminiModelId(rawModel);
   }
+  if (settings.provider === 'openrouter_backend') {
+    const clean = (rawModel || '').trim();
+    if (!clean || clean.toLowerCase() === 'meta-llama/llama-3.3-70b-instruct') {
+      return 'google/gemini-2.5-flash';
+    }
+    return clean;
+  }
   return rawModel || 'gpt-4o-mini';
+}
+
+function shouldUseBackendOpenRouter(settings: AppSettings): boolean {
+  if (settings.provider === 'openrouter_backend') {
+    return true;
+  }
+  return settings.provider === 'gemini' && !(settings.customGeminiApiKey || '').trim();
+}
+
+function resolveBackendModel(settings: AppSettings): string | undefined {
+  const custom = (settings.customModelId || '').trim();
+  if (custom && custom.toLowerCase() !== 'meta-llama/llama-3.3-70b-instruct') {
+    return custom;
+  }
+  if (settings.provider === 'openrouter_backend') {
+    const selected = (settings.modelId || '').trim();
+    if (selected && selected.toLowerCase() !== 'meta-llama/llama-3.3-70b-instruct') {
+      return selected;
+    }
+    return 'google/gemini-2.5-flash';
+  }
+  return undefined;
+}
+
+export const DEFAULT_CHAT_TEMPERATURE = 0.3;
+export const DEFAULT_CHAT_TOP_P = 0.85;
+
+export function appendUserEventsToSystemPrompt(systemInstruction: string): string {
+  const clean = (systemInstruction || '').trim();
+  if (clean.includes('محرك OCR') || clean.includes(USER_EVENTS_PROMPT_HEADER)) {
+    return clean;
+  }
+  const eventsBlock = formatUserEventsForPrompt();
+  if (!eventsBlock) {
+    return clean;
+  }
+  return clean ? `${clean}\n\n${eventsBlock}` : eventsBlock;
+}
+
+const WEBSITE_CONTROL_SYSTEM_RULE =
+  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string}. استدعها فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, calculator, sources, scheduler, notes, settings) أو فتح أداة (مثل الحاسبة calculator أو الجدول scheduler أو غرفة المذاكرة study-room) أو تجهيز/إضافة مهمة مذاكرة (create_task)، واشرحله بالعامية المصرية اللي فتحته.';
+
+function enforceEgyptianDialectSystemPrompt(
+  systemInstruction: string,
+  includeWebsiteControlGuide = false
+): string {
+  let clean = (systemInstruction || '').trim();
+  if (!clean) {
+    clean = EGYPTIAN_ARABIC_SYSTEM_RULE;
+  } else if (
+    !clean.includes(EGYPTIAN_ARABIC_SYSTEM_RULE) &&
+    !clean.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION) &&
+    !clean.includes('محرك OCR')
+  ) {
+    clean = `${clean}\n\n${EGYPTIAN_ARABIC_SYSTEM_RULE}`;
+  }
+
+  if (
+    includeWebsiteControlGuide &&
+    !clean.includes('control_website') &&
+    !clean.includes('محرك OCR')
+  ) {
+    clean = `${clean}\n\n${WEBSITE_CONTROL_SYSTEM_RULE}`;
+  }
+
+  return appendUserEventsToSystemPrompt(clean);
+}
+
+async function callBackendOpenRouterWithTools(params: {
+  messages: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content: string | Array<Record<string, unknown>>;
+  }>;
+  model?: string;
+  temperature?: number;
+  top_p?: number;
+  jsonMode?: boolean;
+  enableWebsiteControl?: boolean;
+}): Promise<{
+  text: string;
+  toolCalls: WebsiteControlCommand[];
+  tool_calls: unknown[];
+}> {
+  const includeWebsiteControl = params.enableWebsiteControl ?? !params.jsonMode;
+
+  const normalizedMessages = params.messages.map((msg) =>
+    msg.role === 'system' && typeof msg.content === 'string'
+      ? {
+          ...msg,
+          content: enforceEgyptianDialectSystemPrompt(
+            msg.content,
+            includeWebsiteControl
+          ),
+        }
+      : msg
+  );
+
+  const resp = await fetch('/api/ai/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...params,
+      enableWebsiteControl: includeWebsiteControl,
+      messages: normalizedMessages,
+      temperature: params.temperature ?? DEFAULT_CHAT_TEMPERATURE,
+      top_p: params.top_p ?? DEFAULT_CHAT_TOP_P,
+    }),
+  });
+
+  const data = await parseSafeJsonResponse<{
+    text?: string;
+    toolCalls?: WebsiteControlCommand[];
+    tool_calls?: unknown[];
+    error?: string;
+  }>(resp, 'تعذر الاتصال بخادم OpenRouter');
+
+  const rawToolCalls = Array.isArray(data?.tool_calls) ? data.tool_calls : [];
+  const structuredToolCalls = dedupeWebsiteCommands([
+    ...parseRawToolCallsArray(data?.toolCalls),
+    ...parseRawToolCallsArray(rawToolCalls),
+  ]);
+
+  const rawText = (data?.text || '').trim();
+  if (!params.jsonMode && rawText) {
+    const fallbackParsed = extractWebsiteCommandsFromText(rawText);
+    const mergedCommands = dedupeWebsiteCommands([
+      ...structuredToolCalls,
+      ...fallbackParsed.commands,
+    ]);
+    const cleanText =
+      fallbackParsed.cleanText ||
+      (mergedCommands.length > 0
+        ? describeWebsiteCommandEgyptian(mergedCommands[0])
+        : '');
+
+    if (!cleanText && mergedCommands.length === 0) {
+      throw new Error('لم يُرجع خادم OpenRouter أي محتوى.');
+    }
+    return {
+      text: cleanText,
+      toolCalls: mergedCommands,
+      tool_calls: rawToolCalls,
+    };
+  }
+
+  if (!rawText && structuredToolCalls.length === 0) {
+    throw new Error('لم يُرجع خادم OpenRouter أي محتوى.');
+  }
+  return {
+    text: rawText || describeWebsiteCommandEgyptian(structuredToolCalls[0]),
+    toolCalls: structuredToolCalls,
+    tool_calls: rawToolCalls,
+  };
+}
+
+async function callBackendOpenRouter(params: {
+  messages: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content: string | Array<Record<string, unknown>>;
+  }>;
+  model?: string;
+  temperature?: number;
+  top_p?: number;
+  jsonMode?: boolean;
+}): Promise<string> {
+  const res = await callBackendOpenRouterWithTools(params);
+  return res.text;
 }
 
 function getRequiredGeminiKey(settings: AppSettings): string {
@@ -80,6 +272,7 @@ async function callGeminiDirect(params: {
   responseSchema?: Record<string, unknown>;
   thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
   temperature?: number;
+  topP?: number;
 }): Promise<string> {
   const {
     apiKey,
@@ -90,7 +283,8 @@ async function callGeminiDirect(params: {
     responseMimeType,
     responseSchema,
     thinkingLevel,
-    temperature,
+    temperature = DEFAULT_CHAT_TEMPERATURE,
+    topP = DEFAULT_CHAT_TOP_P,
   } = params;
 
   const cleanKey = apiKey.trim();
@@ -113,14 +307,14 @@ async function callGeminiDirect(params: {
 
   if (systemInstruction && systemInstruction.trim()) {
     body.systemInstruction = {
-      parts: [{ text: systemInstruction }],
+      parts: [{ text: enforceEgyptianDialectSystemPrompt(systemInstruction) }],
     };
   }
 
-  const generationConfig: Record<string, unknown> = {};
-  if (typeof temperature === 'number') {
-    generationConfig.temperature = temperature;
-  }
+  const generationConfig: Record<string, unknown> = {
+    temperature,
+    topP,
+  };
   if (responseMimeType) {
     generationConfig.responseMimeType = responseMimeType;
   }
@@ -133,9 +327,7 @@ async function callGeminiDirect(params: {
   ) {
     generationConfig.thinkingConfig = { thinkingLevel };
   }
-  if (Object.keys(generationConfig).length > 0) {
-    body.generationConfig = generationConfig;
-  }
+  body.generationConfig = generationConfig;
 
   const resp = await fetch(url, {
     method: 'POST',
@@ -216,6 +408,7 @@ async function callOpenAiCompatible(params: {
   userContent: string | Array<Record<string, unknown>>;
   jsonMode?: boolean;
   temperature?: number;
+  top_p?: number;
 }): Promise<string> {
   const cleanUrl = validateExternalOpenAiUrl(params.baseUrl);
   const key = params.apiKey.trim();
@@ -225,14 +418,13 @@ async function callOpenAiCompatible(params: {
 
   const body: Record<string, unknown> = {
     model: params.model,
+    temperature: params.temperature ?? DEFAULT_CHAT_TEMPERATURE,
+    top_p: params.top_p ?? DEFAULT_CHAT_TOP_P,
     messages: [
-      { role: 'system', content: params.systemInstruction },
+      { role: 'system', content: enforceEgyptianDialectSystemPrompt(params.systemInstruction) },
       { role: 'user', content: params.userContent },
     ],
   };
-  if (typeof params.temperature === 'number') {
-    body.temperature = params.temperature;
-  }
   if (params.jsonMode) {
     body.response_format = { type: 'json_object' };
   }
@@ -283,9 +475,12 @@ async function callOllamaChat(
       model,
       stream: false,
       format: jsonMode ? 'json' : undefined,
-      options: typeof temperature === 'number' ? { temperature } : undefined,
+      options: {
+        temperature: temperature ?? DEFAULT_CHAT_TEMPERATURE,
+        top_p: DEFAULT_CHAT_TOP_P,
+      },
       messages: [
-        { role: 'system', content: systemInstruction },
+        { role: 'system', content: enforceEgyptianDialectSystemPrompt(systemInstruction) },
         userMsg,
       ],
     }),
@@ -353,7 +548,35 @@ export async function testAiConnection(
     }
   }
 
-  // Gemini direct browser fetch
+  if (shouldUseBackendOpenRouter(settings)) {
+    try {
+      const resp = await fetch('/api/ai/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: resolveBackendModel(settings) }),
+      });
+      const data = await parseSafeJsonResponse<{
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      }>(resp, 'تعذر اختبار اتصال خادم OpenRouter');
+      return {
+        ok: data.ok !== false,
+        message:
+          data.message || 'تم الاتصال بنجاح عبر خادم OpenRouter.',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'فشل اختبار الاتصال بخادم OpenRouter.',
+      };
+    }
+  }
+
+  // Gemini direct browser fetch (custom user key)
   const apiKey = (settings.customGeminiApiKey || '').trim();
   if (!apiKey) {
     return {
@@ -437,6 +660,29 @@ export async function performOcrOnImages(params: {
       model,
       systemInstruction: ocrSystemPrompt,
       userContent: contentParts,
+    });
+  }
+
+  if (shouldUseBackendOpenRouter(settings)) {
+    const contentParts: Array<Record<string, unknown>> = [
+      {
+        type: 'text',
+        text: `استخرج النص الكامل بدقة من الصور التالية (${labelsList}):`,
+      },
+      ...images.map((img) => ({
+        type: 'image_url',
+        image_url: {
+          url: `data:${img.mimeType || 'image/jpeg'};base64,${img.base64Data}`,
+        },
+      })),
+    ];
+
+    return callBackendOpenRouter({
+      model: resolveBackendModel(settings),
+      messages: [
+        { role: 'system', content: ocrSystemPrompt },
+        { role: 'user', content: contentParts },
+      ],
     });
   }
 
@@ -560,7 +806,76 @@ export async function generateStudyContent(params: {
     return { text };
   }
 
-  // Gemini direct browser fetch
+  if (shouldUseBackendOpenRouter(settings)) {
+    const backendModel = resolveBackendModel(settings);
+    if (modeId === 'question_bank') {
+      const batchPrompts = buildQuestionBankBatchPrompts(userPrompt, strictArabic);
+      const batchResults = await Promise.all(
+        batchPrompts.map(async (instruction) => {
+          const raw = await callBackendOpenRouter({
+            model: backendModel,
+            jsonMode: true,
+            messages: [
+              { role: 'system', content: systemInstruction },
+              {
+                role: 'user',
+                content: `${instruction}\n\nأعد JSON فقط على الشكل التالي:\n{"questions":[{"question":"نص السؤال","options":["أ","ب","ج","د"],"correctIndex":0,"difficulty":"easy","explanation":"تفسير قصير"}]}`,
+              },
+            ],
+          });
+          const parsed = safeParseAiJson<{
+            questions?: Array<{
+              question: string;
+              options: string[];
+              correctIndex: number;
+              difficulty: string;
+              explanation: string;
+            }>;
+          }>(raw || '{"questions":[]}', { questions: [] });
+          return parsed.questions || [];
+        })
+      );
+
+      const combined = [...batchResults[0], ...batchResults[1]].slice(0, 100);
+      if (combined.length === 0) {
+        throw new Error('لم يتمكن النموذج من إرجاع بنك أسئلة صالح بصيغة JSON.');
+      }
+      const questions: QuizQuestion[] = combined.map((q, idx) => ({
+        id: idx + 1,
+        question: q.question,
+        options:
+          Array.isArray(q.options) && q.options.length >= 2
+            ? q.options.slice(0, 4)
+            : ['أ', 'ب', 'ج', 'د'],
+        correctIndex:
+          typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+            ? q.correctIndex
+            : 0,
+        difficulty:
+          q.difficulty === 'hard'
+            ? 'hard'
+            : q.difficulty === 'medium'
+              ? 'medium'
+              : 'easy',
+        explanation: q.explanation || '',
+      }));
+      return { text: '', questions };
+    }
+
+    let text = await callBackendOpenRouter({
+      model: backendModel,
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: userPrompt },
+      ],
+    });
+    if (modeId === 'script') {
+      text = sanitizeSpokenScript(text);
+    }
+    return { text };
+  }
+
+  // Gemini direct browser fetch (custom user key)
   const apiKey = getRequiredGeminiKey(settings);
 
   if (modeId === 'question_bank') {
@@ -745,6 +1060,20 @@ export async function generateLessonVerificationQuiz(params: {
       systemInstruction,
       userContent: `${userPrompt}\n{"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]}`,
       jsonMode: true,
+    });
+    const parsed = safeParseAiJson<RawQuizPayload>(raw, { questions: [] });
+    rawQuestions = parsed.questions || [];
+  } else if (shouldUseBackendOpenRouter(settings)) {
+    const raw = await callBackendOpenRouter({
+      model: resolveBackendModel(settings),
+      jsonMode: true,
+      messages: [
+        { role: 'system', content: systemInstruction },
+        {
+          role: 'user',
+          content: `${userPrompt}\n{"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]}`,
+        },
+      ],
     });
     const parsed = safeParseAiJson<RawQuizPayload>(raw, { questions: [] });
     rawQuestions = parsed.questions || [];
@@ -939,7 +1268,8 @@ export async function extractCurriculumFromSources(params: {
         systemInstruction: `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية. التزم حصرياً بالفروع أو الوحدات الرئيسية العليا الواردة في فهرس المصدر فقط، ولا تقسم الموضوعات الفرعية أو التدريبات أو المراجعات إلى فروع جديدة. ضع كل درس تحت فرعه الأب الدقيق بنفس العنوان والترتيب الأصلي. ${englishRule} أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`,
         userContent: prompt,
         jsonMode: true,
-        temperature: 0.1,
+        temperature: DEFAULT_CHAT_TEMPERATURE,
+        top_p: DEFAULT_CHAT_TOP_P,
       });
       chunkOutputs.push(
         safeParseAiJson<RawChunkAnalysis>(raw, {
@@ -951,6 +1281,57 @@ export async function extractCurriculumFromSources(params: {
         })
       );
     }
+  } else if (shouldUseBackendOpenRouter(settings)) {
+    const backendModel = resolveBackendModel(settings);
+    const englishRule = requireEnglishTitles
+      ? 'CRITICAL: All branches[].title and branches[].lessons[] MUST be strictly in English (academic Language Schools terminology, never Arabic).'
+      : '';
+    const systemPrompt = `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية. التزم حصرياً بالفروع أو الوحدات الرئيسية العليا الواردة في فهرس المصدر فقط، ولا تقسم الموضوعات الفرعية أو التدريبات أو المراجعات إلى فروع جديدة. ضع كل درس تحت فرعه الأب الدقيق بنفس العنوان والترتيب الأصلي. ${englishRule} أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`;
+
+    const concurrency = 2;
+    const resultsArray: RawChunkAnalysis[] = new Array(chunks.length);
+    let nextIndex = 0;
+
+    const worker = async () => {
+      while (nextIndex < chunks.length) {
+        const currentIdx = nextIndex;
+        nextIndex += 1;
+
+        const prompt = buildDeepCurriculumPrompt({
+          subjectNameAr,
+          subjectId,
+          languageSchoolMode,
+          chunkText: chunks[currentIdx],
+          chunkIndex: currentIdx,
+          totalChunks: chunks.length,
+          tocOutline,
+        });
+
+        const raw = await callBackendOpenRouter({
+          model: backendModel,
+          jsonMode: true,
+          temperature: DEFAULT_CHAT_TEMPERATURE,
+          top_p: DEFAULT_CHAT_TOP_P,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: prompt },
+          ],
+        });
+
+        resultsArray[currentIdx] = safeParseAiJson<RawChunkAnalysis>(raw || '', {
+          summary: '',
+          coverageAssessment: '',
+          keyConcepts: [],
+          studyRecommendations: [],
+          branches: [],
+        });
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, chunks.length) }, () => worker())
+    );
+    chunkOutputs.push(...resultsArray);
   } else {
     const apiKey = getRequiredGeminiKey(settings);
     const branchTitleDesc = requireEnglishTitles
@@ -1048,7 +1429,8 @@ export async function extractCurriculumFromSources(params: {
               parts: [{ text: prompt }],
               responseMimeType: 'application/json',
               responseSchema: schema,
-              temperature: 0.1,
+              temperature: DEFAULT_CHAT_TEMPERATURE,
+              topP: DEFAULT_CHAT_TOP_P,
               thinkingLevel:
                 activeModel.startsWith('gemini-4')
                   ? 'MEDIUM'
@@ -1210,6 +1592,21 @@ ${englishStemNote}
       });
       const parsed = safeParseAiJson<{ days?: typeof rawDays }>(raw, { days: [] });
       rawDays = parsed.days || [];
+    } else if (shouldUseBackendOpenRouter(settings)) {
+      const raw = await callBackendOpenRouter({
+        model: resolveBackendModel(settings),
+        jsonMode: true,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'أعد JSON فقط بهذا الشكل: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"عنوان اليوم","tasks":[{"subjectId":"arabic","branchTitle":"النحو","lessonTitle":"الدرس","modeId":"detailed","durationMinutes":45,"notes":"ملاحظة"}]}]}',
+          },
+          { role: 'user', content: prompt },
+        ],
+      });
+      const parsed = safeParseAiJson<{ days?: typeof rawDays }>(raw, { days: [] });
+      rawDays = parsed.days || [];
     } else {
       const apiKey = getRequiredGeminiKey(settings);
       const scheduleSchema = {
@@ -1300,16 +1697,27 @@ ${englishStemNote}
   }));
 }
 
+export interface TeacherChatTurnResult {
+  text: string;
+  toolCalls: WebsiteControlCommand[];
+  tool_calls?: unknown[];
+}
+
 export async function sendTeacherChatTurn(params: {
   settings: AppSettings;
   systemInstruction: string;
   messages: Array<{ role: 'user' | 'model'; content: string }>;
-}): Promise<string> {
+}): Promise<TeacherChatTurnResult> {
   const { settings, systemInstruction, messages } = params;
   const turns = normalizeTeacherChatTurns(messages);
   if (turns.length === 0) {
     throw new Error('يرجى كتابة سؤالك أو رسالتك أولاً.');
   }
+
+  const effectiveSystemInstruction = enforceEgyptianDialectSystemPrompt(
+    systemInstruction,
+    true
+  );
 
   if (settings.provider === 'ollama') {
     const base = (settings.ollamaBaseUrl || 'http://localhost:11434').replace(/\/+$/, '');
@@ -1320,8 +1728,12 @@ export async function sendTeacherChatTurn(params: {
       body: JSON.stringify({
         model,
         stream: false,
+        options: {
+          temperature: DEFAULT_CHAT_TEMPERATURE,
+          top_p: DEFAULT_CHAT_TOP_P,
+        },
         messages: [
-          { role: 'system', content: systemInstruction },
+          { role: 'system', content: effectiveSystemInstruction },
           ...turns.map((t) => ({
             role: t.role === 'model' ? 'assistant' : 'user',
             content: t.content,
@@ -1335,7 +1747,15 @@ export async function sendTeacherChatTurn(params: {
     );
     const reply = (data?.message?.content || '').trim();
     if (!reply) throw new Error('لم يُرجع المعلم أي رد.');
-    return reply;
+    const extracted = extractWebsiteCommandsFromText(reply);
+    return {
+      text:
+        extracted.cleanText ||
+        (extracted.commands.length > 0
+          ? describeWebsiteCommandEgyptian(extracted.commands[0])
+          : reply),
+      toolCalls: extracted.commands,
+    };
   }
 
   const model = resolveEffectiveModel(settings);
@@ -1354,8 +1774,10 @@ export async function sendTeacherChatTurn(params: {
       },
       body: JSON.stringify({
         model,
+        temperature: DEFAULT_CHAT_TEMPERATURE,
+        top_p: DEFAULT_CHAT_TOP_P,
         messages: [
-          { role: 'system', content: systemInstruction },
+          { role: 'system', content: effectiveSystemInstruction },
           ...turns.map((t) => ({
             role: t.role === 'model' ? 'assistant' : 'user',
             content: t.content,
@@ -1364,11 +1786,39 @@ export async function sendTeacherChatTurn(params: {
       }),
     });
     const data = await parseSafeJsonResponse<{
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{ message?: { content?: string; tool_calls?: unknown[] } }>;
     }>(resp, 'خطأ في قراءة استجابة المزود الخارجي');
+    const rawToolCalls = data?.choices?.[0]?.message?.tool_calls;
     const reply = (data?.choices?.[0]?.message?.content || '').trim();
-    if (!reply) throw new Error('لم يُرجع المزود أي رد.');
-    return reply;
+    const extracted = extractWebsiteCommandsFromText(reply);
+    const merged = dedupeWebsiteCommands([
+      ...parseRawToolCallsArray(rawToolCalls),
+      ...extracted.commands,
+    ]);
+    if (!reply && merged.length === 0) throw new Error('لم يُرجع المزود أي رد.');
+    return {
+      text:
+        extracted.cleanText ||
+        (merged.length > 0 ? describeWebsiteCommandEgyptian(merged[0]) : reply),
+      toolCalls: merged,
+      tool_calls: Array.isArray(rawToolCalls) ? rawToolCalls : undefined,
+    };
+  }
+
+  if (shouldUseBackendOpenRouter(settings)) {
+    return callBackendOpenRouterWithTools({
+      model: resolveBackendModel(settings),
+      temperature: DEFAULT_CHAT_TEMPERATURE,
+      top_p: DEFAULT_CHAT_TOP_P,
+      enableWebsiteControl: true,
+      messages: [
+        { role: 'system', content: effectiveSystemInstruction },
+        ...turns.map((t) => ({
+          role: (t.role === 'model' ? 'assistant' : 'user') as 'assistant' | 'user',
+          content: t.content,
+        })),
+      ],
+    });
   }
 
   const apiKey = getRequiredGeminiKey(settings);
@@ -1386,7 +1836,7 @@ export async function sendTeacherChatTurn(params: {
       callGeminiDirect({
         apiKey,
         model: activeModel,
-        systemInstruction,
+        systemInstruction: effectiveSystemInstruction,
         contents,
         thinkingLevel:
           activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
@@ -1398,6 +1848,49 @@ export async function sendTeacherChatTurn(params: {
   if (!result) {
     throw new Error('لم يتمكن المعلم من توليد رد. حاول مرة أخرى.');
   }
-  return result;
+  const extracted = extractWebsiteCommandsFromText(result);
+  return {
+    text:
+      extracted.cleanText ||
+      (extracted.commands.length > 0
+        ? describeWebsiteCommandEgyptian(extracted.commands[0])
+        : result),
+    toolCalls: extracted.commands,
+  };
 }
+
+export interface ScrapedExternalSource {
+  title: string;
+  content: string;
+  url: string;
+  sourceType: 'web_article';
+}
+
+export async function scrapeExternalSourceUrl(
+  url: string
+): Promise<ScrapedExternalSource> {
+  const resp = await fetch('/api/scrape-source', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: url.trim() }),
+  });
+
+  const data = await parseSafeJsonResponse<Partial<ScrapedExternalSource> & { error?: string }>(
+    resp,
+    'تعذر جلب محتوى المقال أو الموقع الخارجي'
+  );
+
+  const content = (data?.content || '').trim();
+  if (!content) {
+    throw new Error(data?.error || 'لم يتم استخراج أي نص مقروء من هذا الرابط.');
+  }
+
+  return {
+    title: (data?.title || '').trim() || url.trim(),
+    content,
+    url: (data?.url || url).trim(),
+    sourceType: 'web_article',
+  };
+}
+
 
