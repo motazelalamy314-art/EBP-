@@ -121,9 +121,28 @@ export function clearUserEvents(customStorage?: StorageLike): void {
 
 export const USER_EVENTS_PROMPT_HEADER = 'سجل آخر تحركات الطالب داخل المنصة';
 
+const ARABIC_EVENT_PAGE_LABELS: Record<string, string> = {
+  dashboard: 'لوحة التحكم',
+  'study-room': 'غرفة المذاكرة',
+  'teacher-chat': 'المعلم الذكي',
+  calculator: 'حاسبة المذاكرة',
+  sources: 'مصادر المنهج',
+  scheduler: 'الجدول الذكي',
+  notes: 'مكتبة الملخصات',
+  settings: 'الإعدادات',
+};
+
+function sanitizeArabicOnlyEventFragment(value: string): string {
+  return value
+    .replace(/[A-Za-z]+(?:[-_./'][A-Za-z0-9]+)*/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 export function formatUserEventsForPrompt(
   eventsOverride?: UserEventRecord[],
-  customStorage?: StorageLike
+  customStorage?: StorageLike,
+  arabicOnly = false
 ): string {
   const events = eventsOverride ?? getUserEvents(customStorage);
   if (events.length === 0) return '';
@@ -131,7 +150,7 @@ export function formatUserEventsForPrompt(
   const lines = events.map((evt, idx) => {
     let timeTag = '';
     try {
-      timeTag = new Date(evt.timestamp).toLocaleTimeString('en-GB', {
+      timeTag = new Date(evt.timestamp).toLocaleTimeString(arabicOnly ? 'ar-EG' : 'en-GB', {
         hour: '2-digit',
         minute: '2-digit',
       });
@@ -146,9 +165,20 @@ export function formatUserEventsForPrompt(
           : evt.type === 'ai_action'
             ? 'أمر تحكم بالمنصة'
             : 'ضغط زر';
-    const pagePart = evt.page ? ` [${evt.page}]` : '';
-    const detailPart = evt.detail ? ` — ${evt.detail}` : '';
-    return `${idx + 1}. (${timeTag || 'الآن'}) ${typeLabel}: ${evt.label}${detailPart}${pagePart}`;
+    const rawPage = evt.page || '';
+    const mappedPage = arabicOnly
+      ? ARABIC_EVENT_PAGE_LABELS[rawPage] || sanitizeArabicOnlyEventFragment(rawPage)
+      : rawPage;
+    const pagePart = mappedPage ? ` [${mappedPage}]` : '';
+    const labelText = arabicOnly
+      ? sanitizeArabicOnlyEventFragment(evt.label) || typeLabel
+      : evt.label;
+    const rawDetail = evt.detail || '';
+    const detailText = arabicOnly
+      ? sanitizeArabicOnlyEventFragment(rawDetail)
+      : rawDetail;
+    const detailPart = detailText ? ` — ${detailText}` : '';
+    return `${idx + 1}. (${timeTag || 'الآن'}) ${typeLabel}: ${labelText}${detailPart}${pagePart}`;
   });
 
   return `${USER_EVENTS_PROMPT_HEADER} (آخر ${events.length} أحداث من الأقدم للأحدث):\n${lines.join('\n')}`;

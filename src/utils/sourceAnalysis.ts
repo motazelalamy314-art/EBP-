@@ -1,5 +1,9 @@
 import type { SubjectId } from '../types/study.ts';
-import { isEnglishStemSubject } from './studyLogic.ts';
+import {
+  STRICT_ARABIC_SYSTEM_INSTRUCTION,
+  isEnglishStemSubject,
+  isStrictArabicSubject,
+} from './studyLogic.ts';
 
 export interface ExtractedBranch {
   title: string;
@@ -267,9 +271,34 @@ export function buildDeepCurriculumPrompt(params: {
     preserveOriginalLanguage = true,
   } = params;
 
+  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
   const requireEnglishTitles = Boolean(
-    subjectId && isEnglishStemSubject(subjectId, languageSchoolMode)
+    !strictArabic && subjectId && isEnglishStemSubject(subjectId, languageSchoolMode)
   );
+
+  const tocSection =
+    tocOutline && totalChunks > 1
+      ? `\nخريطة الفهرس والوحدات الرئيسية المستخلصة من كامل الملف (التزم بنفس الوحدات الرئيسية فقط ولا تنشئ فروعاً جديدة لعناوين فرعية داخلها — استخرج دروس كل وحدة من نص هذا الجزء):\n${tocOutline}\n`
+      : '';
+
+  if (strictArabic) {
+    return `${STRICT_ARABIC_SYSTEM_INSTRUCTION}
+
+قم بتحليل الجزء (${chunkIndex + 1} من ${totalChunks}) من نص المصدر التعليمي لمادة "${subjectNameAr}" بصفتك محلل فهرس صارم ومقيد التزاماً كاملاً ببنية الكتاب الأصلي.
+
+القواعد الصارمة للاستخراج:
+1. استخرج فقط الفروع أو الوحدات الرئيسية العليا المذكورة صراحةً في فهرس المصدر أو عناوين الأبواب والوحدات الكبرى.
+2. يُمنع منعاً باتاً تحويل العناوين الفرعية أو التدريبات والتمارين أو المراجعات أو الأهداف أو العناوين الثانوية إلى فروع رئيسية جديدة مستقلة.
+3. ضع جميع الدروس والموضوعات الفردية بدقة تامة تحت الفرع الرئيسي الأب الخاص بها كما هي مرتبة في المصدر، مع الحفاظ على عناوينها العربية الدقيقة وبنفس الترتيب الأصلي دون أرقام صفحات أو نقاط زائدة.
+4. لا تدرج عناوين هيكلية عامة مثل «الفهرس» أو «الغلاف» أو «المحتويات» كفروع أو دروس.
+5. قاعدة اللغة الصارمة: اكتب جميع عناوين الفروع والدروس، والملخص التحليلي، وتقييم التغطية، والمفاهيم المحورية، والتوصيات العملية باللغة العربية الفصحى الخالصة فقط دون أي كلمات إنجليزية أو حروف لاتينية أو مصطلحات أجنبية.
+6. استخرج قائمة بأهم المفاهيم والأفكار المحورية (من 4 إلى 8 عناصر) وتوصيات عملية لمذاكرة هذا الجزء (من 2 إلى 4 توصيات).
+${tocSection}
+نص المصدر (الجزء ${chunkIndex + 1}/${totalChunks}):
+${chunkText}
+
+تنبيه نهائي إلزامي: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`;
+  }
 
   const languageDirective = requireEnglishTitles
     ? `قاعدة اللغة الإلزامية (مدارس اللغات - Language Schools):
@@ -280,11 +309,6 @@ export function buildDeepCurriculumPrompt(params: {
     : preserveOriginalLanguage
       ? 'حافظ على العناوين الدقيقة للفروع والوحدات والدروس بلغتها الأصلية (عربي أو إنجليزي) كما وردت في الفهرس وبنفس الترتيب الأصلي تماماً دون تحريف أو اختصار أو اختراع أي فرع غير موجود.'
       : 'استخرج كل فرع رئيسي وكل درس موجود فعلياً في الفهرس وبنفس الترتيب الأصلي.';
-
-  const tocSection =
-    tocOutline && totalChunks > 1
-      ? `\nخريطة الفهرس والوحدات الرئيسية المستخلصة من كامل الملف (التزم بنفس الوحدات الرئيسية فقط ولا تنشئ فروعاً جديدة لعناوين فرعية داخلها — استخرج دروس كل وحدة من نص هذا الجزء):\n${tocOutline}\n`
-      : '';
 
   return `قم بتحليل الجزء (${chunkIndex + 1} من ${totalChunks}) من نص المصدر التعليمي لمادة "${subjectNameAr}" بصفتك **محلل فهرس صارم (Strict Table-of-Contents Parser)** وليس مبدعاً لتقسيمات جديدة.
 

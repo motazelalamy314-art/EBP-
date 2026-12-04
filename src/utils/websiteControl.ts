@@ -10,7 +10,7 @@ export interface WebsiteControlCommand {
 
 export const PAGE_LABELS_AR: Record<PageId, string> = {
   dashboard: 'لوحة التحكم',
-  'study-room': 'غرفة المذاكرة',
+  'study-room': 'غرفة المذاكرة بالـ 9 أوضاع',
   'teacher-chat': 'اتكلم مع المدرس',
   calculator: 'حاسبة المذاكرة',
   sources: 'مصادر المنهج',
@@ -54,6 +54,7 @@ const PAGE_ALIASES: Array<{ page: PageId; tokens: string[] }> = [
       'study room',
       'studyroom',
       'study',
+      'غرفة المذاكرة بالـ 9 أوضاع',
       'غرفة المذاكرة',
       'المذاكرة',
       'مذاكرة',
@@ -171,6 +172,12 @@ export function resolveSubjectFromText(rawText: string): SubjectId | null {
 export function resolveStudyModeFromText(rawText?: string): StudyModeId {
   const norm = (rawText || '').trim().toLowerCase();
   if (!norm) return 'detailed';
+  if (norm.includes('امتحان شامل') || norm.includes('comprehensive exam') || norm.includes('comprehensive_exam')) {
+    return 'comprehensive_exam';
+  }
+  if (norm.includes('امتحان') || norm.includes('exam')) {
+    return 'exam';
+  }
   if (norm.includes('ملخص') || norm.includes('quick') || norm.includes('summary')) return 'quick_review';
   if (norm.includes('اسئلة') || norm.includes('أسئلة') || norm.includes('quiz') || norm.includes('bank')) return 'question_bank';
   if (norm.includes('شاملة') || norm.includes('شامله') || norm.includes('comprehensive')) return 'comprehensive_review';
@@ -588,3 +595,40 @@ export function describeWebsiteCommandEgyptian(cmd: WebsiteControlCommand): stri
   const taskDesc = (cmd.value || cmd.target || 'مهمة مذاكرة جديدة').trim();
   return `تمام يا بطل! جهزتلك مهمة مذاكرة "${taskDesc}" وأضفتها للجدول الذكي وغرفة المذاكرة عشان تبدأ فيها دلوقتي.`;
 }
+
+export function describeWebsiteCommandStandardArabic(cmd: WebsiteControlCommand): string {
+  const resolvedPage = resolvePageFromTarget(cmd.target);
+  if (cmd.action === 'navigate' || cmd.action === 'open_tool') {
+    if (resolvedPage === 'calculator') {
+      return 'تم فتح حاسبة المذاكرة لتتمكن من حساب ساعات تركيزك وإنتاجيتك.';
+    }
+    if (resolvedPage === 'scheduler') {
+      return 'تم فتح صفحة الجدول الذكي لتنظيم مواعيد مذاكرتك.';
+    }
+    if (resolvedPage === 'study-room') {
+      return cmd.value
+        ? `تم فتح غرفة المذاكرة وتجهيز موضوع «${cmd.value}» لتبدأ المذاكرة مباشرة.`
+        : 'تم فتح غرفة المذاكرة لتبدأ المذاكرة مباشرة.';
+    }
+    if (resolvedPage === 'sources') {
+      return 'تم فتح صفحة مصادر المنهج والقراءة الضوئية الذكية لإضافة مصادرك.';
+    }
+    if (resolvedPage === 'notes') {
+      return 'تم فتح مكتبة الملخصات لمراجعة ملخصاتك المحفوظة.';
+    }
+    if (resolvedPage === 'settings') {
+      return 'تم فتح صفحة الإعدادات.';
+    }
+    if (resolvedPage === 'dashboard') {
+      return 'تمت العودة إلى لوحة التحكم الرئيسية.';
+    }
+    if (resolvedPage === 'teacher-chat') {
+      return 'أهلاً بك في صفحة المحادثة مع المعلم، أنا مستعد لمساعدتك في المذاكرة.';
+    }
+    return `تم تنفيذ طلبك وفتح القسم المطلوب بنجاح.`;
+  }
+
+  const taskDesc = (cmd.value || cmd.target || 'مهمة مذاكرة جديدة').trim();
+  return `تم إعداد مهمة المذاكرة «${taskDesc}» وإضافتها إلى الجدول الذكي وغرفة المذاكرة لتبدأ بها الآن.`;
+}
+

@@ -27,7 +27,7 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
-  { id: 'study-room', label: 'غرفة المذاكرة', icon: BookOpenCheck },
+  { id: 'study-room', label: 'غرفة المذاكرة بالـ 9 أوضاع', icon: BookOpenCheck },
   { id: 'teacher-chat', label: 'اتكلم مع المدرس', icon: MessagesSquare },
   { id: 'calculator', label: 'حاسبة المذاكرة', icon: Calculator },
   { id: 'sources', label: 'مصادر المنهج', icon: FolderUp },

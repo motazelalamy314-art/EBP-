@@ -37,6 +37,7 @@ import type {
 } from '../types/study';
 import {
   SOURCE_TYPE_LABELS,
+  STRICT_ARABIC_SYSTEM_INSTRUCTION,
   addLessonToBranchInTree,
   addSubBranchToTree,
   buildModeSystemPrompt,
@@ -47,6 +48,7 @@ import {
   getSourceLevel,
   getSubjectDisplayName,
   isEnglishStemSubject,
+  isStrictArabicSubject,
   isValidHttpUrl,
   isYouTubeUrl,
   mergeManualCurriculum,
@@ -251,7 +253,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         lessonTitle: targetSource.title,
       });
 
-      const userPrompt = `لخّص واشرح محتوى المصدر التالي ("${targetSource.title}") لمادة ${currentSubjectDisplay} في مذكرة مذاكرة عملية بالعامية المصرية الواضحة مع إبراز أهم الأفكار والنقاط والقوانين وأشهر أسئلة الامتحان المتوقعة.`;
+      const strictArabicNotes = isStrictArabicSubject(currentSubjectDisplay, selectedSubjectId);
+      const userPrompt = strictArabicNotes
+        ? `لخّص واشرح محتوى المصدر التالي («${targetSource.title}») لمادة ${currentSubjectDisplay} في مذكرة مذاكرة منظمة باللغة العربية الفصحى الخالصة الواضحة فقط، مع إبراز أهم الأفكار والنقاط والقواعد وأشهر أسئلة الامتحان المتوقعة. ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
+        : `لخّص واشرح محتوى المصدر التالي ("${targetSource.title}") لمادة ${currentSubjectDisplay} في مذكرة مذاكرة عملية بالعامية المصرية الواضحة مع إبراز أهم الأفكار والنقاط والقوانين وأشهر أسئلة الامتحان المتوقعة.`;
 
       const res = await generateStudyContent({
         settings: state.settings,
@@ -269,11 +274,12 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         });
       }
     } catch (err) {
+      const strictArabicNotes = isStrictArabicSubject(currentSubjectDisplay, selectedSubjectId);
       setErrorMsg((prev) =>
         prev
           ? prev
           : err instanceof Error
-            ? `تم حفظ المصدر، لكن تعذر توليد مذكرة العامية المصرية: ${err.message}`
+            ? `تم حفظ المصدر، لكن تعذر توليد ${strictArabicNotes ? 'مذكرة المذاكرة' : 'مذكرة العامية المصرية'}: ${err.message}`
             : 'تم حفظ المصدر، لكن تعذر توليد مذكرة المذاكرة.'
       );
     } finally {
@@ -349,6 +355,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
         const text = await performOcrOnImages({
           settings: state.settings,
+          subjectId: selectedSubjectId,
           subjectNameAr: currentSubjectDisplay,
           images: payloads,
         });
@@ -413,6 +420,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
         const text = await performOcrOnImages({
           settings: state.settings,
+          subjectId: selectedSubjectId,
           subjectNameAr: currentSubjectDisplay,
           images: pageImages,
         });
@@ -1986,6 +1994,12 @@ const ManualBranchTreeNode: React.FC<ManualBranchTreeNodeProps> = ({
                     </span>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {lesson.completed && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>مكتمل</span>
+                        </span>
+                      )}
                       {onLaunchStudyRoom && (
                         <button
                           type="button"

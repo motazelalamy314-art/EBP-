@@ -77,6 +77,8 @@ test('websiteControl resolvers map Arabic and English targets cleanly', () => {
   assert.equal(resolveSubjectFromText('Integrated Science'), 'science');
   assert.equal(resolveStudyModeFromText('ملخص سريع'), 'quick_review');
   assert.equal(resolveStudyModeFromText('بنك أسئلة'), 'question_bank');
+  assert.equal(resolveStudyModeFromText('امتحان على الدرس'), 'exam');
+  assert.equal(resolveStudyModeFromText('امتحان شامل على الوحدة'), 'comprehensive_exam');
 
   const desc = describeWebsiteCommandEgyptian({
     action: 'open_tool',
@@ -143,3 +145,33 @@ test('parseRawToolCallsArray parses OpenAI/OpenRouter message.tool_calls payload
 
   assert.deepEqual(parsed, [{ action: 'navigate', target: 'scheduler' }]);
 });
+
+test('formatUserEventsForPrompt with arabicOnly=true emits zero Latin characters', () => {
+  const storage = createMemoryStorage();
+  recordUserEvent(
+    {
+      type: 'page_view',
+      label: 'فتح صفحة الجدول الذكي (scheduler)',
+      detail: 'تخطيط التاريخ',
+      page: 'scheduler',
+    },
+    storage
+  );
+  recordUserEvent(
+    {
+      type: 'lesson_open',
+      label: 'نشأة الفلسفة',
+      detail: 'الفلسفة والمنطق',
+      page: 'study-room',
+    },
+    storage
+  );
+
+  const events = getUserEvents(storage);
+  const arabicOnlyLog = formatUserEventsForPrompt(events, undefined, true);
+  assert.ok(arabicOnlyLog.includes('الجدول الذكي'));
+  assert.ok(arabicOnlyLog.includes('غرفة المذاكرة'));
+  assert.ok(arabicOnlyLog.includes('نشأة الفلسفة'));
+  assert.equal(/[A-Za-z]/.test(arabicOnlyLog), false);
+});
+

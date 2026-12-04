@@ -87,6 +87,13 @@ export default function App() {
     message: string;
     openedPage: PageId;
   } | null>(null);
+  const [lessonPassToast, setLessonPassToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!lessonPassToast) return;
+    const timer = window.setTimeout(() => setLessonPassToast(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [lessonPassToast]);
 
   // Attach dedicated JavaScript interactive card border & hover controller
   useEffect(() => {
@@ -182,14 +189,14 @@ export default function App() {
         : null;
       if (!found) return;
 
-      if (!found.lesson.completed) {
-        setVerificationTarget({ subjectId, branchId, lessonId });
+      // One-time pass rule: once passed/completed, never allow unchecking or retaking
+      if (found.lesson.completed) {
         return;
       }
 
-      setLessonCompletionState(subjectId, branchId, lessonId, false);
+      setVerificationTarget({ subjectId, branchId, lessonId });
     },
-    [state.subjects, setLessonCompletionState]
+    [state.subjects]
   );
 
   const handleChangeEnglishTrack = useCallback((track: EnglishTrack) => {
@@ -538,6 +545,27 @@ export default function App() {
       {/* Main Content Viewport */}
       <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
         <div className="max-w-7xl mx-auto">
+          {lessonPassToast && (
+            <div
+              role="status"
+              data-testid="lesson-pass-toast"
+              className="mb-5 p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-xs sm:text-sm text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span className="font-medium leading-relaxed">{lessonPassToast}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLessonPassToast(null)}
+                aria-label="إغلاق إشعار اجتياز الدرس"
+                className="p-1.5 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {aiControlToast && (
             <div
               role="status"
@@ -661,7 +689,7 @@ export default function App() {
           verificationTarget.branchId,
           verificationTarget.lessonId
         );
-        if (!found) return null;
+        if (!found || found.lesson.completed) return null;
 
         const languageSchoolMode = state.settings.languageSchoolMode ?? true;
         const subjectName = getSubjectDisplayName(targetSubject, languageSchoolMode);
@@ -678,14 +706,18 @@ export default function App() {
             lessonTitle={found.lesson.title}
             activeSources={subjectActiveSources}
             onClose={() => setVerificationTarget(null)}
-            onPassed={() =>
+            onPassed={(evaluation) => {
               setLessonCompletionState(
                 verificationTarget.subjectId,
                 verificationTarget.branchId,
                 verificationTarget.lessonId,
                 true
-              )
-            }
+              );
+              setLessonPassToast(
+                `أحسنت! اجتزت اختبار إتمام درس «${found.lesson.title}» بنجاح (${evaluation.correct} من ${evaluation.total} · ${evaluation.percent}%) وتم تسجيله كمكتمل.`
+              );
+              setVerificationTarget(null);
+            }}
           />
         );
       })()}

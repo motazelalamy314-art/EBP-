@@ -42,7 +42,9 @@ export type StudyModeId =
   | 'specific'
   | 'quick_review'
   | 'comprehensive_review'
-  | 'question_bank';
+  | 'question_bank'
+  | 'exam'
+  | 'comprehensive_exam';
 
 export type SourceType =
   | 'ministry_book'

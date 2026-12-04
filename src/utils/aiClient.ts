@@ -19,6 +19,7 @@ import {
   isStrictArabicSubject,
   normalizeTeacherChatTurns,
   sanitizeSpokenScript,
+  sanitizeStrictArabicOutput,
 } from './studyLogic';
 import {
   buildDeepCurriculumPrompt,
@@ -36,6 +37,7 @@ import {
 import {
   dedupeWebsiteCommands,
   describeWebsiteCommandEgyptian,
+  describeWebsiteCommandStandardArabic,
   extractWebsiteCommandsFromText,
   parseRawToolCallsArray,
   type WebsiteControlCommand,
@@ -112,12 +114,30 @@ function resolveBackendModel(settings: AppSettings): string | undefined {
 export const DEFAULT_CHAT_TEMPERATURE = 0.3;
 export const DEFAULT_CHAT_TOP_P = 0.85;
 
-export function appendUserEventsToSystemPrompt(systemInstruction: string): string {
+export function isStrictArabicPrompt(text: string): boolean {
+  if (!text || typeof text !== 'string') return false;
+  return (
+    text.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION) ||
+    text.includes('اللغة العربية الفصحى الخالصة') ||
+    text.includes('الفصحى الواضحة فقط') ||
+    text.includes('يُمنع منعاً باتاً ونهائياً') ||
+    text.includes('يُمنع منعاً باتاً استخدام أي كلمات')
+  );
+}
+
+export function appendUserEventsToSystemPrompt(
+  systemInstruction: string,
+  arabicOnly = false
+): string {
   const clean = (systemInstruction || '').trim();
-  if (clean.includes('محرك OCR') || clean.includes(USER_EVENTS_PROMPT_HEADER)) {
+  if (
+    clean.includes('محرك OCR') ||
+    clean.includes('محرك القراءة الضوئية الأكاديمي') ||
+    clean.includes(USER_EVENTS_PROMPT_HEADER)
+  ) {
     return clean;
   }
-  const eventsBlock = formatUserEventsForPrompt();
+  const eventsBlock = formatUserEventsForPrompt(undefined, undefined, arabicOnly);
   if (!eventsBlock) {
     return clean;
   }
@@ -127,16 +147,36 @@ export function appendUserEventsToSystemPrompt(systemInstruction: string): strin
 const WEBSITE_CONTROL_SYSTEM_RULE =
   'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string}. استدعها فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, calculator, sources, scheduler, notes, settings) أو فتح أداة (مثل الحاسبة calculator أو الجدول scheduler أو غرفة المذاكرة study-room) أو تجهيز/إضافة مهمة مذاكرة (create_task)، واشرحله بالعامية المصرية اللي فتحته.';
 
+const WEBSITE_CONTROL_STRICT_ARABIC_RULE =
+  'ملاحظة للنظام: إذا طلب الطالب الانتقال إلى قسم داخل المنصة أو فتح أداة دراسية أو إضافة مهمة مذاكرة، فنفّذ الطلب وأكّد له ذلك باللغة العربية الفصحى الخالصة فقط دون أي كلمات إنجليزية أو حروف لاتينية.';
+
 function enforceEgyptianDialectSystemPrompt(
   systemInstruction: string,
   includeWebsiteControlGuide = false
 ): string {
   let clean = (systemInstruction || '').trim();
+  const strictArabic = isStrictArabicPrompt(clean);
+
+  if (strictArabic) {
+    clean = clean.split(EGYPTIAN_ARABIC_SYSTEM_RULE).join('').replace(/\n{3,}/g, '\n\n').trim();
+    if (!clean.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION)) {
+      clean = `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\n\n${clean}`;
+    }
+    if (
+      includeWebsiteControlGuide &&
+      !clean.includes(WEBSITE_CONTROL_STRICT_ARABIC_RULE) &&
+      !clean.includes('محرك OCR') &&
+      !clean.includes('محرك القراءة الضوئية الأكاديمي')
+    ) {
+      clean = `${clean}\n\n${WEBSITE_CONTROL_STRICT_ARABIC_RULE}`;
+    }
+    return appendUserEventsToSystemPrompt(clean, true);
+  }
+
   if (!clean) {
     clean = EGYPTIAN_ARABIC_SYSTEM_RULE;
   } else if (
     !clean.includes(EGYPTIAN_ARABIC_SYSTEM_RULE) &&
-    !clean.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION) &&
     !clean.includes('محرك OCR')
   ) {
     clean = `${clean}\n\n${EGYPTIAN_ARABIC_SYSTEM_RULE}`;
@@ -150,7 +190,7 @@ function enforceEgyptianDialectSystemPrompt(
     clean = `${clean}\n\n${WEBSITE_CONTROL_SYSTEM_RULE}`;
   }
 
-  return appendUserEventsToSystemPrompt(clean);
+  return appendUserEventsToSystemPrompt(clean, false);
 }
 
 async function callBackendOpenRouterWithTools(params: {
@@ -169,6 +209,12 @@ async function callBackendOpenRouterWithTools(params: {
   tool_calls: unknown[];
 }> {
   const includeWebsiteControl = params.enableWebsiteControl ?? !params.jsonMode;
+  const isStrictArabicRequest = params.messages.some(
+    (msg) =>
+      msg.role === 'system' &&
+      typeof msg.content === 'string' &&
+      isStrictArabicPrompt(msg.content)
+  );
 
   const normalizedMessages = params.messages.map((msg) =>
     msg.role === 'system' && typeof msg.content === 'string'
@@ -207,6 +253,11 @@ async function callBackendOpenRouterWithTools(params: {
     ...parseRawToolCallsArray(rawToolCalls),
   ]);
 
+  const describeFallbackTool = (cmd: WebsiteControlCommand) =>
+    isStrictArabicRequest
+      ? describeWebsiteCommandStandardArabic(cmd)
+      : describeWebsiteCommandEgyptian(cmd);
+
   const rawText = (data?.text || '').trim();
   if (!params.jsonMode && rawText) {
     const fallbackParsed = extractWebsiteCommandsFromText(rawText);
@@ -216,9 +267,7 @@ async function callBackendOpenRouterWithTools(params: {
     ]);
     const cleanText =
       fallbackParsed.cleanText ||
-      (mergedCommands.length > 0
-        ? describeWebsiteCommandEgyptian(mergedCommands[0])
-        : '');
+      (mergedCommands.length > 0 ? describeFallbackTool(mergedCommands[0]) : '');
 
     if (!cleanText && mergedCommands.length === 0) {
       throw new Error('لم يُرجع خادم OpenRouter أي محتوى.');
@@ -234,7 +283,7 @@ async function callBackendOpenRouterWithTools(params: {
     throw new Error('لم يُرجع خادم OpenRouter أي محتوى.');
   }
   return {
-    text: rawText || describeWebsiteCommandEgyptian(structuredToolCalls[0]),
+    text: rawText || describeFallbackTool(structuredToolCalls[0]),
     toolCalls: structuredToolCalls,
     tool_calls: rawToolCalls,
   };
@@ -250,7 +299,10 @@ async function callBackendOpenRouter(params: {
   top_p?: number;
   jsonMode?: boolean;
 }): Promise<string> {
-  const res = await callBackendOpenRouterWithTools(params);
+  const res = await callBackendOpenRouterWithTools({
+    ...params,
+    enableWebsiteControl: false,
+  });
   return res.text;
 }
 
@@ -613,13 +665,24 @@ export async function testAiConnection(
 
 export async function performOcrOnImages(params: {
   settings: AppSettings;
+  subjectId?: SubjectId;
   subjectNameAr: string;
   images: OcrImagePayload[];
 }): Promise<string> {
-  const { settings, subjectNameAr, images } = params;
+  const { settings, subjectId, subjectNameAr, images } = params;
   if (images.length === 0) return '';
 
-  const ocrSystemPrompt = `أنت محرك OCR أكاديمي فائق الدقة متخصص في مناهج الصف الأول الثانوي (البكالوريا المصرية - مادة ${subjectNameAr}).
+  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
+
+  const ocrSystemPrompt = strictArabic
+    ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}
+
+أنت محرك القراءة الضوئية الأكاديمي فائق الدقة متخصص في مناهج الصف الأول الثانوي (البكالوريا المصرية - مادة ${subjectNameAr}).
+قواعد الاستخراج:
+1. استخرج كل النصوص العربية المكتوبة في الصور بدقة كاملة باللغة العربية الفصحى كما تظهر في الصفحة دون تلخيص أو حذف أو اختصار، ولا تضف أي كلمات أجنبية أو حروف لاتينية.
+2. حافظ على العناوين الرئيسية والفرعية وعناوين الوحدات والدروس برموز التنسيق الواضحة (# و ##) لتسهيل تحليل المنهج لاحقاً.
+3. انقل الجداول بتنسيق الجداول المنظمة، وافصل بين كل صفحة أو صورة بعنوان واضح مثل: --- [اسم الصفحة أو الصورة] ---.`
+    : `أنت محرك OCR أكاديمي فائق الدقة متخصص في مناهج الصف الأول الثانوي (البكالوريا المصرية - مادة ${subjectNameAr}).
 قواعد الاستخراج:
 1. استخرج كل النصوص المكتوبة في الصور بدقة كاملة باللغة العربية والإنجليزية والألمانية كما تظهر في الصفحة دون تلخيص أو حذف أو اختصار.
 2. حافظ على العناوين الرئيسية والفرعية وعناوين الوحدات والدروس بعلامات Markdown (# و ##) لتسهيل تحليل المنهج لاحقاً.
@@ -627,15 +690,17 @@ export async function performOcrOnImages(params: {
 4. افصل بين كل صفحة أو صورة بعنوان واضح مثل: --- [اسم الصفحة/الصورة] ---.`;
 
   const labelsList = images.map((i) => i.label).join('، ');
+  let extracted = '';
 
   if (settings.provider === 'ollama') {
-    return callOllamaChat(
+    extracted = await callOllamaChat(
       settings,
       ocrSystemPrompt,
       `استخرج النص الكامل من الصور المرفقة (${labelsList}).`,
       false,
       images.map((i) => i.base64Data)
     );
+    return strictArabic ? sanitizeStrictArabicOutput(extracted) : extracted;
   }
 
   const model = resolveEffectiveModel(settings);
@@ -654,13 +719,14 @@ export async function performOcrOnImages(params: {
       })),
     ];
 
-    return callOpenAiCompatible({
+    extracted = await callOpenAiCompatible({
       baseUrl: settings.openAiBaseUrl || '',
       apiKey: settings.openAiApiKey || '',
       model,
       systemInstruction: ocrSystemPrompt,
       userContent: contentParts,
     });
+    return strictArabic ? sanitizeStrictArabicOutput(extracted) : extracted;
   }
 
   if (shouldUseBackendOpenRouter(settings)) {
@@ -677,13 +743,14 @@ export async function performOcrOnImages(params: {
       })),
     ];
 
-    return callBackendOpenRouter({
+    extracted = await callBackendOpenRouter({
       model: resolveBackendModel(settings),
       messages: [
         { role: 'system', content: ocrSystemPrompt },
         { role: 'user', content: contentParts },
       ],
     });
+    return strictArabic ? sanitizeStrictArabicOutput(extracted) : extracted;
   }
 
   const apiKey = getRequiredGeminiKey(settings);
@@ -717,7 +784,16 @@ export async function performOcrOnImages(params: {
       }),
   });
 
-  return result;
+  return strictArabic ? sanitizeStrictArabicOutput(result) : result;
+}
+
+function sanitizeQuestionsForStrictArabic(questions: QuizQuestion[]): QuizQuestion[] {
+  return questions.map((q) => ({
+    ...q,
+    question: sanitizeStrictArabicOutput(q.question),
+    options: q.options.map((opt) => sanitizeStrictArabicOutput(opt) || 'خيار'),
+    explanation: sanitizeStrictArabicOutput(q.explanation || ''),
+  }));
 }
 
 export async function generateStudyContent(params: {
@@ -731,14 +807,19 @@ export async function generateStudyContent(params: {
   const { settings, modeId, systemInstruction, userPrompt, subjectId, subjectNameAr } = params;
   const strictArabic =
     isStrictArabicSubject(subjectNameAr, subjectId) ||
-    systemInstruction.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION);
+    isStrictArabicPrompt(systemInstruction);
+
+  const finalizeStudyText = (raw: string): string => {
+    const scripted = modeId === 'script' ? sanitizeSpokenScript(raw) : raw;
+    return strictArabic ? sanitizeStrictArabicOutput(scripted) : scripted;
+  };
 
   if (settings.provider === 'ollama') {
     if (modeId === 'question_bank') {
       const raw = await callOllamaChat(
         settings,
         systemInstruction,
-        `${userPrompt}\n\nأعد JSON فقط على الشكل: {"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]} يحتوي على 100 سؤال.`,
+        `${userPrompt}\n\nأعد JSON فقط على الشكل: {"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]} يحتوي على 100 سؤال بالضبط (50 سهل، 35 متوسط، 10 صعب، 5 فائق الصعوبة).${strictArabic ? ` ${STRICT_ARABIC_SYSTEM_INSTRUCTION}` : ''}`,
         true
       );
       const parsed = safeParseAiJson<{ questions?: Omit<QuizQuestion, 'id'>[] }>(raw, {
@@ -747,29 +828,35 @@ export async function generateStudyContent(params: {
       if (!Array.isArray(parsed.questions) || parsed.questions.length === 0) {
         throw new Error('لم يتمكن النموذج من إرجاع بنك أسئلة صالح بصيغة JSON.');
       }
-      const questions: QuizQuestion[] = parsed.questions.map((q, idx) => ({
-        id: idx + 1,
-        question: q.question,
-        options: Array.isArray(q.options) ? q.options.slice(0, 4) : [],
-        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
-        difficulty: q.difficulty === 'medium' || q.difficulty === 'hard' ? q.difficulty : 'easy',
-        explanation: q.explanation || '',
-      }));
+      const rawMapped: QuizQuestion[] = parsed.questions.map((q, idx) => {
+        const diff = String(q.difficulty || '').toLowerCase();
+        return {
+          id: idx + 1,
+          question: q.question,
+          options: Array.isArray(q.options) ? q.options.slice(0, 4) : [],
+          correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
+          difficulty:
+            diff === 'hard' || diff === 'absolute_hard' || diff === 'very_hard'
+              ? 'hard'
+              : diff === 'medium'
+                ? 'medium'
+                : 'easy',
+          explanation: q.explanation || '',
+        };
+      });
+      const questions = strictArabic ? sanitizeQuestionsForStrictArabic(rawMapped) : rawMapped;
       return { text: '', questions };
     }
 
-    let text = await callOllamaChat(settings, systemInstruction, userPrompt, false);
-    if (modeId === 'script') {
-      text = sanitizeSpokenScript(text);
-    }
-    return { text };
+    const text = await callOllamaChat(settings, systemInstruction, userPrompt, false);
+    return { text: finalizeStudyText(text) };
   }
 
   const model = resolveEffectiveModel(settings);
 
   if (settings.provider === 'openai_compatible') {
     if (modeId === 'question_bank') {
-      const jsonPrompt = `${userPrompt}\n\nأعد JSON فقط على الشكل التالي يحتوي على 100 سؤال بالضبط (35 سهل، 40 متوسط، 25 مستويات عليا):
+      const jsonPrompt = `${userPrompt}\n\nأعد JSON فقط على الشكل التالي يحتوي على 100 سؤال بالضبط (50 سهل difficulty="easy"، 35 متوسط difficulty="medium"، 10 صعب difficulty="hard"، 5 فائق الصعوبة difficulty="hard" مع بدء التفسير بعبارة "[سؤال فائق الصعوبة]"):${strictArabic ? ` (${STRICT_ARABIC_SYSTEM_INSTRUCTION} في نص السؤال والاختيارات والتفسير)` : ''}
 {"questions":[{"question":"نص السؤال","options":["أ","ب","ج","د"],"correctIndex":0,"difficulty":"easy","explanation":"تفسير قصير"}]}`;
       const raw = await callOpenAiCompatible({
         baseUrl: settings.openAiBaseUrl || '',
@@ -782,28 +869,34 @@ export async function generateStudyContent(params: {
       const parsed = safeParseAiJson<{ questions?: Omit<QuizQuestion, 'id'>[] }>(raw, {
         questions: [],
       });
-      const questions: QuizQuestion[] = (parsed.questions || []).map((q, idx) => ({
-        id: idx + 1,
-        question: q.question,
-        options: Array.isArray(q.options) ? q.options.slice(0, 4) : [],
-        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
-        difficulty: q.difficulty === 'medium' || q.difficulty === 'hard' ? q.difficulty : 'easy',
-        explanation: q.explanation || '',
-      }));
+      const rawMapped: QuizQuestion[] = (parsed.questions || []).map((q, idx) => {
+        const diff = String(q.difficulty || '').toLowerCase();
+        return {
+          id: idx + 1,
+          question: q.question,
+          options: Array.isArray(q.options) ? q.options.slice(0, 4) : [],
+          correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
+          difficulty:
+            diff === 'hard' || diff === 'absolute_hard' || diff === 'very_hard'
+              ? 'hard'
+              : diff === 'medium'
+                ? 'medium'
+                : 'easy',
+          explanation: q.explanation || '',
+        };
+      });
+      const questions = strictArabic ? sanitizeQuestionsForStrictArabic(rawMapped) : rawMapped;
       return { text: '', questions };
     }
 
-    let text = await callOpenAiCompatible({
+    const text = await callOpenAiCompatible({
       baseUrl: settings.openAiBaseUrl || '',
       apiKey: settings.openAiApiKey || '',
       model,
       systemInstruction,
       userContent: userPrompt,
     });
-    if (modeId === 'script') {
-      text = sanitizeSpokenScript(text);
-    }
-    return { text };
+    return { text: finalizeStudyText(text) };
   }
 
   if (shouldUseBackendOpenRouter(settings)) {
@@ -819,7 +912,9 @@ export async function generateStudyContent(params: {
               { role: 'system', content: systemInstruction },
               {
                 role: 'user',
-                content: `${instruction}\n\nأعد JSON فقط على الشكل التالي:\n{"questions":[{"question":"نص السؤال","options":["أ","ب","ج","د"],"correctIndex":0,"difficulty":"easy","explanation":"تفسير قصير"}]}`,
+                content: strictArabic
+                  ? `${instruction}\n\nالتزم بإرجاع الأسئلة والاختيارات الأربعة والتفسيرات باللغة العربية الفصحى الخالصة فقط دون أي كلمات أجنبية أو حروف لاتينية، في كائن JSON:\n{"questions":[{"question":"نص السؤال","options":["أ","ب","ج","د"],"correctIndex":0,"difficulty":"easy","explanation":"تفسير قصير"}]}`
+                  : `${instruction}\n\nأعد JSON فقط على الشكل التالي:\n{"questions":[{"question":"نص السؤال","options":["أ","ب","ج","د"],"correctIndex":0,"difficulty":"easy","explanation":"تفسير قصير"}]}`,
               },
             ],
           });
@@ -840,39 +935,40 @@ export async function generateStudyContent(params: {
       if (combined.length === 0) {
         throw new Error('لم يتمكن النموذج من إرجاع بنك أسئلة صالح بصيغة JSON.');
       }
-      const questions: QuizQuestion[] = combined.map((q, idx) => ({
-        id: idx + 1,
-        question: q.question,
-        options:
-          Array.isArray(q.options) && q.options.length >= 2
-            ? q.options.slice(0, 4)
-            : ['أ', 'ب', 'ج', 'د'],
-        correctIndex:
-          typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
-            ? q.correctIndex
-            : 0,
-        difficulty:
-          q.difficulty === 'hard'
-            ? 'hard'
-            : q.difficulty === 'medium'
-              ? 'medium'
-              : 'easy',
-        explanation: q.explanation || '',
-      }));
+      const rawMapped: QuizQuestion[] = combined.map((q, idx) => {
+        const diff = String(q.difficulty || '').toLowerCase();
+        return {
+          id: idx + 1,
+          question: q.question,
+          options:
+            Array.isArray(q.options) && q.options.length >= 2
+              ? q.options.slice(0, 4)
+              : ['أ', 'ب', 'ج', 'د'],
+          correctIndex:
+            typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+              ? q.correctIndex
+              : 0,
+          difficulty:
+            diff === 'hard' || diff === 'absolute_hard' || diff === 'very_hard'
+              ? 'hard'
+              : diff === 'medium'
+                ? 'medium'
+                : 'easy',
+          explanation: q.explanation || '',
+        };
+      });
+      const questions = strictArabic ? sanitizeQuestionsForStrictArabic(rawMapped) : rawMapped;
       return { text: '', questions };
     }
 
-    let text = await callBackendOpenRouter({
+    const text = await callBackendOpenRouter({
       model: backendModel,
       messages: [
         { role: 'system', content: systemInstruction },
         { role: 'user', content: userPrompt },
       ],
     });
-    if (modeId === 'script') {
-      text = sanitizeSpokenScript(text);
-    }
-    return { text };
+    return { text: finalizeStudyText(text) };
   }
 
   // Gemini direct browser fetch (custom user key)
@@ -942,25 +1038,29 @@ export async function generateStudyContent(params: {
     );
 
     const combined = [...batchResults[0], ...batchResults[1]].slice(0, 100);
-    const questions: QuizQuestion[] = combined.map((q, idx) => ({
-      id: idx + 1,
-      question: q.question,
-      options:
-        Array.isArray(q.options) && q.options.length >= 2
-          ? q.options.slice(0, 4)
-          : ['أ', 'ب', 'ج', 'د'],
-      correctIndex:
-        typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
-          ? q.correctIndex
-          : 0,
-      difficulty:
-        q.difficulty === 'hard'
-          ? 'hard'
-          : q.difficulty === 'medium'
-            ? 'medium'
-            : 'easy',
-      explanation: q.explanation || '',
-    }));
+    const rawMapped: QuizQuestion[] = combined.map((q, idx) => {
+      const diff = String(q.difficulty || '').toLowerCase();
+      return {
+        id: idx + 1,
+        question: q.question,
+        options:
+          Array.isArray(q.options) && q.options.length >= 2
+            ? q.options.slice(0, 4)
+            : ['أ', 'ب', 'ج', 'د'],
+        correctIndex:
+          typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+            ? q.correctIndex
+            : 0,
+        difficulty:
+          diff === 'hard' || diff === 'absolute_hard' || diff === 'very_hard'
+            ? 'hard'
+            : diff === 'medium'
+              ? 'medium'
+              : 'easy',
+        explanation: q.explanation || '',
+      };
+    });
+    const questions = strictArabic ? sanitizeQuestionsForStrictArabic(rawMapped) : rawMapped;
 
     return { text: '', questions };
   }
@@ -983,8 +1083,7 @@ export async function generateStudyContent(params: {
       }),
   });
 
-  const text = modeId === 'script' ? sanitizeSpokenScript(rawText) : rawText;
-  return { text };
+  return { text: finalizeStudyText(rawText) };
 }
 
 export async function generateLessonVerificationQuiz(params: {
@@ -1010,12 +1109,14 @@ export async function generateLessonVerificationQuiz(params: {
     languageSchoolMode = true,
   } = params;
 
+  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
+
   const lookup = extractRelevantSourceExcerpts({
     activeSources,
     lessonTitle,
     branchTitle,
     maxTotalChars: 20000,
-    arabicOnlyLabels: isStrictArabicSubject(subjectNameAr, subjectId),
+    arabicOnlyLabels: strictArabic,
   });
 
   const systemInstruction = buildLessonVerificationSystemPrompt({
@@ -1028,7 +1129,9 @@ export async function generateLessonVerificationQuiz(params: {
     languageSchoolMode,
   });
 
-  const userPrompt = `أنشئ الآن 10 أسئلة اختيار من متعدد بالضبط لاجتياز درس "${lessonTitle}" (${branchTitle} - ${subjectNameAr}). أعد JSON فقط بالشكل المطلوب.`;
+  const userPrompt = strictArabic
+    ? `أنشئ الآن 20 سؤال اختيار من متعدد بالضبط (10 أسئلة سهلة للتذكر والفهم المباشر، 6 أسئلة متوسطة للتطبيق والتحليل، 4 أسئلة صعبة للتفكير النقدي والاستنتاج) لاجتياز درس "${lessonTitle}" (${branchTitle} - ${subjectNameAr}). أعد الإخراج في البنية المطلوبة فقط باللغة العربية الفصحى.`
+    : `أنشئ الآن 20 سؤال اختيار من متعدد بالضبط (10 سهل "easy"، 6 متوسط "medium"، 4 صعب "hard") لاجتياز درس "${lessonTitle}" (${branchTitle} - ${subjectNameAr}). أعد JSON فقط بالشكل المطلوب.`;
 
   type RawQuizPayload = {
     questions?: Array<{
@@ -1108,7 +1211,7 @@ export async function generateLessonVerificationQuiz(params: {
       primaryModel: model,
       fallbackModel: DEFAULT_GEMINI_MODEL,
       maxAttempts: 2,
-      timeoutMs: 28000,
+      timeoutMs: 45000,
       operation: (activeModel) =>
         callGeminiDirect({
           apiKey,
@@ -1130,28 +1233,37 @@ export async function generateLessonVerificationQuiz(params: {
     rawQuestions = parsed.questions || [];
   }
 
-  const questions: QuizQuestion[] = rawQuestions
+  const rawQuestionsMapped: QuizQuestion[] = rawQuestions
     .filter((q) => q && typeof q.question === 'string' && q.question.trim().length > 0)
-    .slice(0, 10)
-    .map((q, idx) => ({
-      id: idx + 1,
-      question: (q.question || '').trim(),
-      options:
-        Array.isArray(q.options) && q.options.length >= 2
-          ? q.options.slice(0, 4).map((o) => String(o).trim())
-          : ['أ', 'ب', 'ج', 'د'],
-      correctIndex:
-        typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
-          ? q.correctIndex
-          : 0,
-      difficulty:
-        q.difficulty === 'hard'
+    .slice(0, 20)
+    .map((q, idx) => {
+      const rawDiff = String(q.difficulty || '').trim().toLowerCase();
+      const difficulty: QuizQuestion['difficulty'] =
+        rawDiff === 'hard' || rawDiff.includes('صعب') || rawDiff.includes('عليا')
           ? 'hard'
-          : q.difficulty === 'medium'
+          : rawDiff === 'medium' || rawDiff.includes('متوسط')
             ? 'medium'
-            : 'easy',
-      explanation: (q.explanation || '').trim(),
-    }));
+            : 'easy';
+
+      return {
+        id: idx + 1,
+        question: (q.question || '').trim(),
+        options:
+          Array.isArray(q.options) && q.options.length >= 2
+            ? q.options.slice(0, 4).map((o) => String(o).trim())
+            : ['أ', 'ب', 'ج', 'د'],
+        correctIndex:
+          typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+            ? q.correctIndex
+            : 0,
+        difficulty,
+        explanation: (q.explanation || '').trim(),
+      };
+    });
+
+  const questions = strictArabic
+    ? sanitizeQuestionsForStrictArabic(rawQuestionsMapped)
+    : rawQuestionsMapped;
 
   if (questions.length === 0) {
     throw new Error('لم يتمكن الذكاء الاصطناعي من توليد أسئلة اختبار الإتمام. حاول مرة أخرى.');
@@ -1187,10 +1299,48 @@ export async function extractCurriculumFromSources(params: {
     throw new Error('لا توجد نصوص مصادر نشطة لتحليلها.');
   }
 
-  const requireEnglishTitles = Boolean(
-    subjectId && isEnglishStemSubject(subjectId, languageSchoolMode)
-  );
+  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
+  const requireEnglishTitles =
+    !strictArabic && Boolean(subjectId && isEnglishStemSubject(subjectId, languageSchoolMode));
   const tocOutline = extractTableOfContentsSnippet(sourcesText);
+
+  const sanitizeCurriculumIfStrict = (report: {
+    branches: Array<{ title: string; lessons: string[] }>;
+    analysisSummary: string;
+    analysisReport?: SourceAnalysisReport;
+  }) => {
+    if (!strictArabic) return report;
+    const cleanBranches = report.branches
+      .map((b) => ({
+        title: sanitizeStrictArabicOutput(b.title),
+        lessons: b.lessons
+          .map((l) => sanitizeStrictArabicOutput(l))
+          .filter(Boolean),
+      }))
+      .filter((b) => b.title.length > 0);
+    const cleanSummary = sanitizeStrictArabicOutput(report.analysisSummary);
+    return {
+      branches: cleanBranches,
+      analysisSummary: cleanSummary,
+      analysisReport: report.analysisReport
+        ? {
+            ...report.analysisReport,
+            overview: cleanSummary,
+            coverageAssessment: sanitizeStrictArabicOutput(
+              report.analysisReport.coverageAssessment
+            ),
+            keyConcepts: report.analysisReport.keyConcepts
+              .map((k) => sanitizeStrictArabicOutput(k))
+              .filter(Boolean),
+            studyRecommendations: report.analysisReport.studyRecommendations
+              .map((r) => sanitizeStrictArabicOutput(r))
+              .filter(Boolean),
+            branchesCount: cleanBranches.length,
+            lessonsCount: cleanBranches.reduce((sum, b) => sum + b.lessons.length, 0),
+          }
+        : undefined,
+    };
+  };
 
   if (settings.provider === 'ollama') {
     const prompt = buildDeepCurriculumPrompt({
@@ -1202,9 +1352,15 @@ export async function extractCurriculumFromSources(params: {
       totalChunks: 1,
       tocOutline,
     });
+    const ollamaSystem = strictArabic
+      ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}
+
+أنت محلل فهرس صارم. استخرج فقط الفروع والوحدات الرئيسية العليا كما وردت في فهرس المصدر دون تقسيم العناوين الفرعية أو التدريبات أو المراجعات إلى فروع مستقلة، وضع الدروس بدقة تحت فرعها الأب وبنفس الترتيب. اكتب جميع النصوص والعناوين والملخص والتوصيات والمفاهيم باللغة العربية الفصحى الخالصة فقط دون أي كلمات أجنبية، وأعد البنية المطلوبة: {"summary":"ملخص تحليلي موجز للمصدر","coverageAssessment":"تقييم التغطية","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["درس 1","درس 2"]}]}.`
+      : `أنت محلل فهرس صارم (Strict TOC Parser). استخرج فقط الفروع/الوحدات الرئيسية العليا كما وردت في فهرس المصدر دون تقسيم العناوين الفرعية أو التدريبات أو المراجعات إلى فروع مستقلة، وضع الدروس بدقة تحت فرعها الأب وبنفس الترتيب. أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي موجز للمصدر","coverageAssessment":"تقييم التغطية","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["درس 1","درس 2"]}]}. ${requireEnglishTitles ? 'All branch titles and lesson names MUST be in academic English only.' : ''}`;
+
     const raw = await callOllamaChat(
       settings,
-      `أنت محلل فهرس صارم (Strict TOC Parser). استخرج فقط الفروع/الوحدات الرئيسية العليا كما وردت في فهرس المصدر دون تقسيم العناوين الفرعية أو التدريبات أو المراجعات إلى فروع مستقلة، وضع الدروس بدقة تحت فرعها الأب وبنفس الترتيب. أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي موجز للمصدر","coverageAssessment":"تقييم التغطية","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["درس 1","درس 2"]}]}. ${requireEnglishTitles ? 'All branch titles and lesson names MUST be in academic English only.' : ''}`,
+      ollamaSystem,
       prompt,
       true,
       undefined,
@@ -1219,7 +1375,7 @@ export async function extractCurriculumFromSources(params: {
     }>(raw, { branches: [] });
     const cleanedBranches = mergeBranchExtractions([parsed.branches || []]);
     const totalLessons = cleanedBranches.reduce((sum, b) => sum + b.lessons.length, 0);
-    return {
+    return sanitizeCurriculumIfStrict({
       branches: cleanedBranches,
       analysisSummary: parsed.summary || '',
       analysisReport: {
@@ -1231,7 +1387,7 @@ export async function extractCurriculumFromSources(params: {
         lessonsCount: totalLessons,
         chunksAnalyzed: 1,
       },
-    };
+    });
   }
 
   const model = resolveEffectiveModel(settings);
@@ -1247,10 +1403,18 @@ export async function extractCurriculumFromSources(params: {
 
   const chunkOutputs: RawChunkAnalysis[] = [];
 
+  const nonGeminiParserSystem = strictArabic
+    ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}
+
+أنت محلل فهرس صارم لمناهج البكالوريا المصرية. التزم حصرياً بالفروع أو الوحدات الرئيسية العليا الواردة في فهرس المصدر فقط، ولا تقسم الموضوعات الفرعية أو التدريبات أو المراجعات إلى فروع جديدة. ضع كل درس تحت فرعه الأب الدقيق بنفس العنوان والترتيب الأصلي. التزم التزاماً مطلقاً بأن تكون كل القيم النصية للملخص والمفاهيم والتوصيات وعناوين الفروع والدروس باللغة العربية الفصحى الخالصة فقط دون أي كلمات إنجليزية أو حروف لاتينية، وأعد البنية التالية: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`
+    : (() => {
+        const englishRule = requireEnglishTitles
+          ? 'CRITICAL: All branches[].title and branches[].lessons[] MUST be strictly in English (academic Language Schools terminology, never Arabic).'
+          : '';
+        return `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية. التزم حصرياً بالفروع أو الوحدات الرئيسية العليا الواردة في فهرس المصدر فقط، ولا تقسم الموضوعات الفرعية أو التدريبات أو المراجعات إلى فروع جديدة. ضع كل درس تحت فرعه الأب الدقيق بنفس العنوان والترتيب الأصلي. ${englishRule} أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`;
+      })();
+
   if (settings.provider === 'openai_compatible') {
-    const englishRule = requireEnglishTitles
-      ? 'CRITICAL: All branches[].title and branches[].lessons[] MUST be strictly in English (academic Language Schools terminology, never Arabic).'
-      : '';
     for (let i = 0; i < chunks.length; i += 1) {
       const prompt = buildDeepCurriculumPrompt({
         subjectNameAr,
@@ -1265,7 +1429,7 @@ export async function extractCurriculumFromSources(params: {
         baseUrl: settings.openAiBaseUrl || '',
         apiKey: settings.openAiApiKey || '',
         model,
-        systemInstruction: `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية. التزم حصرياً بالفروع أو الوحدات الرئيسية العليا الواردة في فهرس المصدر فقط، ولا تقسم الموضوعات الفرعية أو التدريبات أو المراجعات إلى فروع جديدة. ضع كل درس تحت فرعه الأب الدقيق بنفس العنوان والترتيب الأصلي. ${englishRule} أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`,
+        systemInstruction: nonGeminiParserSystem,
         userContent: prompt,
         jsonMode: true,
         temperature: DEFAULT_CHAT_TEMPERATURE,
@@ -1283,10 +1447,6 @@ export async function extractCurriculumFromSources(params: {
     }
   } else if (shouldUseBackendOpenRouter(settings)) {
     const backendModel = resolveBackendModel(settings);
-    const englishRule = requireEnglishTitles
-      ? 'CRITICAL: All branches[].title and branches[].lessons[] MUST be strictly in English (academic Language Schools terminology, never Arabic).'
-      : '';
-    const systemPrompt = `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية. التزم حصرياً بالفروع أو الوحدات الرئيسية العليا الواردة في فهرس المصدر فقط، ولا تقسم الموضوعات الفرعية أو التدريبات أو المراجعات إلى فروع جديدة. ضع كل درس تحت فرعه الأب الدقيق بنفس العنوان والترتيب الأصلي. ${englishRule} أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`;
 
     const concurrency = 2;
     const resultsArray: RawChunkAnalysis[] = new Array(chunks.length);
@@ -1313,7 +1473,7 @@ export async function extractCurriculumFromSources(params: {
           temperature: DEFAULT_CHAT_TEMPERATURE,
           top_p: DEFAULT_CHAT_TOP_P,
           messages: [
-            { role: 'system', content: systemPrompt },
+            { role: 'system', content: nonGeminiParserSystem },
             { role: 'user', content: prompt },
           ],
         });
@@ -1336,10 +1496,10 @@ export async function extractCurriculumFromSources(params: {
     const apiKey = getRequiredGeminiKey(settings);
     const branchTitleDesc = requireEnglishTitles
       ? 'Exact top-level Branch or Unit title from the source Table of Contents strictly in English (e.g., "Unit 1: Algebra & Equations", "Trigonometry", "Aquatic Ecosystem", "Python Fundamentals"). Never create top-level branches from sub-topics, exercises, or revisions.'
-      : 'عنوان الفرع أو الوحدة الرئيسية العليا فقط كما وردت في فهرس المصدر بدون أرقام صفحات، ودون تحويل العناوين الفرعية أو التمارين أو المراجعات إلى فروع مستقلة';
+      : 'عنوان الفرع أو الوحدة الرئيسية العليا فقط كما وردت في فهرس المصدر بدون أرقام صفحات، ودون تحويل العناوين الفرعية أو التمارين أو المراجعات إلى فروع مستقلة باللغة العربية الفصحى';
     const lessonDesc = requireEnglishTitles
       ? 'Exact ordered list of individual lessons/topics belonging strictly under this parent branch in English (preserving original order, without page numbers).'
-      : 'قائمة الدروس/الموضوعات الفردية التابعة بدقة لهذا الفرع الأب كما وردت في المصدر وبنفس ترتيبها وعناوينها الدقيقة بدون أرقام صفحات';
+      : 'قائمة الدروس أو الموضوعات الفردية التابعة بدقة لهذا الفرع الأب كما وردت في المصدر وبنفس ترتيبها وعناوينها الدقيقة بدون أرقام صفحات';
 
     const schema = {
       type: 'OBJECT',
@@ -1350,12 +1510,12 @@ export async function extractCurriculumFromSources(params: {
         },
         coverageAssessment: {
           type: 'STRING',
-          description: 'تقييم تغطية المصدر (مثلاً: كتاب منهج شامل / ملزمة وحدة / فهرس موضوعات)',
+          description: 'تقييم تغطية المصدر (مثلاً: كتاب منهج شامل أو ملزمة وحدة أو فهرس موضوعات)',
         },
         keyConcepts: {
           type: 'ARRAY',
           items: { type: 'STRING' },
-          description: 'أهم المفاهيم والقوانين والمهارات المحورية المستخرجة من هذا الجزء',
+          description: 'أهم المفاهيم والقواعد والمهارات المحورية المستخرجة من هذا الجزء',
         },
         studyRecommendations: {
           type: 'ARRAY',
@@ -1384,14 +1544,23 @@ export async function extractCurriculumFromSources(params: {
       required: ['summary', 'coverageAssessment', 'keyConcepts', 'studyRecommendations', 'branches'],
     };
 
-    const systemInstruction = requireEnglishTitles
-      ? `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية (مدارس اللغات - Language Schools) ولست مبدعاً لتقسيمات جديدة.
+    const systemInstruction = strictArabic
+      ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}
+
+أنت محلل فهرس صارم لمناهج البكالوريا المصرية ولست مبدعاً لتقسيمات جديدة.
+التزم حرفياً بالتالي:
+1. استخرج فقط الفروع أو الوحدات الرئيسية العليا المذكورة صراحةً في فهرس المصدر أو عناوين الوحدات الكبرى. إذا احتوى المصدر على أربع وحدات مثلاً، فأرجع تلك الفروع الأربع فقط دون زيادة.
+2. يُمنع منعاً باتاً تقسيم الموضوعات الفرعية أو التدريبات أو المراجعات أو العناوين الثانوية إلى فروع رئيسية جديدة.
+3. ضع جميع الدروس بدقة تحت فرعها الأب الصحيح مع الحفاظ على عناوينها باللغة العربية الفصحى الخالصة وبنفس ترتيبها الأصلي في المصدر دون اختراع أو حذف.
+4. يُمنع منعاً باتاً كتابة أي كلمة إنجليزية أو حرف لاتيني في الملخص أو المفاهيم أو التوصيات أو الفروع أو الدروس.`
+      : requireEnglishTitles
+        ? `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية (مدارس اللغات - Language Schools) ولست مبدعاً لتقسيمات جديدة.
 التزم حرفياً بالتالي:
 1. استخرج فقط الفروع أو الوحدات الرئيسية العليا (Top-level Branches/Units) المذكورة صراحةً في فهرس المصدر أو عناوين الوحدات الكبرى. إذا كان الفهرس يضم 4 وحدات/فروع مثلاً، فأرجع تلك الوحدات الـ 4 فقط.
 2. ممنوع تقسيم الموضوعات الفرعية أو التدريبات أو المراجعات أو العناوين الثانوية إلى فروع رئيسية مستقلة.
 3. ضع جميع الدروس بدقة تحت فرعها الأب الصحيح بنفس ترتيبها الأصلي في المصدر.
 4. قاعدة لغة صارمة: يجب كتابة جميع قيم branches[].title و branches[].lessons[] باللغة الإنجليزية الأكاديمية فقط (مع الحفاظ على العناوين الإنجليزية الدقيقة أو ترجمة العناوين العربية إلى مصطلحها الإنجليزي العلمي المعتمد في مدارس اللغات المصرية).`
-      : `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية ولست مبدعاً لتقسيمات جديدة.
+        : `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية ولست مبدعاً لتقسيمات جديدة.
 التزم حرفياً بالتالي:
 1. استخرج فقط الفروع أو الوحدات الرئيسية العليا (Top-level Branches/Units) المذكورة صراحةً في فهرس المصدر أو عناوين الوحدات الكبرى. إذا احتوى المصدر على 4 وحدات/فروع مثلاً، فأرجع تلك الفروع الـ 4 فقط دون زيادة.
 2. ممنوع منعاً باتاً تقسيم الموضوعات الفرعية أو التدريبات أو المراجعات أو العناوين الثانوية إلى فروع رئيسية جديدة.
@@ -1504,11 +1673,11 @@ export async function extractCurriculumFromSources(params: {
     chunksAnalyzed: chunks.length,
   };
 
-  return {
+  return sanitizeCurriculumIfStrict({
     branches: mergedBranches,
     analysisSummary: overview,
     analysisReport,
-  };
+  });
 }
 
 export async function generateSmartSchedule(params: {
@@ -1546,15 +1715,28 @@ export async function generateSmartSchedule(params: {
 
   const validSubs = OFFICIAL_SUBJECTS.map((s) => s.id).join(', ');
   const validModesList = STUDY_MODES.map((m) => m.id).join(', ');
+  const hasAnyStrictArabic = subjectsSummary.some((s) =>
+    isStrictArabicSubject(s.nameAr, s.id)
+  );
+  const allStrictArabic =
+    subjectsSummary.length > 0 &&
+    subjectsSummary.every((s) => isStrictArabicSubject(s.nameAr, s.id));
+  const strictArabicScheduleRule = hasAnyStrictArabic
+    ? '\n- لمواد (الفلسفة والمنطق، اللغة العربية، التاريخ، التربية الدينية): يُمنع منعاً باتاً كتابة أي كلمات إنجليزية أو حروف لاتينية داخل أسماء الفروع أو الدروس أو الملاحظات أو عناوين الأيام الخاصة بها؛ اكتبها باللغة العربية الفصحى الخالصة فقط.'
+    : '';
 
   if (settings.provider === 'ollama') {
-    const stemNote = languageSchoolMode
-      ? 'For math, science, and programming subjects, write branchTitle and lessonTitle strictly in English.'
-      : '';
+    const stemNote =
+      !allStrictArabic && languageSchoolMode
+        ? 'For math, science, and programming subjects, write branchTitle and lessonTitle strictly in English.'
+        : '';
+    const ollamaSys = allStrictArabic
+      ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\nأعد البنية المطلوبة لليوم والمهام باللغة العربية الفصحى الخالصة في النصوص الظاهرة: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"...","tasks":[{"subjectId":"arabic","branchTitle":"...","lessonTitle":"...","modeId":"detailed","durationMinutes":45,"notes":"..."}]}]}.`
+      : `أعد JSON فقط: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"...","tasks":[{"subjectId":"...","branchTitle":"...","lessonTitle":"...","modeId":"...","durationMinutes":45,"notes":"..."}]}]}. subjectId من: ${validSubs}. modeId من: ${validModesList}. ${stemNote}`;
     const raw = await callOllamaChat(
       settings,
-      `أعد JSON فقط: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"...","tasks":[{"subjectId":"...","branchTitle":"...","lessonTitle":"...","modeId":"...","durationMinutes":45,"notes":"..."}]}]}. subjectId من: ${validSubs}. modeId من: ${validModesList}. ${stemNote}`,
-      `تاريخ الامتحان: ${examDate} | الساعات اليومية: ${dailyHours}\nالمواد: ${JSON.stringify(subjectsSummary)}`,
+      ollamaSys,
+      `تاريخ الامتحان: ${examDate} | الساعات اليومية: ${dailyHours}\nالمواد: ${JSON.stringify(subjectsSummary)}${strictArabicScheduleRule}`,
       true
     );
     const parsed = safeParseAiJson<{ days?: typeof rawDays }>(raw, { days: [] });
@@ -1562,9 +1744,10 @@ export async function generateSmartSchedule(params: {
   } else {
     const model = resolveEffectiveModel(settings);
     const validModeLabels = STUDY_MODES.map((m) => `${m.id} (${m.label})`).join('، ');
-    const englishStemNote = languageSchoolMode
-      ? '- لمواد (math, science, programming): اكتب branchTitle و lessonTitle باللغة الإنجليزية الأكاديمية فقط (نظام مدارس اللغات).'
-      : '';
+    const englishStemNote =
+      !allStrictArabic && languageSchoolMode
+        ? '- لمواد (math, science, programming): اكتب branchTitle و lessonTitle باللغة الإنجليزية الأكاديمية فقط (نظام مدارس اللغات).'
+        : '';
 
     const prompt = `أنشئ جدول مذاكرة يومي ذكي وواقعي لنظام البكالوريا المصرية (أولى ثانوي).
 تاريخ الامتحان المستهدف: ${examDate}
@@ -1576,17 +1759,20 @@ ${JSON.stringify(subjectsSummary, null, 2)}
 القواعد:
 - استخدم معرفات المواد التالية فقط في subjectId: ${validSubs}
 - استخدم معرفات الأوضاع التالية فقط في modeId: ${validModeLabels}
-${englishStemNote}
-- وزع المهام بين أوضاع الشرح ("detailed")، المراجعة السريعة ("quick_review")، المراجعة الشاملة ("comprehensive_review")، وبنك الأسئلة ("question_bank") أو الاسكريبت ("script").
+${englishStemNote}${strictArabicScheduleRule}
+- وزع المهام بين أوضاع الشرح ("detailed")، الملخص ("quick_review")، المراجعة الشاملة ("comprehensive_review")، بنك الأسئلة ("question_bank")، الاسكريبت ("script")، الامتحان ("exam")، أو الامتحان الشامل ("comprehensive_exam").
 - لا تتجاوز مدة المهام اليومية الإجمالية (${dailyHours * 60} دقيقة) في اليوم الواحد.`;
+
+    const jsonScheduleSystem = allStrictArabic
+      ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\nأعد كائن JSON منظم باللغة العربية الفصحى الخالصة لكل النصوص الظاهرة (عناوين الأيام، الفروع، الدروس، والملاحظات) بهذا الشكل: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"عنوان اليوم","tasks":[{"subjectId":"arabic","branchTitle":"النحو","lessonTitle":"الدرس","modeId":"detailed","durationMinutes":45,"notes":"ملاحظة"}]}]}`
+      : 'أعد JSON فقط بهذا الشكل: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"عنوان اليوم","tasks":[{"subjectId":"arabic","branchTitle":"النحو","lessonTitle":"الدرس","modeId":"detailed","durationMinutes":45,"notes":"ملاحظة"}]}]}';
 
     if (settings.provider === 'openai_compatible') {
       const raw = await callOpenAiCompatible({
         baseUrl: settings.openAiBaseUrl || '',
         apiKey: settings.openAiApiKey || '',
         model,
-        systemInstruction:
-          'أعد JSON فقط بهذا الشكل: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"عنوان اليوم","tasks":[{"subjectId":"arabic","branchTitle":"النحو","lessonTitle":"الدرس","modeId":"detailed","durationMinutes":45,"notes":"ملاحظة"}]}]}',
+        systemInstruction: jsonScheduleSystem,
         userContent: prompt,
         jsonMode: true,
       });
@@ -1599,8 +1785,7 @@ ${englishStemNote}
         messages: [
           {
             role: 'system',
-            content:
-              'أعد JSON فقط بهذا الشكل: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"عنوان اليوم","tasks":[{"subjectId":"arabic","branchTitle":"النحو","lessonTitle":"الدرس","modeId":"detailed","durationMinutes":45,"notes":"ملاحظة"}]}]}',
+            content: jsonScheduleSystem,
           },
           { role: 'user', content: prompt },
         ],
@@ -1658,8 +1843,9 @@ ${englishStemNote}
           callGeminiDirect({
             apiKey,
             model: activeModel,
-            systemInstruction:
-              'أنت مخطط دراسي خبير لطلاب البكالوريا المصرية. أنشئ جدولاً عملياً منظماً وموزوناً بالأوقات والأوضاع السبعة.',
+            systemInstruction: allStrictArabic
+              ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\nأنت مخطط دراسي خبير لطلاب البكالوريا المصرية. أنشئ جدولاً عملياً منظماً وموزوناً بالأوقات والأوضاع التسعة باللغة العربية الفصحى الخالصة فقط دون أي كلمات إنجليزية.`
+              : 'أنت مخطط دراسي خبير لطلاب البكالوريا المصرية. أنشئ جدولاً عملياً منظماً وموزوناً بالأوقات والأوضاع التسعة.',
             parts: [{ text: prompt }],
             responseMimeType: 'application/json',
             responseSchema: scheduleSchema,
@@ -1680,20 +1866,36 @@ ${englishStemNote}
 
   return rawDays.map((day, dIdx) => ({
     dayIndex: day.dayIndex || dIdx + 1,
-    dateLabel: day.dateLabel || `اليوم ${dIdx + 1}`,
-    focusTheme: day.focusTheme || 'مذاكرة وتطبيق',
-    tasks: (day.tasks || []).map((task, tIdx) => ({
-      id: `task_${Date.now()}_${dIdx}_${tIdx}`,
-      subjectId: (validSubjectIds.has(task.subjectId || '')
+    dateLabel: allStrictArabic
+      ? sanitizeStrictArabicOutput(day.dateLabel || '') || `اليوم ${dIdx + 1}`
+      : day.dateLabel || `اليوم ${dIdx + 1}`,
+    focusTheme: allStrictArabic
+      ? sanitizeStrictArabicOutput(day.focusTheme || '') || 'مذاكرة وتطبيق'
+      : day.focusTheme || 'مذاكرة وتطبيق',
+    tasks: (day.tasks || []).map((task, tIdx) => {
+      const resolvedSubjectId = (validSubjectIds.has(task.subjectId || '')
         ? task.subjectId
-        : subjectsSummary[0]?.id || 'arabic') as SubjectId,
-      branchTitle: task.branchTitle || 'عام',
-      lessonTitle: task.lessonTitle || 'مراجعة عامة',
-      modeId: (validModeIds.has(task.modeId || '') ? task.modeId : 'detailed') as StudyModeId,
-      durationMinutes: typeof task.durationMinutes === 'number' ? task.durationMinutes : 45,
-      completed: false,
-      notes: task.notes || '',
-    })),
+        : subjectsSummary[0]?.id || 'arabic') as SubjectId;
+      const taskStrictArabic = isStrictArabicSubject(undefined, resolvedSubjectId);
+      const branchRaw = task.branchTitle || 'عام';
+      const lessonRaw = task.lessonTitle || 'مراجعة عامة';
+      const notesRaw = task.notes || '';
+
+      return {
+        id: `task_${Date.now()}_${dIdx}_${tIdx}`,
+        subjectId: resolvedSubjectId,
+        branchTitle: taskStrictArabic
+          ? sanitizeStrictArabicOutput(branchRaw) || 'عام'
+          : branchRaw,
+        lessonTitle: taskStrictArabic
+          ? sanitizeStrictArabicOutput(lessonRaw) || 'مراجعة عامة'
+          : lessonRaw,
+        modeId: (validModeIds.has(task.modeId || '') ? task.modeId : 'detailed') as StudyModeId,
+        durationMinutes: typeof task.durationMinutes === 'number' ? task.durationMinutes : 45,
+        completed: false,
+        notes: taskStrictArabic ? sanitizeStrictArabicOutput(notesRaw) : notesRaw,
+      };
+    }),
   }));
 }
 
@@ -1718,6 +1920,27 @@ export async function sendTeacherChatTurn(params: {
     systemInstruction,
     true
   );
+  const strictArabic = isStrictArabicPrompt(effectiveSystemInstruction);
+
+  const finalizeTeacherText = (
+    rawClean: string,
+    commands: WebsiteControlCommand[],
+    rawOriginal: string
+  ): string => {
+    const candidate =
+      rawClean ||
+      (commands.length > 0
+        ? strictArabic
+          ? describeWebsiteCommandStandardArabic(commands[0])
+          : describeWebsiteCommandEgyptian(commands[0])
+        : rawOriginal);
+    if (!strictArabic) return candidate;
+    const sanitized = sanitizeStrictArabicOutput(candidate);
+    if (sanitized) return sanitized;
+    return commands.length > 0
+      ? describeWebsiteCommandStandardArabic(commands[0])
+      : candidate;
+  };
 
   if (settings.provider === 'ollama') {
     const base = (settings.ollamaBaseUrl || 'http://localhost:11434').replace(/\/+$/, '');
@@ -1749,11 +1972,7 @@ export async function sendTeacherChatTurn(params: {
     if (!reply) throw new Error('لم يُرجع المعلم أي رد.');
     const extracted = extractWebsiteCommandsFromText(reply);
     return {
-      text:
-        extracted.cleanText ||
-        (extracted.commands.length > 0
-          ? describeWebsiteCommandEgyptian(extracted.commands[0])
-          : reply),
+      text: finalizeTeacherText(extracted.cleanText, extracted.commands, reply),
       toolCalls: extracted.commands,
     };
   }
@@ -1797,16 +2016,14 @@ export async function sendTeacherChatTurn(params: {
     ]);
     if (!reply && merged.length === 0) throw new Error('لم يُرجع المزود أي رد.');
     return {
-      text:
-        extracted.cleanText ||
-        (merged.length > 0 ? describeWebsiteCommandEgyptian(merged[0]) : reply),
+      text: finalizeTeacherText(extracted.cleanText, merged, reply),
       toolCalls: merged,
       tool_calls: Array.isArray(rawToolCalls) ? rawToolCalls : undefined,
     };
   }
 
   if (shouldUseBackendOpenRouter(settings)) {
-    return callBackendOpenRouterWithTools({
+    const backendResult = await callBackendOpenRouterWithTools({
       model: resolveBackendModel(settings),
       temperature: DEFAULT_CHAT_TEMPERATURE,
       top_p: DEFAULT_CHAT_TOP_P,
@@ -1819,6 +2036,15 @@ export async function sendTeacherChatTurn(params: {
         })),
       ],
     });
+    if (!strictArabic) return backendResult;
+    return {
+      ...backendResult,
+      text: finalizeTeacherText(
+        backendResult.text,
+        backendResult.toolCalls,
+        backendResult.text
+      ),
+    };
   }
 
   const apiKey = getRequiredGeminiKey(settings);
@@ -1850,11 +2076,7 @@ export async function sendTeacherChatTurn(params: {
   }
   const extracted = extractWebsiteCommandsFromText(result);
   return {
-    text:
-      extracted.cleanText ||
-      (extracted.commands.length > 0
-        ? describeWebsiteCommandEgyptian(extracted.commands[0])
-        : result),
+    text: finalizeTeacherText(extracted.cleanText, extracted.commands, result),
     toolCalls: extracted.commands,
   };
 }

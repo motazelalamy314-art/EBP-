@@ -17,6 +17,7 @@ import type {
 } from '../types/study';
 import {
   LESSON_QUIZ_PASS_PERCENT,
+  LESSON_QUIZ_TOTAL_QUESTIONS,
   evaluateVerificationQuiz,
   isEnglishStemSubject,
   type VerificationQuizEvaluation,
@@ -31,7 +32,7 @@ interface LessonVerificationModalProps {
   lessonTitle: string;
   activeSources: SourceItem[];
   onClose: () => void;
-  onPassed: () => void;
+  onPassed: (evaluation: VerificationQuizEvaluation) => void;
 }
 
 export const LessonVerificationModal: React.FC<LessonVerificationModalProps> = ({
@@ -124,17 +125,25 @@ export const LessonVerificationModal: React.FC<LessonVerificationModalProps> = (
     setEvaluation(result);
 
     if (result.passed) {
-      onPassed();
+      onPassed(result);
+      return;
     }
   };
 
   const answeredCount = Object.keys(userAnswers).length;
+  const totalDisplayQuestions =
+    questions.length > 0 ? questions.length : LESSON_QUIZ_TOTAL_QUESTIONS;
+  const requiredCorrectCount = Math.ceil(
+    (totalDisplayQuestions * LESSON_QUIZ_PASS_PERCENT) / 100
+  );
+  const answerProgressPercent =
+    questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : 0;
   const allAnswered = questions.length > 0 && answeredCount === questions.length;
 
   const diffLabels: Record<QuizQuestion['difficulty'], string> = {
-    easy: 'سهل',
-    medium: 'متوسط',
-    hard: 'مستويات عليا',
+    easy: 'سهل (تذكر وفهم)',
+    medium: 'متوسط (تطبيق وتحليل)',
+    hard: 'صعب (تفكير نقدي)',
   };
 
   return (
@@ -147,14 +156,14 @@ export const LessonVerificationModal: React.FC<LessonVerificationModalProps> = (
       <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
         {/* Header */}
         <header className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <BookCheck className="w-5 h-5 text-indigo-500 shrink-0" />
               <h2
                 id="verification-quiz-title"
                 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white"
               >
-                اختبار إتمام الدرس (10 أسئلة)
+                اختبار إتمام الدرس ({totalDisplayQuestions} سؤالاً)
               </h2>
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -167,13 +176,32 @@ export const LessonVerificationModal: React.FC<LessonVerificationModalProps> = (
               </bdi>
             </p>
             {!isLoading && !errorMsg && (
-              <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
-                {sourceInfo.usedSourcesCount > 0
-                  ? sourceInfo.matchedExcerptsCount > 0
-                    ? `مبني على ${sourceInfo.matchedExcerptsCount} مقتطفات مطابقة للدرس من مصادرك المفعّلة · درجة النجاح: ${LESSON_QUIZ_PASS_PERCENT}%`
-                    : `مبني على مصادرك المفعّلة للمادة · درجة النجاح المطلوبة: ${LESSON_QUIZ_PASS_PERCENT}% (7 من 10)`
-                  : `مبني على منهج البكالوريا الرسمي للدرس · درجة النجاح المطلوبة: ${LESSON_QUIZ_PASS_PERCENT}% (7 من 10)`}
-              </p>
+              <div className="mt-2 space-y-1.5">
+                <p className="text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
+                  {sourceInfo.usedSourcesCount > 0
+                    ? sourceInfo.matchedExcerptsCount > 0
+                      ? `مبني على ${sourceInfo.matchedExcerptsCount} مقتطفات مطابقة للدرس من مصادرك المفعّلة · 10 سهل · 6 متوسط · 4 صعب · درجة النجاح: ${LESSON_QUIZ_PASS_PERCENT}% (${requiredCorrectCount} من ${totalDisplayQuestions})`
+                      : `مبني على مصادرك المفعّلة للمادة · 10 سهل · 6 متوسط · 4 صعب · درجة النجاح المطلوبة: ${LESSON_QUIZ_PASS_PERCENT}% (${requiredCorrectCount} من ${totalDisplayQuestions})`
+                    : `مبني على منهج البكالوريا الرسمي للدرس · 10 سهل · 6 متوسط · 4 صعب · درجة النجاح المطلوبة: ${LESSON_QUIZ_PASS_PERCENT}% (${requiredCorrectCount} من ${totalDisplayQuestions})`}
+                </p>
+
+                {questions.length > 0 && (
+                  <div className="flex items-center gap-3">
+                    <div className="flex-1 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-500 transition-all duration-200"
+                        style={{ width: `${answerProgressPercent}%` }}
+                      />
+                    </div>
+                    <span
+                      data-testid="verification-quiz-progress"
+                      className="text-[11px] font-mono tabular-nums font-bold text-slate-600 dark:text-slate-300 shrink-0"
+                    >
+                      {answeredCount} / {questions.length}
+                    </span>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
@@ -193,11 +221,12 @@ export const LessonVerificationModal: React.FC<LessonVerificationModalProps> = (
             <div className="py-12 flex flex-col items-center justify-center text-center space-y-3">
               <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                جاري توليد 10 أسئلة تحقق مخصصة لدرس «
+                جاري توليد {LESSON_QUIZ_TOTAL_QUESTIONS} سؤال تحقق مخصصة لدرس «
                 <bdi dir={isEngStem ? 'ltr' : 'rtl'}>{lessonTitle}</bdi>»...
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                يجب اجتياز الاختبار بنسبة {LESSON_QUIZ_PASS_PERCENT}% على الأقل قبل تعليم الدرس كمكتمل.
+                10 أسئلة سهلة · 6 متوسطة · 4 صعبة — يجب اجتياز الاختبار بنسبة{' '}
+                {LESSON_QUIZ_PASS_PERCENT}% على الأقل لتعليم الدرس كمكتمل نهائياً.
               </p>
             </div>
           )}
@@ -389,8 +418,8 @@ export const LessonVerificationModal: React.FC<LessonVerificationModalProps> = (
           <footer className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 shrink-0">
             <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
               {evaluation
-                ? `النتيجة النهائية: ${evaluation.correct}/${evaluation.total} (${evaluation.percent}%)`
-                : `تمت الإجابة على ${answeredCount} من ${questions.length} أسئلة`}
+                ? `النتيجة النهائية: ${evaluation.correct} / ${evaluation.total} (${evaluation.percent}%)`
+                : `تمت الإجابة على ${answeredCount} / ${questions.length} سؤالاً`}
             </span>
 
             <div className="flex items-center gap-2">
@@ -432,7 +461,7 @@ export const LessonVerificationModal: React.FC<LessonVerificationModalProps> = (
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>اختبار جديد (10 أسئلة)</span>
+                    <span>اختبار جديد ({LESSON_QUIZ_TOTAL_QUESTIONS} سؤالاً)</span>
                   </button>
                 </>
               )}

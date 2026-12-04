@@ -145,3 +145,27 @@ test('extractRelevantSourceExcerpts cleans markdown links and includes web_artic
   assert.equal(result.excerptsText.includes('https://moe.gov.eg/link'), false);
 });
 
+test('extractRelevantSourceExcerpts omits Latin sourceUrl when arabicOnlyLabels is true', () => {
+  const historyWebSrc: SourceItem = {
+    id: 'src_hist_web',
+    subjectId: 'history',
+    title: 'حضارة مصر القديمة',
+    type: 'web_article',
+    sourceUrl: 'https://moe.gov.eg/history/ancient-egypt',
+    content: 'تُعد الحضارة المصرية القديمة من أعرق حضارات العالم القديم.',
+    charCount: 58,
+    active: true,
+    createdAt: '2026-12-04T00:00:00Z',
+  };
+
+  const strictResult = extractRelevantSourceExcerpts({
+    activeSources: [historyWebSrc],
+    lessonTitle: 'حضارة مصر القديمة',
+    arabicOnlyLabels: true,
+  });
+
+  assert.equal(/[A-Za-z]/.test(strictResult.excerptsText), false);
+  assert.ok(strictResult.excerptsText.includes('مقال / موقع خارجي'));
+});
+
+

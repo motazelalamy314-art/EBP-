@@ -134,7 +134,7 @@ export const SchedulerPage: React.FC<SchedulerPageProps> = ({
             الجدول الذكي للمذاكرة
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            توزيع يومي ذكي لدروسك المستخرجة وربطها مباشرة بأوضاع المذاكرة السبعة
+            توزيع يومي ذكي لدروسك المستخرجة وربطها مباشرة بأوضاع المذاكرة التسعة
           </p>
         </div>
 

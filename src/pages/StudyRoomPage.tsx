@@ -29,7 +29,9 @@ import {
   flattenLessonsWithPaths,
   formatQuizBankToMarkdown,
   getSubjectDisplayName,
+  isBranchRequiredForMode,
   isEnglishStemSubject,
+  isLessonLockedForMode,
   isLessonRequiredForMode,
   validateStudyRoomInput,
 } from '../utils/studyLogic';
@@ -72,10 +74,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [branchWarning, setBranchWarning] = useState<string>('');
   const [lessonWarning, setLessonWarning] = useState<string>('');
   const [specificPartWarning, setSpecificPartWarning] = useState<string>('');
   const [responseText, setResponseText] = useState<string>('');
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
+  const branchSelectRef = useRef<HTMLSelectElement | null>(null);
   const lessonSelectRef = useRef<HTMLSelectElement | null>(null);
   const specificInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -121,7 +125,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             ? matchedBranch.fullPath
             : prefill.branchTitle || ''
       );
-      if (matchedLesson) {
+      const nextModeId = prefill.modeId || selectedMode;
+      if (isLessonLockedForMode(nextModeId)) {
+        setSelectedLessonTitle('');
+        setSelectedLessonKey('');
+        setCustomTopic('');
+      } else if (matchedLesson) {
         setSelectedLessonTitle(matchedLesson.lesson.title);
         setSelectedLessonKey(`${matchedLesson.branchId}::${matchedLesson.lesson.id}`);
         setCustomTopic('');
@@ -133,9 +142,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       if (prefill.modeId) {
         setSelectedMode(prefill.modeId);
       }
+      setBranchWarning('');
+      setLessonWarning('');
+      setSpecificPartWarning('');
       onClearPrefill();
     }
-  }, [prefill, onClearPrefill, state.subjects]);
+  }, [prefill, onClearPrefill, state.subjects, selectedMode]);
 
   useEffect(() => {
     return () => {
@@ -183,8 +195,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   );
 
   const isSpecificMode = selectedMode === 'specific';
+  const isBranchRequired = isBranchRequiredForMode(selectedMode);
+  const isLessonLocked = isLessonLockedForMode(selectedMode);
   const isLessonRequired = isLessonRequiredForMode(selectedMode);
-  const activeLessonTarget = selectedLessonTitle || customTopic.trim();
+  const activeLessonTarget = isLessonLocked
+    ? ''
+    : selectedLessonTitle || customTopic.trim();
 
   const sourceLookupPreview = useMemo(() => {
     if (activeSources.length === 0 || (!activeLessonTarget && !selectedBranchTitle)) {
@@ -219,6 +235,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setSelectedBranchTitle('');
     setSelectedLessonTitle('');
     setSelectedLessonKey('');
+    setBranchWarning('');
     setLessonWarning('');
   };
 
@@ -226,26 +243,35 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setSelectedBranchTitle(branchTitle);
     setSelectedLessonTitle('');
     setSelectedLessonKey('');
+    if (branchTitle.trim() && branchTitle.trim() !== 'الكل') {
+      setBranchWarning('');
+    }
     setLessonWarning('');
   };
 
   const handleGenerate = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setErrorMsg('');
+    setBranchWarning('');
     setLessonWarning('');
     setSpecificPartWarning('');
     setSavedNotice(false);
 
     const specificPartText = customTopic.trim();
+    const effectiveLessonTitle = isLessonLocked ? '' : selectedLessonTitle;
     const validation = validateStudyRoomInput({
       modeId: selectedMode,
-      lessonTitle: selectedLessonTitle,
+      branchTitle: selectedBranchTitle,
+      lessonTitle: effectiveLessonTitle,
       specificPart: specificPartText,
       userQuestion,
     });
 
     if (!validation.ok) {
-      if (validation.field === 'lessonTitle') {
+      if (validation.field === 'branchTitle') {
+        setBranchWarning(validation.message);
+        branchSelectRef.current?.focus();
+      } else if (validation.field === 'lessonTitle') {
         setLessonWarning(validation.message);
         lessonSelectRef.current?.focus();
       } else if (validation.field === 'specificPart') {
@@ -259,7 +285,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
     const topicDisplay =
       (isSpecificMode ? specificPartText : '') ||
-      selectedLessonTitle ||
+      effectiveLessonTitle ||
+      (isBranchRequired ? selectedBranchTitle : '') ||
       specificPartText ||
       selectedBranchTitle ||
       currentSubjectDisplay;
@@ -287,10 +314,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         userQuery: userQuestion.trim() || undefined,
       });
 
+      const isExamMode =
+        selectedMode === 'exam' || selectedMode === 'comprehensive_exam';
       const promptParts = [
         `المادة: ${currentSubjectDisplay}`,
-        selectedBranchTitle ? `الفرع: ${selectedBranchTitle}` : '',
-        selectedLessonTitle ? `الدرس: ${selectedLessonTitle}` : '',
+        selectedBranchTitle ? `الوحدة / الفرع: ${selectedBranchTitle}` : '',
+        effectiveLessonTitle ? `الدرس: ${effectiveLessonTitle}` : '',
         specificPartText ? `الجزء المراد شرحه: ${specificPartText}` : '',
         `الوضع المطلوب: ${currentModeMeta.label}`,
         isSpecificMode
@@ -299,7 +328,9 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             }`
           : userQuestion.trim()
             ? `طلب / سؤال الطالب:\n${userQuestion.trim()}`
-            : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
+            : isExamMode
+              ? `أنشئ "${currentModeMeta.label}" على "${topicDisplay}" وفقاً لمواصفات الورقة الامتحانية والنماذج الاسترشادية الرسمية للوزارة.`
+              : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
       ].filter(Boolean);
 
       const result = await generateStudyContent({
@@ -436,7 +467,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-            غرفة المذاكرة بالـ 7 أوضاع
+            غرفة المذاكرة بالـ 9 أوضاع
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             اختر المادة والدرس ثم حدد وضع المذاكرة المناسب لاحتياجك الآن
@@ -464,7 +495,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         </div>
       </header>
 
-      {/* Cascading Selectors & 7 Mode Controls */}
+      {/* Cascading Selectors & 9 Mode Controls */}
       <form
         onSubmit={handleGenerate}
         className="interactive-card p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-6"
@@ -512,17 +543,37 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           </div>
 
           <div>
-            <label
-              htmlFor="study-branch"
-              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
-            >
-              الفرع المستخرج
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label
+                htmlFor="study-branch"
+                className={`block text-xs font-semibold ${
+                  isBranchRequired
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                الوحدة / الفرع المستخرج
+              </label>
+              {isBranchRequired && (
+                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                  (مطلوب لهذا الوضع)
+                </span>
+              )}
+            </div>
             <select
+              ref={branchSelectRef}
               id="study-branch"
               value={selectedBranchTitle}
+              aria-required={isBranchRequired}
+              aria-invalid={Boolean(branchWarning)}
               onChange={(e) => handleBranchChange(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 transition-colors ${
+                branchWarning
+                  ? 'border-2 border-red-500 focus:ring-red-500'
+                  : isBranchRequired
+                    ? 'border-2 border-amber-500/80 ring-2 ring-amber-500/20 focus:ring-amber-500'
+                    : 'border border-slate-200 dark:border-slate-800 focus:ring-indigo-500'
+              }`}
             >
               <option value="">
                 {availableBranches.length > 0
@@ -535,6 +586,19 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 </option>
               ))}
             </select>
+            {branchWarning ? (
+              <p
+                role="alert"
+                className="mt-1.5 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{branchWarning}</span>
+              </p>
+            ) : isBranchRequired ? (
+              <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+                اختر وحدة أو فرعاً محدداً من القائمة أعلاه لتفعيل هذا الوضع.
+              </p>
+            ) : null}
           </div>
 
           <div>
@@ -542,23 +606,30 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               <label
                 htmlFor="study-lesson"
                 className={`block text-xs font-semibold ${
-                  isLessonRequired
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-slate-600 dark:text-slate-300'
+                  isLessonLocked
+                    ? 'text-slate-400 dark:text-slate-500'
+                    : isLessonRequired
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-slate-600 dark:text-slate-300'
                 }`}
               >
                 الدرس المستخرج
               </label>
-              {isLessonRequired && (
+              {isLessonLocked ? (
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  (مغلق — للوحدة كاملة)
+                </span>
+              ) : isLessonRequired ? (
                 <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
                   (مطلوب لهذا الوضع)
                 </span>
-              )}
+              ) : null}
             </div>
             <select
               ref={lessonSelectRef}
               id="study-lesson"
-              value={selectedLessonKey}
+              value={isLessonLocked ? '' : selectedLessonKey}
+              disabled={isLessonLocked}
               aria-required={isLessonRequired}
               aria-invalid={Boolean(lessonWarning)}
               onChange={(e) => {
@@ -570,6 +641,9 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 if (matched) {
                   setSelectedLessonTitle(matched.lesson.title);
                   setSelectedBranchTitle(matched.branchPath);
+                  if (branchWarning) {
+                    setBranchWarning('');
+                  }
                   if (lessonWarning) {
                     setLessonWarning('');
                   }
@@ -577,16 +651,22 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   setSelectedLessonTitle('');
                 }
               }}
-              className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 transition-colors ${
-                lessonWarning
-                  ? 'border-2 border-red-500 focus:ring-red-500'
-                  : isLessonRequired
-                    ? 'border-2 border-amber-500/80 ring-2 ring-amber-500/20 focus:ring-amber-500'
-                    : 'border border-slate-200 dark:border-slate-800 focus:ring-indigo-500'
+              className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 transition-colors disabled:opacity-55 disabled:cursor-not-allowed ${
+                isLessonLocked
+                  ? 'border border-slate-200 dark:border-slate-800'
+                  : lessonWarning
+                    ? 'border-2 border-red-500 focus:ring-red-500'
+                    : isLessonRequired
+                      ? 'border-2 border-amber-500/80 ring-2 ring-amber-500/20 focus:ring-amber-500'
+                      : 'border border-slate-200 dark:border-slate-800 focus:ring-indigo-500'
               }`}
             >
               <option value="">
-                {availableLessonEntries.length > 0 ? 'اختر الدرس...' : 'اختر موضوعاً مخصصاً'}
+                {isLessonLocked
+                  ? 'مغلق تلقائياً (الامتحان يشمل الوحدة كاملة)'
+                  : availableLessonEntries.length > 0
+                    ? 'اختر الدرس...'
+                    : 'اختر موضوعاً مخصصاً'}
               </option>
               {availableLessonEntries.map((entry) => {
                 const optionKey = `${entry.branchId}::${entry.lesson.id}`;
@@ -597,7 +677,11 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 );
               })}
             </select>
-            {lessonWarning ? (
+            {isLessonLocked ? (
+              <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                وضع «امتحان شامل» مخصص للوحدة أو الفرع بالكامل ولا يُسمح بتحديد درس منفرد.
+              </p>
+            ) : lessonWarning ? (
               <p
                 role="alert"
                 className="mt-1.5 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5"
@@ -674,7 +758,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         </div>
 
         {/* Live Smart Source Lookup Status */}
-        {sourceLookupPreview && activeLessonTarget && (
+        {sourceLookupPreview && (activeLessonTarget || selectedBranchTitle) && (
           <div className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
             <span
               className={
@@ -684,8 +768,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               }
             >
               {sourceLookupPreview.matchedCount > 0
-                ? `البحث الذكي في المصادر: تم استخراج ${sourceLookupPreview.matchedCount} مقتطفات ذات صلة بدرس "${activeLessonTarget}"`
-                : `لم يُعثر على تطابق مباشر لـ "${activeLessonTarget}" — سيتم استخدام مقتطفات عامة من المصادر المفعّلة`}
+                ? `البحث الذكي في المصادر: تم استخراج ${sourceLookupPreview.matchedCount} مقتطفات ذات صلة بـ "${activeLessonTarget || selectedBranchTitle}"`
+                : `لم يُعثر على تطابق مباشر لـ "${activeLessonTarget || selectedBranchTitle}" — سيتم استخدام مقتطفات عامة من المصادر المفعّلة`}
             </span>
             {sourceLookupPreview.matchedSources.length > 0 && (
               <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
@@ -699,12 +783,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           </div>
         )}
 
-        {/* 7 Dedicated Mode Buttons */}
+        {/* 9 Dedicated Mode Buttons */}
         <div>
           <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2.5">
-            أوضاع المذاكرة السبعة
+            أوضاع المذاكرة التسعة
           </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
             {STUDY_MODES.map((mode) => {
               const active = selectedMode === mode.id;
               return (
@@ -714,6 +798,14 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   onClick={() => {
                     setSelectedMode(mode.id);
                     if (!isLessonRequiredForMode(mode.id)) {
+                      setLessonWarning('');
+                    }
+                    if (!isBranchRequiredForMode(mode.id)) {
+                      setBranchWarning('');
+                    }
+                    if (isLessonLockedForMode(mode.id)) {
+                      setSelectedLessonKey('');
+                      setSelectedLessonTitle('');
                       setLessonWarning('');
                     }
                     if (mode.id !== 'specific') {
@@ -813,7 +905,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                 {currentModeMeta.label} ·{' '}
                 <bdi dir={isCurrentEngStem ? 'ltr' : 'rtl'}>
-                  {selectedLessonTitle || customTopic || currentSubjectDisplay}
+                  {selectedLessonTitle || selectedBranchTitle || customTopic || currentSubjectDisplay}
                 </bdi>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -906,7 +998,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             </div>
           )}
 
-          {/* Modes 1, 3, 4, 5, 6: Rich Markdown + KaTeX */}
+          {/* Modes 1, 3, 4, 5, 6, 8, 9: Rich Markdown + KaTeX */}
           {selectedMode !== 'script' && selectedMode !== 'question_bank' && (
             <MarkdownRenderer content={responseText} />
           )}
@@ -1095,7 +1187,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             غرفة المذاكرة جاهزة لبدء جلستك
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-xl mx-auto">
-            اختر المادة والدرس، ثم اضغط على أي وضع من الأوضاع السبعة واضغط تشغيل لتبدأ المذاكرة التفاعلية بالعامية المصرية.
+            اختر المادة والدرس، ثم اضغط على أي وضع من الأوضاع التسعة واضغط تشغيل لتبدأ المذاكرة التفاعلية بالعامية المصرية.
           </p>
         </div>
       )}

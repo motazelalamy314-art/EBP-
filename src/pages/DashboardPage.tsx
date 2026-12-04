@@ -177,7 +177,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors whitespace-nowrap"
           >
             <BookOpen className="w-4 h-4" />
-            <span>غرفة المذاكرة</span>
+            <span>غرفة المذاكرة بالـ 9 أوضاع</span>
           </button>
         </div>
       </header>
@@ -633,12 +633,22 @@ const DashboardBranchNode: React.FC<DashboardBranchNodeProps> = ({
                   key={lesson.id}
                   className="flex items-center justify-between gap-2 text-xs"
                 >
-                  <label className="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
+                  <label
+                    className={`flex items-center gap-2 min-w-0 flex-1 ${
+                      lesson.completed ? 'cursor-default' : 'cursor-pointer'
+                    }`}
+                  >
                     <input
                       type="checkbox"
                       checked={lesson.completed}
+                      disabled={lesson.completed}
+                      aria-label={
+                        lesson.completed
+                          ? `تم اجتياز درس ${lesson.title}`
+                          : `بدء اختبار إتمام درس ${lesson.title}`
+                      }
                       onChange={() => onToggleLesson(subjectId, branch.id, lesson.id)}
-                      className="w-4 h-4 rounded border-slate-400 dark:border-slate-600 text-emerald-500 focus:ring-indigo-500 shrink-0"
+                      className="w-4 h-4 rounded border-slate-400 dark:border-slate-600 text-emerald-500 focus:ring-indigo-500 disabled:opacity-80 disabled:cursor-default shrink-0"
                     />
                     <span
                       dir={isEngStem ? 'ltr' : 'rtl'}
@@ -652,20 +662,41 @@ const DashboardBranchNode: React.FC<DashboardBranchNodeProps> = ({
                     </span>
                   </label>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onStudyLesson({
-                        subjectId,
-                        branchTitle: fullBranchPath,
-                        lessonTitle: lesson.title,
-                        modeId: 'detailed',
-                      })
-                    }
-                    className="px-2.5 py-1 rounded-lg bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white font-semibold transition-colors whitespace-nowrap shrink-0"
-                  >
-                    ذاكر الآن
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {lesson.completed ? (
+                      <span
+                        data-testid={`lesson-passed-badge-${lesson.id}`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-semibold whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>مكتمل</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`lesson-verify-btn-${lesson.id}`}
+                        onClick={() => onToggleLesson(subjectId, branch.id, lesson.id)}
+                        className="px-2 py-1 rounded-lg bg-emerald-600/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white font-semibold transition-colors whitespace-nowrap"
+                      >
+                        اختبار الإتمام
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onStudyLesson({
+                          subjectId,
+                          branchTitle: fullBranchPath,
+                          lessonTitle: lesson.title,
+                          modeId: 'detailed',
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white font-semibold transition-colors whitespace-nowrap"
+                    >
+                      ذاكر الآن
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>

@@ -20,12 +20,14 @@ import {
   getSubjectDisplayName,
   isEnglishStemSubject,
   isStrictArabicSubject,
+  sanitizeStrictArabicOutput,
 } from '../utils/studyLogic';
 import { sendTeacherChatTurn } from '../utils/aiClient';
 import { recordUserEvent } from '../utils/eventTracker';
 import {
   dedupeWebsiteCommands,
   describeWebsiteCommandEgyptian,
+  describeWebsiteCommandStandardArabic,
   extractWebsiteCommandsFromText,
   parseRawToolCallsArray,
   type WebsiteControlCommand,
@@ -245,11 +247,19 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         ...parsedFallback.commands,
       ]);
 
-      const replyText =
+      const rawReplyText =
         parsedFallback.cleanText.trim() ||
         (executedTools.length > 0
-          ? describeWebsiteCommandEgyptian(executedTools[0])
+          ? isStrictArabic
+            ? describeWebsiteCommandStandardArabic(executedTools[0])
+            : describeWebsiteCommandEgyptian(executedTools[0])
           : '');
+      const replyText = isStrictArabic
+        ? sanitizeStrictArabicOutput(rawReplyText) ||
+          (executedTools.length > 0
+            ? describeWebsiteCommandStandardArabic(executedTools[0])
+            : rawReplyText)
+        : rawReplyText;
 
       const teacherMessage: TeacherChatMessage = {
         id: `msg_m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,

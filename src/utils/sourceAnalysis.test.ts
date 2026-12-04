@@ -119,3 +119,30 @@ test('cleanCurriculumTitle and extractTableOfContentsSnippet handle web markdown
   assert.ok(toc.includes('الدرس الأول: الكميات الأساسية والمشتقة'));
 });
 
+test('buildDeepCurriculumPrompt uses pure formal Arabic with zero Latin text for all 4 Arabic-only subjects', () => {
+  for (const [id, nameAr] of [
+    ['philosophy', 'الفلسفة والمنطق'],
+    ['arabic', 'اللغة العربية'],
+    ['history', 'التاريخ'],
+    ['religion', 'التربية الدينية'],
+  ] as const) {
+    const prompt = buildDeepCurriculumPrompt({
+      subjectNameAr: nameAr,
+      subjectId: id,
+      languageSchoolMode: true,
+      chunkText: 'الوحدة الأولى: مبادئ التفكير الفلسفي\nالدرس الأول: معنى التفكير وأهميته',
+      chunkIndex: 0,
+      totalChunks: 1,
+      tocOutline: 'الوحدة الأولى: مبادئ التفكير الفلسفي',
+    });
+
+    assert.equal(
+      /[A-Za-z]/.test(prompt),
+      false,
+      `Found unexpected Latin text in buildDeepCurriculumPrompt for ${nameAr}: ${prompt}`
+    );
+    assert.ok(prompt.includes('اللغة العربية الفصحى الخالصة'));
+  }
+});
+
+

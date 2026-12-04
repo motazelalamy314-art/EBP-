@@ -16,7 +16,9 @@ import {
   detectLinkSourceKind,
   evaluateVerificationQuiz,
   isYouTubeUrl,
+  LESSON_QUIZ_DIFFICULTY_BREAKDOWN,
   LESSON_QUIZ_PASS_PERCENT,
+  LESSON_QUIZ_TOTAL_QUESTIONS,
   addLessonToBranchInTree,
   addSubBranchToTree,
   deleteBranchFromTree,
@@ -30,7 +32,9 @@ import {
   getSubjectDisplayName,
   getSubjectStats,
   hasDisallowedScriptFormatting,
+  isBranchRequiredForMode,
   isEnglishStemSubject,
+  isLessonLockedForMode,
   isLessonRequiredForMode,
   isStrictArabicSubject,
   isValidHttpUrl,
@@ -41,6 +45,7 @@ import {
   renameBranchInTree,
   renameLessonInBranchTree,
   sanitizeSpokenScript,
+  sanitizeStrictArabicOutput,
   toggleLessonCompletionInTree,
   validateAndParseBackup,
   validateSourceSubmission,
@@ -182,8 +187,23 @@ test('spoken script validator and sanitizer enforce continuous paragraphs withou
   assert.ok(cleaned.includes('قيمة أ، قيمة ب'));
 });
 
-test('all 7 study modes exist and prompt builder injects active sources, English track, and Language School STEM rules', () => {
-  assert.equal(STUDY_MODES.length, 7);
+test('all 9 study modes exist and prompt builder injects active sources, English track, and Language School STEM rules', () => {
+  assert.equal(STUDY_MODES.length, 9);
+  assert.deepEqual(
+    STUDY_MODES.map((m) => [m.id, m.label]),
+    [
+      ['detailed', 'بالتفصيل'],
+      ['script', 'اسكريبت'],
+      ['qa', 'اجابة سؤال'],
+      ['specific', 'شرح جزء معين بذاته'],
+      ['quick_review', 'ملخص'],
+      ['comprehensive_review', 'مراجعة شاملة'],
+      ['question_bank', 'بنك اسئلة'],
+      ['exam', 'امتحان'],
+      ['comprehensive_exam', 'امتحان شامل'],
+    ]
+  );
+
   const quickMode = STUDY_MODES.find((m) => m.id === 'quick_review');
   assert.equal(quickMode?.label, 'ملخص');
   assert.ok(
@@ -195,6 +215,31 @@ test('all 7 study modes exist and prompt builder injects active sources, English
       activeSources: [],
     }).includes('وضع الشرح: "ملخص"')
   );
+
+  const examPrompt = buildModeSystemPrompt({
+    modeId: 'exam',
+    basePersona: 'معلم مصري',
+    subjectNameAr: 'Mathematics',
+    subjectId: 'math',
+    lessonTitle: 'Quadratic Equations',
+    activeSources: [],
+  });
+  assert.ok(examPrompt.includes('وضع الشرح: "امتحان"'));
+  assert.ok(examPrompt.includes('النماذج الاسترشادية الرسمية'));
+
+  const comprehensiveExamPrompt = buildModeSystemPrompt({
+    modeId: 'comprehensive_exam',
+    basePersona: 'معلم مصري',
+    subjectNameAr: 'Mathematics',
+    subjectId: 'math',
+    branchTitle: 'Algebra',
+    lessonTitle: 'Should Not Override Unit',
+    activeSources: [],
+  });
+  assert.ok(comprehensiveExamPrompt.includes('وضع الشرح: "امتحان شامل"'));
+  assert.ok(comprehensiveExamPrompt.includes('Algebra'));
+  assert.ok(comprehensiveExamPrompt.includes('مواصفات الورقة الامتحانية'));
+
   const prompt = buildModeSystemPrompt({
     modeId: 'script',
     basePersona: 'معلم مصري',
@@ -219,6 +264,7 @@ test('all 7 study modes exist and prompt builder injects active sources, English
   assert.ok(prompt.includes('A-Level'));
   assert.ok(prompt.includes('Unit 1 Official Book'));
   assert.ok(prompt.includes('ممنوع منعاً باتاً استخدام أي نقاط نقطية'));
+  assert.ok(prompt.includes('اختصارات ذهنية وحيل حفظ'));
 
   const stemPrompt = buildModeSystemPrompt({
     modeId: 'detailed',
@@ -371,19 +417,26 @@ test('source level tags (O-Level vs A-Level) persist through backup restore and 
   assert.ok(prompt.includes('مستوى: A-Level (مستوى رفيع / متقدم)'));
 });
 
-test('evaluateVerificationQuiz passes at >=70% and blocks completion below 70% with wrong-answer corrections', () => {
-  const questions = Array.from({ length: 10 }, (_, idx) => ({
+test('evaluateVerificationQuiz passes at >=70% (14/20) and blocks completion below 70% (13/20) with wrong-answer corrections', () => {
+  assert.equal(LESSON_QUIZ_TOTAL_QUESTIONS, 20);
+  assert.deepEqual(LESSON_QUIZ_DIFFICULTY_BREAKDOWN, {
+    easy: 10,
+    medium: 6,
+    hard: 4,
+  });
+
+  const questions = Array.from({ length: LESSON_QUIZ_TOTAL_QUESTIONS }, (_, idx) => ({
     id: idx + 1,
     question: `Question ${idx + 1}`,
     options: ['A', 'B', 'C', 'D'],
     correctIndex: 1,
-    difficulty: 'medium' as const,
+    difficulty: (idx < 10 ? 'easy' : idx < 16 ? 'medium' : 'hard') as 'easy' | 'medium' | 'hard',
     explanation: `Correction explanation ${idx + 1}`,
   }));
 
   const passingAnswers: Record<number, number> = {};
   questions.forEach((q, idx) => {
-    passingAnswers[q.id] = idx < 7 ? 1 : 0; // 7/10 = 70%
+    passingAnswers[q.id] = idx < 14 ? 1 : 0; // 14/20 = 70%
   });
 
   const passedEval = evaluateVerificationQuiz(
@@ -391,18 +444,18 @@ test('evaluateVerificationQuiz passes at >=70% and blocks completion below 70% w
     passingAnswers,
     LESSON_QUIZ_PASS_PERCENT
   );
-  assert.equal(passedEval.correct, 7);
-  assert.equal(passedEval.total, 10);
+  assert.equal(passedEval.correct, 14);
+  assert.equal(passedEval.total, 20);
   assert.equal(passedEval.percent, 70);
   assert.equal(passedEval.passed, true);
-  assert.equal(passedEval.wrongItems.length, 3);
+  assert.equal(passedEval.wrongItems.length, 6);
   assert.equal(passedEval.wrongItems[0].correctText, 'B');
   assert.equal(passedEval.wrongItems[0].chosenText, 'A');
   assert.ok(passedEval.wrongItems[0].explanation.includes('Correction explanation'));
 
   const failingAnswers: Record<number, number> = {};
   questions.forEach((q, idx) => {
-    failingAnswers[q.id] = idx < 6 ? 1 : 2; // 6/10 = 60%
+    failingAnswers[q.id] = idx < 13 ? 1 : 2; // 13/20 = 65%
   });
 
   const failedEval = evaluateVerificationQuiz(
@@ -410,17 +463,22 @@ test('evaluateVerificationQuiz passes at >=70% and blocks completion below 70% w
     failingAnswers,
     LESSON_QUIZ_PASS_PERCENT
   );
-  assert.equal(failedEval.correct, 6);
-  assert.equal(failedEval.percent, 60);
+  assert.equal(failedEval.correct, 13);
+  assert.equal(failedEval.total, 20);
+  assert.equal(failedEval.percent, 65);
   assert.equal(failedEval.passed, false);
-  assert.equal(failedEval.wrongItems.length, 4);
+  assert.equal(failedEval.wrongItems.length, 7);
 });
 
-test('validateStudyRoomInput requires a specific lesson for detailed, qa, and specific modes while keeping specificPart and qa checks', () => {
-  for (const modeId of ['detailed', 'qa', 'specific'] as const) {
+test('validateStudyRoomInput enforces rules for all 9 modes including branch-required and comprehensive_exam lesson-lock', () => {
+  for (const modeId of ['detailed', 'qa', 'specific', 'question_bank', 'exam'] as const) {
     assert.equal(isLessonRequiredForMode(modeId), true);
+    assert.equal(isBranchRequiredForMode(modeId), false);
+    assert.equal(isLessonLockedForMode(modeId), false);
+
     const missingLesson = validateStudyRoomInput({
       modeId,
+      branchTitle: 'النحو',
       lessonTitle: '',
       specificPart: 'أنواع خبر كان',
       userQuestion: 'سؤال',
@@ -436,6 +494,7 @@ test('validateStudyRoomInput requires a specific lesson for detailed, qa, and sp
 
     const allOptionLesson = validateStudyRoomInput({
       modeId,
+      branchTitle: 'النحو',
       lessonTitle: 'الكل',
       specificPart: 'أنواع خبر كان',
       userQuestion: 'سؤال',
@@ -446,16 +505,15 @@ test('validateStudyRoomInput requires a specific lesson for detailed, qa, and sp
     }
   }
 
-  for (const modeId of [
-    'script',
-    'quick_review',
-    'comprehensive_review',
-    'question_bank',
-  ] as const) {
+  // Standard selection modes (script, quick_review)
+  for (const modeId of ['script', 'quick_review'] as const) {
     assert.equal(isLessonRequiredForMode(modeId), false);
+    assert.equal(isBranchRequiredForMode(modeId), false);
+    assert.equal(isLessonLockedForMode(modeId), false);
     assert.deepEqual(
       validateStudyRoomInput({
         modeId,
+        branchTitle: '',
         lessonTitle: '',
         specificPart: '',
         userQuestion: '',
@@ -463,6 +521,61 @@ test('validateStudyRoomInput requires a specific lesson for detailed, qa, and sp
       { ok: true }
     );
   }
+
+  // Unit/branch-required modes (comprehensive_review, comprehensive_exam)
+  for (const modeId of ['comprehensive_review', 'comprehensive_exam'] as const) {
+    assert.equal(isLessonRequiredForMode(modeId), false);
+    assert.equal(isBranchRequiredForMode(modeId), true);
+
+    const missingBranch = validateStudyRoomInput({
+      modeId,
+      branchTitle: '',
+      lessonTitle: '',
+      specificPart: '',
+      userQuestion: '',
+    });
+    assert.equal(missingBranch.ok, false);
+    if (!missingBranch.ok) {
+      assert.equal(missingBranch.field, 'branchTitle');
+    }
+
+    const allOptionBranch = validateStudyRoomInput({
+      modeId,
+      branchTitle: 'الكل',
+      lessonTitle: '',
+      specificPart: '',
+      userQuestion: '',
+    });
+    assert.equal(allOptionBranch.ok, false);
+    if (!allOptionBranch.ok) {
+      assert.equal(allOptionBranch.field, 'branchTitle');
+    }
+  }
+
+  // comprehensive_exam locks/blocks single lesson selection
+  assert.equal(isLessonLockedForMode('comprehensive_exam'), true);
+  const blockedLesson = validateStudyRoomInput({
+    modeId: 'comprehensive_exam',
+    branchTitle: 'الوحدة الأولى',
+    lessonTitle: 'كان وأخواتها',
+    specificPart: '',
+    userQuestion: '',
+  });
+  assert.equal(blockedLesson.ok, false);
+  if (!blockedLesson.ok) {
+    assert.equal(blockedLesson.field, 'lessonTitle');
+  }
+
+  assert.deepEqual(
+    validateStudyRoomInput({
+      modeId: 'comprehensive_exam',
+      branchTitle: 'الوحدة الأولى',
+      lessonTitle: '',
+      specificPart: '',
+      userQuestion: '',
+    }),
+    { ok: true }
+  );
 
   const emptySpecific = validateStudyRoomInput({
     modeId: 'specific',
@@ -567,9 +680,9 @@ test('isStrictArabicSubject matches all four Arabic-only humanities subjects and
   }
 });
 
-test('buildModeSystemPrompt enforces strict Standard Arabic with zero Latin directives for Arabic-only subjects across all 7 modes', () => {
+test('buildModeSystemPrompt enforces strict Standard Arabic with zero Latin directives for Arabic-only subjects across all 9 modes', () => {
   const arabicSubjects = [
-    { id: 'philosophy' as const, name: 'الفلسفة و المنطق' },
+    { id: 'philosophy' as const, name: 'الفلسفة والمنطق' },
     { id: 'arabic' as const, name: 'اللغة العربية' },
     { id: 'religion' as const, name: 'التربية الدينية' },
     { id: 'history' as const, name: 'التاريخ' },
@@ -609,6 +722,7 @@ test('buildModeSystemPrompt enforces strict Standard Arabic with zero Latin dire
       assert.equal(prompt.includes('Edge Cases'), false);
       assert.equal(prompt.includes('Locate the exact section'), false);
       assert.equal(prompt.includes('O-Level'), false);
+      assert.equal(prompt.includes('Absolute Hard'), false);
     }
   }
 
@@ -625,14 +739,22 @@ test('buildModeSystemPrompt enforces strict Standard Arabic with zero Latin dire
   assert.ok(sciencePrompt.includes('Scientific, Math & Coding Terms'));
 });
 
-test('Quiz generators enforce strict Standard Arabic for Arabic-only subjects and preserve bilingual rules for other subjects', () => {
+test('Quiz generators enforce strict Standard Arabic for Arabic-only subjects and exact 50/35/10/5 breakdown for 100-question bank', () => {
   const [batch1Arabic, batch2Arabic] = buildQuestionBankBatchPrompts('اختبار فلسفة', true);
-  assert.ok(batch1Arabic.includes('باللغة العربية الفصحى الواضحة فقط دون أي كلمات أجنبية'));
-  assert.ok(batch2Arabic.includes('باللغة العربية الفصحى الواضحة فقط دون أي كلمات أجنبية'));
+  assert.ok(batch1Arabic.includes('باللغة العربية الفصحى الخالصة فقط'));
+  assert.ok(batch1Arabic.includes('50 سؤال'));
+  assert.ok(batch2Arabic.includes('باللغة العربية الفصحى الخالصة فقط'));
+  assert.ok(batch2Arabic.includes('35 سؤال'));
+  assert.ok(batch2Arabic.includes('10 أسئلة'));
+  assert.ok(batch2Arabic.includes('5 أسئلة'));
   assert.equal(batch1Arabic.includes('بالعامية المصرية'), false);
 
-  const [batch1Bilingual] = buildQuestionBankBatchPrompts('اختبار علوم', false);
+  const [batch1Bilingual, batch2Bilingual] = buildQuestionBankBatchPrompts('اختبار علوم', false);
   assert.ok(batch1Bilingual.includes('بالعامية المصرية'));
+  assert.ok(batch1Bilingual.includes('50 سؤال'));
+  assert.ok(batch2Bilingual.includes('35 سؤال'));
+  assert.ok(batch2Bilingual.includes('10 أسئلة'));
+  assert.ok(batch2Bilingual.includes('5 أسئلة'));
 
   const verificationArabic = buildLessonVerificationSystemPrompt({
     subjectId: 'history',
@@ -655,7 +777,11 @@ test('Quiz generators enforce strict Standard Arabic for Arabic-only subjects an
     excerptsText: 'نهر النيل والموقع الجغرافي من عوامل قيام الحضارة المصرية.',
   });
   assert.ok(verificationArabic.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION));
-  assert.equal(verificationArabic.includes('10 questions EXACTLY'), false);
+  assert.ok(verificationArabic.includes('20 سؤال'));
+  assert.ok(verificationArabic.includes('10 أسئلة سهلة'));
+  assert.ok(verificationArabic.includes('6 أسئلة متوسطة'));
+  assert.ok(verificationArabic.includes('4 أسئلة صعبة'));
+  assert.equal(verificationArabic.includes('20 questions EXACTLY'), false);
   assert.equal(verificationArabic.includes('Locate the exact section'), false);
 
   const verificationStem = buildLessonVerificationSystemPrompt({
@@ -669,6 +795,10 @@ test('Quiz generators enforce strict Standard Arabic for Arabic-only subjects an
   });
   assert.equal(verificationStem.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION), false);
   assert.ok(verificationStem.includes('قاعدة مدارس اللغات'));
+  assert.ok(verificationStem.includes('20 questions EXACTLY'));
+  assert.ok(verificationStem.includes('10 أسئلة سهلة'));
+  assert.ok(verificationStem.includes('6 أسئلة متوسطة'));
+  assert.ok(verificationStem.includes('4 أسئلة صعبة'));
 });
 
 test('normalizeBranchTree provides backward compatibility for legacy flat localStorage branches and supports arbitrary nested children', () => {
@@ -981,6 +1111,98 @@ test('detectLinkSourceKind distinguishes YouTube vs external web_article URLs an
   assert.equal(restored.sources[0].type, 'web_article');
   assert.equal(restored.sources[0].sourceUrl, 'https://moe.gov.eg/ar/science');
 });
+
+test('sanitizeStrictArabicOutput strips Latin words, parenthetical glosses, and converts foreign era abbreviations', () => {
+  const dirty =
+    'نشأت الفلسفة (Philosophy) في بلاد اليونان عام 600 B.C. وتطورت في القرن الرابع BCE والعصر الميلادي 100 A.D. وفق المنهج Rationalism [العقلانية Logic].';
+  const cleaned = sanitizeStrictArabicOutput(dirty);
+
+  assert.equal(/[A-Za-z]/.test(cleaned), false, `Expected zero Latin letters, got: ${cleaned}`);
+  assert.ok(cleaned.includes('قبل الميلاد'));
+  assert.ok(cleaned.includes('ميلادية'));
+  assert.ok(cleaned.includes('نشأت الفلسفة'));
+  assert.ok(cleaned.includes('600'));
+  assert.ok(cleaned.includes('100'));
+});
+
+test('strict Arabic humanities subjects emit ZERO Latin characters across all 9 modes, quizzes, and Teacher Chat prompts', () => {
+  const arabicSubjects = [
+    { id: 'philosophy' as const, name: 'الفلسفة والمنطق' },
+    { id: 'arabic' as const, name: 'اللغة العربية' },
+    { id: 'history' as const, name: 'التاريخ' },
+    { id: 'religion' as const, name: 'التربية الدينية' },
+  ];
+
+  for (const subject of arabicSubjects) {
+    const sampleSources = [
+      {
+        id: `src_${subject.id}`,
+        subjectId: subject.id,
+        title: 'مقال موقع الوزارة',
+        type: 'web_article' as const,
+        level: 'A-Level' as const,
+        sourceUrl: 'https://moe.gov.eg/ar/lesson-1',
+        content: 'محتوى الدرس الأول في المنهج المصري باللغة العربية الفصحى.',
+        charCount: 55,
+        active: true,
+        createdAt: '2026-12-04T00:00:00Z',
+      },
+    ];
+
+    for (const mode of STUDY_MODES) {
+      const modePrompt = buildModeSystemPrompt({
+        modeId: mode.id,
+        basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+        subjectNameAr: subject.name,
+        subjectId: subject.id,
+        branchTitle: 'الوحدة الأولى',
+        lessonTitle: 'الدرس الأول',
+        specificPart: mode.id === 'specific' ? 'الجزئية الأولى' : undefined,
+        activeSources: sampleSources,
+      });
+
+      assert.equal(
+        /[A-Za-z]/.test(modePrompt),
+        false,
+        `Found Latin characters in buildModeSystemPrompt(${subject.name}, ${mode.id})`
+      );
+    }
+
+    const [qb1, qb2] = buildQuestionBankBatchPrompts('الدرس الأول', true);
+    assert.equal(/[A-Za-z]/.test(qb1), false, `Found Latin characters in qb1 for ${subject.name}`);
+    assert.equal(/[A-Za-z]/.test(qb2), false, `Found Latin characters in qb2 for ${subject.name}`);
+
+    const verificationPrompt = buildLessonVerificationSystemPrompt({
+      subjectId: subject.id,
+      subjectNameAr: subject.name,
+      branchTitle: 'الوحدة الأولى',
+      lessonTitle: 'الدرس الأول',
+      activeSources: sampleSources,
+      excerptsText: 'محتوى الدرس الأول في المنهج المصري باللغة العربية الفصحى.',
+    });
+    assert.equal(
+      /[A-Za-z]/.test(verificationPrompt),
+      false,
+      `Found Latin characters in buildLessonVerificationSystemPrompt for ${subject.name}`
+    );
+
+    const chatPrompt = buildTeacherChatSystemPrompt({
+      basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+      subjectId: subject.id,
+      subjectNameAr: subject.name,
+      branchTitle: 'الوحدة الأولى',
+      lessonTitle: 'الدرس الأول',
+      latestUserQuery: 'اشرح الفكرة الأولى',
+      activeSources: sampleSources,
+    });
+    assert.equal(
+      /[A-Za-z]/.test(chatPrompt),
+      false,
+      `Found Latin characters in buildTeacherChatSystemPrompt for ${subject.name}`
+    );
+  }
+});
+
 
 
 

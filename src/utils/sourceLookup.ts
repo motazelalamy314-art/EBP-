@@ -472,7 +472,7 @@ export function extractRelevantSourceExcerpts(params: {
       .map((s, idx) => {
         const cleanBody =
           s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
-        const urlNote = s.sourceUrl ? ` · ${s.sourceUrl}` : '';
+        const urlNote = !arabicOnlyLabels && s.sourceUrl ? ` · ${s.sourceUrl}` : '';
         return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote})]\n${cleanBody.slice(0, perSource)}`;
       })
       .join('\n\n');
@@ -648,7 +648,7 @@ export function extractRelevantSourceExcerpts(params: {
       .map((s, idx) => {
         const cleanBody =
           s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
-        const urlNote = s.sourceUrl ? ` · ${s.sourceUrl}` : '';
+        const urlNote = !arabicOnlyLabels && s.sourceUrl ? ` · ${s.sourceUrl}` : '';
         return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${cleanBody.slice(0, perSource)}`;
       })
       .join('\n\n');
@@ -685,7 +685,7 @@ export function extractRelevantSourceExcerpts(params: {
 
       const locationTag = r.pageLabel ? ` · ${r.pageLabel}` : '';
       const levelTag = formatSourceLevelTag(hit.source, arabicOnlyLabels);
-      const urlNote = hit.source.sourceUrl ? ` · ${hit.source.sourceUrl}` : '';
+      const urlNote = !arabicOnlyLabels && hit.source.sourceUrl ? ` · ${hit.source.sourceUrl}` : '';
       blocksForSource.push(
         `[مصدر ${hit.sourceIdx + 1}: ${hit.source.title} (${SOURCE_TYPE_NAMES[hit.source.type]} · مستوى: ${levelTag}${urlNote})${locationTag} — مقتطف ${rIdx + 1}]\n${slice}`
       );

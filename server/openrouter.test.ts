@@ -350,3 +350,77 @@ test('buildOpenRouterPayload includes control_website tools and tool_choice auto
   assert.equal(jsonPayload.tool_choice, undefined);
 });
 
+test('buildOpenRouterPayload preserves strict Arabic directive without injecting Egyptian dialect rule', () => {
+  const strictSystem =
+    'اكتب الإجابة كاملة باللغة العربية الفصحى الخالصة الواضحة فقط. يُمنع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية.';
+  const payload = buildOpenRouterPayload({
+    messages: [
+      { role: 'system', content: `${strictSystem}\n\n${EGYPTIAN_ARABIC_SYSTEM_RULE}` },
+      { role: 'user', content: 'اشرح التفكير الفلسفي' },
+    ],
+  });
+
+  assert.equal(payload.messages[0].role, 'system');
+  const systemText = String(payload.messages[0].content);
+  assert.ok(systemText.includes(strictSystem));
+  assert.equal(systemText.includes(EGYPTIAN_ARABIC_SYSTEM_RULE), false);
+});
+
+test('callOpenRouterChat uses Standard Arabic fallback description when strict Arabic system directive is active', async () => {
+  const strictSystem =
+    'اكتب الإجابة كاملة باللغة العربية الفصحى الخالصة الواضحة فقط. يُمنع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية.';
+  let step = 0;
+  const mockFetch = (async () => {
+    step += 1;
+    if (step === 1) {
+      return new Response(
+        JSON.stringify({
+          model: 'google/gemini-2.5-flash',
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_nav_strict',
+                    type: 'function',
+                    function: {
+                      name: 'control_website',
+                      arguments: JSON.stringify({
+                        action: 'open_tool',
+                        target: 'calculator',
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content: '' } }],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const result = await callOpenRouterChat({
+    apiKey: 'test-key',
+    messages: [
+      { role: 'system', content: strictSystem },
+      { role: 'user', content: 'افتح حاسبة المذاكرة' },
+    ],
+    enableWebsiteControl: true,
+    fetchFn: mockFetch,
+  });
+
+  assert.ok(result.text.includes('حاسبة المذاكرة'));
+  assert.equal(/[A-Za-z]/.test(result.text), false);
+  assert.equal(result.text.includes('يا بطل'), false);
+});
+
+

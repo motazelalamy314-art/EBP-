@@ -200,6 +200,25 @@ export function messagesContainImages(messages: OpenRouterMessage[]): boolean {
   );
 }
 
+export function hasStrictArabicDirective(text: string): boolean {
+  return (
+    text.includes('اللغة العربية الفصحى الخالصة') ||
+    text.includes('الفصحى الواضحة فقط') ||
+    text.includes('يُمنع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية') ||
+    text.includes('يُمنع منعاً باتاً استخدام أي كلمات أو مصطلحات إنجليزية') ||
+    text.includes('محرك OCR')
+  );
+}
+
+export function hasStrictArabicSystemDirective(messages: OpenRouterMessage[]): boolean {
+  return messages.some(
+    (msg) =>
+      msg.role === 'system' &&
+      typeof msg.content === 'string' &&
+      hasStrictArabicDirective(msg.content)
+  );
+}
+
 export function applyEgyptianArabicSystemRule(
   messages: OpenRouterMessage[]
 ): OpenRouterMessage[] {
@@ -208,14 +227,28 @@ export function applyEgyptianArabicSystemRule(
     return [{ role: 'system', content: EGYPTIAN_ARABIC_SYSTEM_RULE }, ...messages];
   }
 
+  if (hasStrictArabicSystemDirective(messages)) {
+    return messages.map((msg) => {
+      if (msg.role !== 'system' || typeof msg.content !== 'string') {
+        return msg;
+      }
+      if (!msg.content.includes(EGYPTIAN_ARABIC_SYSTEM_RULE)) {
+        return msg;
+      }
+      return {
+        ...msg,
+        content: msg.content.replace(EGYPTIAN_ARABIC_SYSTEM_RULE, '').trim(),
+      };
+    });
+  }
+
   return messages.map((msg) => {
     if (msg.role !== 'system' || typeof msg.content !== 'string') {
       return msg;
     }
     if (
       msg.content.includes(EGYPTIAN_ARABIC_SYSTEM_RULE) ||
-      msg.content.includes('الفصحى الواضحة فقط') ||
-      msg.content.includes('محرك OCR')
+      hasStrictArabicDirective(msg.content)
     ) {
       return msg;
     }
@@ -395,6 +428,29 @@ function describeToolCallFallbackEgyptian(call: WebsiteControlToolCall): string 
   return `تمام! نفذت طلبك وفتحتلك "${call.target}".`;
 }
 
+function describeToolCallFallbackStandardArabic(call: WebsiteControlToolCall): string {
+  if (call.action === 'create_task') {
+    return 'تم إعداد مهمة المذاكرة المطلوبة وإضافتها إلى الجدول الذكي بنجاح.';
+  }
+  const t = call.target.toLowerCase();
+  if (t.includes('calc') || t.includes('حاسب')) {
+    return 'تم فتح حاسبة المذاكرة بنجاح.';
+  }
+  if (t.includes('sched') || t.includes('جدول')) {
+    return 'تم فتح صفحة الجدول الذكي بنجاح.';
+  }
+  if (t.includes('study') || t.includes('مذاكر')) {
+    return 'تم فتح غرفة المذاكرة بالوضع المناسب بنجاح.';
+  }
+  if (t.includes('source') || t.includes('مصادر') || t.includes('ocr')) {
+    return 'تم فتح صفحة مصادر المنهج بنجاح.';
+  }
+  if (t.includes('note') || t.includes('ملخص')) {
+    return 'تم فتح مكتبة الملخصات بنجاح.';
+  }
+  return 'تم تنفيذ طلبك وفتح القسم المطلوب بنجاح.';
+}
+
 function parseUpstreamErrorMessage(rawBody: string, status: number): string {
   try {
     const parsed = JSON.parse(rawBody) as {
@@ -525,7 +581,9 @@ export async function callOpenRouterChat(params: {
       }
 
       if (!text) {
-        text = describeToolCallFallbackEgyptian(toolCalls[0]);
+        text = hasStrictArabicSystemDirective(payload.messages)
+          ? describeToolCallFallbackStandardArabic(toolCalls[0])
+          : describeToolCallFallbackEgyptian(toolCalls[0]);
       }
     }
 
