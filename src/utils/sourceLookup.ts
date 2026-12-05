@@ -1,4 +1,15 @@
-import type { SourceItem, SourceType } from '../types/study.ts';
+import type { SourceImageAttachment, SourceItem, SourceType } from '../types/study.ts';
+
+const SAFE_DATA_IMAGE_REGEX =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+export function isSafeSourceImageDataUrl(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 2_500_000 &&
+    SAFE_DATA_IMAGE_REGEX.test(value.trim())
+  );
+}
 
 const SOURCE_TYPE_NAMES: Record<SourceType, string> = {
   ministry_book: 'كتاب الوزارة',
@@ -406,16 +417,106 @@ export interface RelevantSourceMatchSummary {
   pages: string[];
 }
 
+export interface MatchedSourceImage {
+  sourceTitle: string;
+  sourceType: SourceType;
+  label: string;
+  dataUrl: string;
+  pageNumber?: number;
+}
+
 export interface RelevantSourceExcerptsResult {
   excerptsText: string;
   matchedCount: number;
   matchedSources: RelevantSourceMatchSummary[];
+  matchedImages: MatchedSourceImage[];
   usedFallback: boolean;
+}
+
+function extractPageNumbersFromLabelList(labels: string[]): Set<number> {
+  const nums = new Set<number>();
+  for (const label of labels) {
+    const matches = label.match(/\d+/g);
+    if (!matches) continue;
+    if (matches.length >= 2 && (label.includes('–') || label.includes('-'))) {
+      const start = Number.parseInt(matches[0], 10);
+      const end = Number.parseInt(matches[1], 10);
+      if (Number.isFinite(start) && Number.isFinite(end) && end >= start && end - start <= 15) {
+        for (let p = start; p <= end; p += 1) {
+          nums.add(p);
+        }
+        continue;
+      }
+    }
+    for (const raw of matches) {
+      const n = Number.parseInt(raw, 10);
+      if (Number.isFinite(n)) nums.add(n);
+    }
+  }
+  return nums;
+}
+
+function collectMatchedImages(params: {
+  orderedSources: Array<{
+    source: SourceItem;
+    pageLabels?: string[];
+  }>;
+  keywords: string[];
+  maxImages: number;
+}): MatchedSourceImage[] {
+  const { orderedSources, keywords, maxImages } = params;
+  if (maxImages <= 0) return [];
+
+  const scored: Array<{ item: MatchedSourceImage; score: number }> = [];
+  const seenUrls = new Set<string>();
+
+  for (let sOrder = 0; sOrder < orderedSources.length; sOrder += 1) {
+    const { source, pageLabels = [] } = orderedSources[sOrder];
+    const imgs: SourceImageAttachment[] = Array.isArray(source.images) ? source.images : [];
+    if (imgs.length === 0) continue;
+
+    const matchedPages = extractPageNumbersFromLabelList(pageLabels);
+    const sourceRankBonus = Math.max(0, 20 - sOrder * 4);
+
+    for (let i = 0; i < imgs.length; i += 1) {
+      const img = imgs[i];
+      if (!img || !isSafeSourceImageDataUrl(img.dataUrl)) continue;
+      const cleanUrl = img.dataUrl.trim();
+      if (seenUrls.has(cleanUrl)) continue;
+      seenUrls.add(cleanUrl);
+
+      let score = sourceRankBonus + Math.max(0, 5 - i);
+      if (typeof img.pageNumber === 'number' && matchedPages.has(img.pageNumber)) {
+        score += 100;
+      }
+
+      const normLabel = normalizeSearchText(`${source.title} ${img.label || ''}`);
+      for (const kw of keywords) {
+        if (kw && normLabel.includes(kw)) {
+          score += 18;
+        }
+      }
+
+      scored.push({
+        score,
+        item: {
+          sourceTitle: source.title,
+          sourceType: source.type,
+          label: img.label || source.title,
+          dataUrl: cleanUrl,
+          pageNumber: img.pageNumber,
+        },
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, maxImages).map((s) => s.item);
 }
 
 /**
  * Searches active sources for the selected Lesson title, Branch title, and user query,
- * returning the highest-scoring sections/pages with surrounding context merged cleanly.
+ * returning the highest-scoring sections/pages and matching multimodal images.
  */
 export function extractRelevantSourceExcerpts(params: {
   activeSources: SourceItem[];
@@ -423,6 +524,7 @@ export function extractRelevantSourceExcerpts(params: {
   branchTitle?: string;
   userQuery?: string;
   maxTotalChars?: number;
+  maxImages?: number;
   arabicOnlyLabels?: boolean;
 }): RelevantSourceExcerptsResult {
   const {
@@ -431,6 +533,7 @@ export function extractRelevantSourceExcerpts(params: {
     branchTitle = '',
     userQuery = '',
     maxTotalChars = 24000,
+    maxImages = 4,
     arabicOnlyLabels = false,
   } = params;
 
@@ -439,6 +542,7 @@ export function extractRelevantSourceExcerpts(params: {
       excerptsText: '',
       matchedCount: 0,
       matchedSources: [],
+      matchedImages: [],
       usedFallback: false,
     };
   }
@@ -456,6 +560,9 @@ export function extractRelevantSourceExcerpts(params: {
   const branchKeywords = extractSearchKeywords(cleanBranch);
 
   const queryKeywords = extractSearchKeywords(cleanQuery);
+  const allKeywords = Array.from(
+    new Set([...lessonKeywords, ...branchKeywords, ...queryKeywords])
+  );
 
   const hasSearchTarget = Boolean(
     fullLessonNorm ||
@@ -465,7 +572,7 @@ export function extractRelevantSourceExcerpts(params: {
       queryKeywords.length > 0
   );
 
-  // If no lesson/branch/query selected, return balanced leading slices
+  // If no lesson/branch/query selected, return balanced leading slices + leading images
   if (!hasSearchTarget) {
     const perSource = Math.max(2500, Math.floor(maxTotalChars / activeSources.length));
     const text = activeSources
@@ -473,13 +580,21 @@ export function extractRelevantSourceExcerpts(params: {
         const cleanBody =
           s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
         const urlNote = !arabicOnlyLabels && s.sourceUrl ? ` · ${s.sourceUrl}` : '';
-        return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote})]\n${cleanBody.slice(0, perSource)}`;
+        const imgCount = Array.isArray(s.images) ? s.images.length : 0;
+        const imgNote = imgCount > 0 ? ` · يحتوي على ${imgCount} صور مرفقة` : '';
+        return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote}${imgNote})]\n${cleanBody.slice(0, perSource)}`;
       })
       .join('\n\n');
+    const matchedImages = collectMatchedImages({
+      orderedSources: activeSources.map((source) => ({ source })),
+      keywords: allKeywords,
+      maxImages,
+    });
     return {
       excerptsText: text,
       matchedCount: 0,
       matchedSources: [],
+      matchedImages,
       usedFallback: true,
     };
   }
@@ -499,28 +614,31 @@ export function extractRelevantSourceExcerpts(params: {
       src.type === 'web_article'
         ? sanitizeWebSourceContent(src.content || '')
         : src.content || '';
-    if (!content.trim()) continue;
+    const hasAttachedImages = Array.isArray(src.images) && src.images.length > 0;
+    if (!content.trim() && !hasAttachedImages) continue;
 
-    // Short sources fit wholly without window slicing
+    // Short sources (including YouTube links and image-only/short sources) match on title + content
     if (content.length <= 5000) {
-      const norm = normalizeSearchText(content);
+      const searchableText = `${src.title || ''} ${content} ${(src.images || []).map((img) => img.label || '').join(' ')}`;
+      const norm = normalizeSearchText(searchableText);
       const matched =
         (fullLessonNorm && norm.includes(fullLessonNorm)) ||
         (coreLessonNorm && norm.includes(coreLessonNorm)) ||
         lessonKeywords.some((kw) => norm.includes(kw)) ||
         (fullBranchNorm && norm.includes(fullBranchNorm)) ||
+        branchKeywords.some((kw) => norm.includes(kw)) ||
         queryKeywords.some((kw) => norm.includes(kw));
 
       if (matched) {
         const pageLabel = detectPageLabelNearIndex(content, 0, content.length);
         perSourceHits.push({
           source: src,
-          normalizedContent: content,
+          normalizedContent: content || src.title,
           sourceIdx: sIdx,
           ranges: [
             {
               start: 0,
-              end: content.length,
+              end: (content || src.title).length,
               score: 100,
               pageLabel,
             },
@@ -649,13 +767,21 @@ export function extractRelevantSourceExcerpts(params: {
         const cleanBody =
           s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
         const urlNote = !arabicOnlyLabels && s.sourceUrl ? ` · ${s.sourceUrl}` : '';
-        return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${cleanBody.slice(0, perSource)}`;
+        const imgCount = Array.isArray(s.images) ? s.images.length : 0;
+        const imgNote = imgCount > 0 ? ` · يحتوي على ${imgCount} صور مرفقة` : '';
+        return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote}${imgNote}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${cleanBody.slice(0, perSource)}`;
       })
       .join('\n\n');
+    const matchedImages = collectMatchedImages({
+      orderedSources: activeSources.map((source) => ({ source })),
+      keywords: allKeywords,
+      maxImages,
+    });
     return {
       excerptsText: text,
       matchedCount: 0,
       matchedSources: [],
+      matchedImages,
       usedFallback: true,
     };
   }
@@ -665,6 +791,7 @@ export function extractRelevantSourceExcerpts(params: {
   let totalMatches = 0;
   const matchedSources: RelevantSourceMatchSummary[] = [];
   const formattedSections: string[] = [];
+  const imageOrdering: Array<{ source: SourceItem; pageLabels: string[] }> = [];
 
   for (const hit of perSourceHits) {
     if (remainingChars <= 400) break;
@@ -686,8 +813,10 @@ export function extractRelevantSourceExcerpts(params: {
       const locationTag = r.pageLabel ? ` · ${r.pageLabel}` : '';
       const levelTag = formatSourceLevelTag(hit.source, arabicOnlyLabels);
       const urlNote = !arabicOnlyLabels && hit.source.sourceUrl ? ` · ${hit.source.sourceUrl}` : '';
+      const imgCount = Array.isArray(hit.source.images) ? hit.source.images.length : 0;
+      const imgNote = imgCount > 0 ? ` · ${imgCount} صور` : '';
       blocksForSource.push(
-        `[مصدر ${hit.sourceIdx + 1}: ${hit.source.title} (${SOURCE_TYPE_NAMES[hit.source.type]} · مستوى: ${levelTag}${urlNote})${locationTag} — مقتطف ${rIdx + 1}]\n${slice}`
+        `[مصدر ${hit.sourceIdx + 1}: ${hit.source.title} (${SOURCE_TYPE_NAMES[hit.source.type]} · مستوى: ${levelTag}${urlNote}${imgNote})${locationTag} — مقتطف ${rIdx + 1}]\n${slice}`
       );
     }
 
@@ -697,14 +826,30 @@ export function extractRelevantSourceExcerpts(params: {
         matchCount: blocksForSource.length,
         pages,
       });
+      imageOrdering.push({ source: hit.source, pageLabels: pages });
       formattedSections.push(blocksForSource.join('\n\n'));
     }
   }
+
+  // Also include non-matched active sources at lower priority if room remains for images
+  const hitSourceIds = new Set(imageOrdering.map((x) => x.source.id));
+  for (const src of activeSources) {
+    if (!hitSourceIds.has(src.id) && Array.isArray(src.images) && src.images.length > 0) {
+      imageOrdering.push({ source: src, pageLabels: [] });
+    }
+  }
+
+  const matchedImages = collectMatchedImages({
+    orderedSources: imageOrdering,
+    keywords: allKeywords,
+    maxImages,
+  });
 
   return {
     excerptsText: formattedSections.join('\n\n'),
     matchedCount: totalMatches,
     matchedSources,
+    matchedImages,
     usedFallback: false,
   };
 }

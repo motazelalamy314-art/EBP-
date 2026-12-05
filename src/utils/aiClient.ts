@@ -18,6 +18,7 @@ import {
   isEnglishStemSubject,
   isStrictArabicSubject,
   normalizeTeacherChatTurns,
+  sanitizeForeignTokenizerGlitches,
   sanitizeSpokenScript,
   sanitizeStrictArabicOutput,
 } from './studyLogic';
@@ -29,7 +30,11 @@ import {
   splitSourceIntoChunks,
   type ExtractedBranch,
 } from './sourceAnalysis';
-import { extractRelevantSourceExcerpts } from './sourceLookup';
+import {
+  extractRelevantSourceExcerpts,
+  isSafeSourceImageDataUrl,
+  type MatchedSourceImage,
+} from './sourceLookup';
 import {
   USER_EVENTS_PROMPT_HEADER,
   formatUserEventsForPrompt,
@@ -37,7 +42,7 @@ import {
 import {
   dedupeWebsiteCommands,
   describeWebsiteCommandEgyptian,
-  describeWebsiteCommandStandardArabic,
+  describeWebsiteCommandStrictEgyptian,
   extractWebsiteCommandsFromText,
   parseRawToolCallsArray,
   type WebsiteControlCommand,
@@ -118,10 +123,13 @@ export function isStrictArabicPrompt(text: string): boolean {
   if (!text || typeof text !== 'string') return false;
   return (
     text.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION) ||
+    text.includes('ممنوع تماماً استخدام اللغة العربية الفصحى') ||
+    text.includes('ممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية') ||
+    text.includes('يُمنع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية') ||
+    text.includes('يُمنع منعاً باتاً استخدام أي كلمات') ||
+    text.includes('بدون أي كلمات إنجليزية') ||
     text.includes('اللغة العربية الفصحى الخالصة') ||
-    text.includes('الفصحى الواضحة فقط') ||
-    text.includes('يُمنع منعاً باتاً ونهائياً') ||
-    text.includes('يُمنع منعاً باتاً استخدام أي كلمات')
+    text.includes('الفصحى الواضحة فقط')
   );
 }
 
@@ -145,10 +153,10 @@ export function appendUserEventsToSystemPrompt(
 }
 
 const WEBSITE_CONTROL_SYSTEM_RULE =
-  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string}. استدعها فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, calculator, sources, scheduler, notes, settings) أو فتح أداة (مثل الحاسبة calculator أو الجدول scheduler أو غرفة المذاكرة study-room) أو تجهيز/إضافة مهمة مذاكرة (create_task)، واشرحله بالعامية المصرية اللي فتحته.';
+  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, calculator, sources, scheduler, notes, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
 
 const WEBSITE_CONTROL_STRICT_ARABIC_RULE =
-  'ملاحظة للنظام: إذا طلب الطالب الانتقال إلى قسم داخل المنصة أو فتح أداة دراسية أو إضافة مهمة مذاكرة، فنفّذ الطلب وأكّد له ذلك باللغة العربية الفصحى الخالصة فقط دون أي كلمات إنجليزية أو حروف لاتينية.';
+  'ملاحظة للنظام: لو الطالب طلب يفتح قسم جوا المنصة أو أداة مذاكرة أو يضيف مهمة مذاكرة، نفّذ الطلب وأكّدله ده بالعامية المصرية البسيطة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).';
 
 function enforceEgyptianDialectSystemPrompt(
   systemInstruction: string,
@@ -255,7 +263,7 @@ async function callBackendOpenRouterWithTools(params: {
 
   const describeFallbackTool = (cmd: WebsiteControlCommand) =>
     isStrictArabicRequest
-      ? describeWebsiteCommandStandardArabic(cmd)
+      ? describeWebsiteCommandStrictEgyptian(cmd)
       : describeWebsiteCommandEgyptian(cmd);
 
   const rawText = (data?.text || '').trim();
@@ -679,7 +687,7 @@ export async function performOcrOnImages(params: {
 
 أنت محرك القراءة الضوئية الأكاديمي فائق الدقة متخصص في مناهج الصف الأول الثانوي (البكالوريا المصرية - مادة ${subjectNameAr}).
 قواعد الاستخراج:
-1. استخرج كل النصوص العربية المكتوبة في الصور بدقة كاملة باللغة العربية الفصحى كما تظهر في الصفحة دون تلخيص أو حذف أو اختصار، ولا تضف أي كلمات أجنبية أو حروف لاتينية.
+1. استخرج كل النصوص العربية المكتوبة في الصور بدقة كاملة كما تظهر في الصفحة دون تلخيص أو حذف أو اختصار، ولا تضف أي كلمات أجنبية أو حروف لاتينية.
 2. حافظ على العناوين الرئيسية والفرعية وعناوين الوحدات والدروس برموز التنسيق الواضحة (# و ##) لتسهيل تحليل المنهج لاحقاً.
 3. انقل الجداول بتنسيق الجداول المنظمة، وافصل بين كل صفحة أو صورة بعنوان واضح مثل: --- [اسم الصفحة أو الصورة] ---.`
     : `أنت محرك OCR أكاديمي فائق الدقة متخصص في مناهج الصف الأول الثانوي (البكالوريا المصرية - مادة ${subjectNameAr}).
@@ -700,7 +708,9 @@ export async function performOcrOnImages(params: {
       false,
       images.map((i) => i.base64Data)
     );
-    return strictArabic ? sanitizeStrictArabicOutput(extracted) : extracted;
+    return strictArabic
+      ? sanitizeStrictArabicOutput(extracted)
+      : sanitizeForeignTokenizerGlitches(extracted);
   }
 
   const model = resolveEffectiveModel(settings);
@@ -726,7 +736,9 @@ export async function performOcrOnImages(params: {
       systemInstruction: ocrSystemPrompt,
       userContent: contentParts,
     });
-    return strictArabic ? sanitizeStrictArabicOutput(extracted) : extracted;
+    return strictArabic
+      ? sanitizeStrictArabicOutput(extracted)
+      : sanitizeForeignTokenizerGlitches(extracted);
   }
 
   if (shouldUseBackendOpenRouter(settings)) {
@@ -750,7 +762,9 @@ export async function performOcrOnImages(params: {
         { role: 'user', content: contentParts },
       ],
     });
-    return strictArabic ? sanitizeStrictArabicOutput(extracted) : extracted;
+    return strictArabic
+      ? sanitizeStrictArabicOutput(extracted)
+      : sanitizeForeignTokenizerGlitches(extracted);
   }
 
   const apiKey = getRequiredGeminiKey(settings);
@@ -784,15 +798,129 @@ export async function performOcrOnImages(params: {
       }),
   });
 
-  return strictArabic ? sanitizeStrictArabicOutput(result) : result;
+  return strictArabic
+    ? sanitizeStrictArabicOutput(result)
+    : sanitizeForeignTokenizerGlitches(result);
 }
 
-function sanitizeQuestionsForStrictArabic(questions: QuizQuestion[]): QuizQuestion[] {
+function parseDataUrlBase64(dataUrl: string): { mimeType: string; data: string } | null {
+  const match = (dataUrl || '')
+    .trim()
+    .match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) return null;
+  const rawMime = match[1].toLowerCase();
+  return {
+    mimeType: rawMime === 'image/jpg' ? 'image/jpeg' : rawMime,
+    data: match[2],
+  };
+}
+
+function resolveAttachedImages(params: {
+  attachedImages?: MatchedSourceImage[];
+  activeSources?: SourceItem[];
+  lessonTitle?: string;
+  branchTitle?: string;
+  userQuery?: string;
+  strictArabic?: boolean;
+  maxImages?: number;
+}): MatchedSourceImage[] {
+  const maxImages = params.maxImages ?? 4;
+  const direct = Array.isArray(params.attachedImages) ? params.attachedImages : [];
+  let candidates = direct;
+
+  if (candidates.length === 0 && Array.isArray(params.activeSources) && params.activeSources.length > 0) {
+    candidates = extractRelevantSourceExcerpts({
+      activeSources: params.activeSources,
+      lessonTitle: params.lessonTitle,
+      branchTitle: params.branchTitle,
+      userQuery: params.userQuery,
+      maxImages,
+      arabicOnlyLabels: Boolean(params.strictArabic),
+    }).matchedImages;
+  }
+
+  const seen = new Set<string>();
+  const out: MatchedSourceImage[] = [];
+  for (const img of candidates) {
+    if (!img || !isSafeSourceImageDataUrl(img.dataUrl)) continue;
+    const cleanUrl = img.dataUrl.trim();
+    if (seen.has(cleanUrl)) continue;
+    seen.add(cleanUrl);
+    out.push({ ...img, dataUrl: cleanUrl });
+    if (out.length >= maxImages) break;
+  }
+  return out;
+}
+
+function buildOpenAiMultimodalContent(
+  text: string,
+  images: MatchedSourceImage[],
+  strictArabic: boolean
+): string | Array<Record<string, unknown>> {
+  if (!images || images.length === 0) return text;
+  const imageListSummary = images
+    .map((img, i) => {
+      const rawLabel = `${img.sourceTitle} - ${img.label}`.trim();
+      const safeLabel = strictArabic
+        ? sanitizeStrictArabicOutput(rawLabel) || `صورة ${i + 1}`
+        : rawLabel;
+      return `(${i + 1}) ${safeLabel}`;
+    })
+    .join(' | ');
+  const enrichedText = strictArabic
+    ? `${text}\n\nالصور المرفقة من المصادر (${imageListSummary}): استشهد بمحتواها بالعامية المصرية فقط.`
+    : `${text}\n\nالصور المرفقة من المصادر (${imageListSummary}): افحصها بدقة واستشهد بمحتواها في شرحك وإجاباتك.`;
+
+  return [
+    { type: 'text', text: enrichedText },
+    ...images.map((img) => ({
+      type: 'image_url',
+      image_url: { url: img.dataUrl },
+    })),
+  ];
+}
+
+function buildGeminiPartsWithImages(
+  text: string,
+  images: MatchedSourceImage[],
+  strictArabic: boolean
+): GeminiPart[] {
+  if (!images || images.length === 0) {
+    return [{ text }];
+  }
+  const imageParts: GeminiPart[] = [];
+  for (const img of images) {
+    const parsed = parseDataUrlBase64(img.dataUrl);
+    if (parsed) {
+      imageParts.push({ inlineData: parsed });
+    }
+  }
+  if (imageParts.length === 0) {
+    return [{ text }];
+  }
+  const note = strictArabic
+    ? `${text}\n\nاستشهد بمحتوى الصور المرفقة من المصادر بالعامية المصرية فقط.`
+    : `${text}\n\nافحص الصور المرفقة من المصادر بدقة واستشهد بمحتواها في شرحك وإجاباتك.`;
+  return [...imageParts, { text: note }];
+}
+
+function sanitizeQuestionsOutput(
+  questions: QuizQuestion[],
+  strictArabic: boolean
+): QuizQuestion[] {
   return questions.map((q) => ({
     ...q,
-    question: sanitizeStrictArabicOutput(q.question),
-    options: q.options.map((opt) => sanitizeStrictArabicOutput(opt) || 'خيار'),
-    explanation: sanitizeStrictArabicOutput(q.explanation || ''),
+    question: strictArabic
+      ? sanitizeStrictArabicOutput(q.question)
+      : sanitizeForeignTokenizerGlitches(q.question),
+    options: q.options.map((opt) =>
+      strictArabic
+        ? sanitizeStrictArabicOutput(opt) || 'خيار'
+        : sanitizeForeignTokenizerGlitches(opt) || 'خيار'
+    ),
+    explanation: strictArabic
+      ? sanitizeStrictArabicOutput(q.explanation || '')
+      : sanitizeForeignTokenizerGlitches(q.explanation || ''),
   }));
 }
 
@@ -803,15 +931,50 @@ export async function generateStudyContent(params: {
   userPrompt: string;
   subjectId?: SubjectId;
   subjectNameAr?: string;
+  activeSources?: SourceItem[];
+  branchTitle?: string;
+  lessonTitle?: string;
+  userQuery?: string;
+  attachedImages?: MatchedSourceImage[];
 }): Promise<{ text: string; questions?: QuizQuestion[] }> {
-  const { settings, modeId, systemInstruction, userPrompt, subjectId, subjectNameAr } = params;
+  const {
+    settings,
+    modeId,
+    systemInstruction,
+    userPrompt,
+    subjectId,
+    subjectNameAr,
+    activeSources,
+    branchTitle,
+    lessonTitle,
+    userQuery,
+    attachedImages,
+  } = params;
   const strictArabic =
     isStrictArabicSubject(subjectNameAr, subjectId) ||
     isStrictArabicPrompt(systemInstruction);
 
+  const matchedImages =
+    modeId === 'question_bank'
+      ? []
+      : resolveAttachedImages({
+          attachedImages,
+          activeSources,
+          lessonTitle,
+          branchTitle,
+          userQuery,
+          strictArabic,
+          maxImages: 4,
+        });
+  const ollamaImages = matchedImages
+    .map((img) => parseDataUrlBase64(img.dataUrl)?.data)
+    .filter((d): d is string => Boolean(d));
+
   const finalizeStudyText = (raw: string): string => {
     const scripted = modeId === 'script' ? sanitizeSpokenScript(raw) : raw;
-    return strictArabic ? sanitizeStrictArabicOutput(scripted) : scripted;
+    return strictArabic
+      ? sanitizeStrictArabicOutput(scripted)
+      : sanitizeForeignTokenizerGlitches(scripted);
   };
 
   if (settings.provider === 'ollama') {
@@ -844,11 +1007,16 @@ export async function generateStudyContent(params: {
           explanation: q.explanation || '',
         };
       });
-      const questions = strictArabic ? sanitizeQuestionsForStrictArabic(rawMapped) : rawMapped;
-      return { text: '', questions };
+      return { text: '', questions: sanitizeQuestionsOutput(rawMapped, strictArabic) };
     }
 
-    const text = await callOllamaChat(settings, systemInstruction, userPrompt, false);
+    const text = await callOllamaChat(
+      settings,
+      systemInstruction,
+      userPrompt,
+      false,
+      ollamaImages.length > 0 ? ollamaImages : undefined
+    );
     return { text: finalizeStudyText(text) };
   }
 
@@ -885,8 +1053,7 @@ export async function generateStudyContent(params: {
           explanation: q.explanation || '',
         };
       });
-      const questions = strictArabic ? sanitizeQuestionsForStrictArabic(rawMapped) : rawMapped;
-      return { text: '', questions };
+      return { text: '', questions: sanitizeQuestionsOutput(rawMapped, strictArabic) };
     }
 
     const text = await callOpenAiCompatible({
@@ -894,7 +1061,7 @@ export async function generateStudyContent(params: {
       apiKey: settings.openAiApiKey || '',
       model,
       systemInstruction,
-      userContent: userPrompt,
+      userContent: buildOpenAiMultimodalContent(userPrompt, matchedImages, strictArabic),
     });
     return { text: finalizeStudyText(text) };
   }
@@ -913,7 +1080,7 @@ export async function generateStudyContent(params: {
               {
                 role: 'user',
                 content: strictArabic
-                  ? `${instruction}\n\nالتزم بإرجاع الأسئلة والاختيارات الأربعة والتفسيرات باللغة العربية الفصحى الخالصة فقط دون أي كلمات أجنبية أو حروف لاتينية، في كائن JSON:\n{"questions":[{"question":"نص السؤال","options":["أ","ب","ج","د"],"correctIndex":0,"difficulty":"easy","explanation":"تفسير قصير"}]}`
+                  ? `${instruction}\n\nالتزم بإرجاع الأسئلة والاختيارات الأربعة والتفسيرات بالعامية المصرية الواضحة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية)، في كائن JSON:\n{"questions":[{"question":"نص السؤال","options":["أ","ب","ج","د"],"correctIndex":0,"difficulty":"easy","explanation":"تفسير قصير"}]}`
                   : `${instruction}\n\nأعد JSON فقط على الشكل التالي:\n{"questions":[{"question":"نص السؤال","options":["أ","ب","ج","د"],"correctIndex":0,"difficulty":"easy","explanation":"تفسير قصير"}]}`,
               },
             ],
@@ -957,15 +1124,17 @@ export async function generateStudyContent(params: {
           explanation: q.explanation || '',
         };
       });
-      const questions = strictArabic ? sanitizeQuestionsForStrictArabic(rawMapped) : rawMapped;
-      return { text: '', questions };
+      return { text: '', questions: sanitizeQuestionsOutput(rawMapped, strictArabic) };
     }
 
     const text = await callBackendOpenRouter({
       model: backendModel,
       messages: [
         { role: 'system', content: systemInstruction },
-        { role: 'user', content: userPrompt },
+        {
+          role: 'user',
+          content: buildOpenAiMultimodalContent(userPrompt, matchedImages, strictArabic),
+        },
       ],
     });
     return { text: finalizeStudyText(text) };
@@ -1060,9 +1229,8 @@ export async function generateStudyContent(params: {
         explanation: q.explanation || '',
       };
     });
-    const questions = strictArabic ? sanitizeQuestionsForStrictArabic(rawMapped) : rawMapped;
 
-    return { text: '', questions };
+    return { text: '', questions: sanitizeQuestionsOutput(rawMapped, strictArabic) };
   }
 
   const { result: rawText } = await callGeminiWithDirectFallback({
@@ -1075,7 +1243,7 @@ export async function generateStudyContent(params: {
         apiKey,
         model: activeModel,
         systemInstruction,
-        parts: [{ text: userPrompt }],
+        parts: buildGeminiPartsWithImages(userPrompt, matchedImages, strictArabic),
         thinkingLevel:
           activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
             ? 'LOW'
@@ -1116,6 +1284,7 @@ export async function generateLessonVerificationQuiz(params: {
     lessonTitle,
     branchTitle,
     maxTotalChars: 20000,
+    maxImages: 4,
     arabicOnlyLabels: strictArabic,
   });
 
@@ -1126,12 +1295,13 @@ export async function generateLessonVerificationQuiz(params: {
     lessonTitle,
     activeSources,
     excerptsText: lookup.excerptsText,
+    matchedImagesCount: lookup.matchedImages.length,
     languageSchoolMode,
   });
 
   const userPrompt = strictArabic
-    ? `أنشئ الآن 20 سؤال اختيار من متعدد بالضبط (10 أسئلة سهلة للتذكر والفهم المباشر، 6 أسئلة متوسطة للتطبيق والتحليل، 4 أسئلة صعبة للتفكير النقدي والاستنتاج) لاجتياز درس "${lessonTitle}" (${branchTitle} - ${subjectNameAr}). أعد الإخراج في البنية المطلوبة فقط باللغة العربية الفصحى.`
-    : `أنشئ الآن 20 سؤال اختيار من متعدد بالضبط (10 سهل "easy"، 6 متوسط "medium"، 4 صعب "hard") لاجتياز درس "${lessonTitle}" (${branchTitle} - ${subjectNameAr}). أعد JSON فقط بالشكل المطلوب.`;
+    ? `اعمل دلوقتي 20 سؤال اختيار من متعدد بالضبط (10 أسئلة سهلة للتذكر والفهم المباشر، 6 أسئلة متوسطة للتطبيق والتحليل، 4 أسئلة صعبة للتفكير النقدي والاستنتاج) لاجتياز درس "${lessonTitle}" (${branchTitle} - ${subjectNameAr}). أعد الإخراج في البنية المطلوبة فقط بالعامية المصرية البسيطة بدون فصحى وبدون أي كلمات إنجليزية أو حروف لاتينية.`
+    : `أنشئ الآن 20 سؤال اختيار من متعدد بالضبط (10 سهل "easy"، 6 متوسط "medium"، 4 صعب "hard") لاجتياز درس "${lessonTitle}" (${branchTitle} - ${subjectNameAr}) بالاعتماد على المصادر والصور المرفقة. أعد JSON فقط بالشكل المطلوب.`;
 
   type RawQuizPayload = {
     questions?: Array<{
@@ -1144,13 +1314,18 @@ export async function generateLessonVerificationQuiz(params: {
   };
 
   let rawQuestions: NonNullable<RawQuizPayload['questions']> = [];
+  const ollamaQuizImages = lookup.matchedImages
+    .map((img) => parseDataUrlBase64(img.dataUrl)?.data)
+    .filter((d): d is string => Boolean(d));
+  const quizTextWithSchema = `${userPrompt}\n{"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]}`;
 
   if (settings.provider === 'ollama') {
     const raw = await callOllamaChat(
       settings,
       systemInstruction,
-      `${userPrompt}\n{"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]}`,
-      true
+      quizTextWithSchema,
+      true,
+      ollamaQuizImages.length > 0 ? ollamaQuizImages : undefined
     );
     const parsed = safeParseAiJson<RawQuizPayload>(raw, { questions: [] });
     rawQuestions = parsed.questions || [];
@@ -1161,7 +1336,11 @@ export async function generateLessonVerificationQuiz(params: {
       apiKey: settings.openAiApiKey || '',
       model,
       systemInstruction,
-      userContent: `${userPrompt}\n{"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]}`,
+      userContent: buildOpenAiMultimodalContent(
+        quizTextWithSchema,
+        lookup.matchedImages,
+        strictArabic
+      ),
       jsonMode: true,
     });
     const parsed = safeParseAiJson<RawQuizPayload>(raw, { questions: [] });
@@ -1174,7 +1353,11 @@ export async function generateLessonVerificationQuiz(params: {
         { role: 'system', content: systemInstruction },
         {
           role: 'user',
-          content: `${userPrompt}\n{"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"difficulty":"easy","explanation":"..."}]}`,
+          content: buildOpenAiMultimodalContent(
+            quizTextWithSchema,
+            lookup.matchedImages,
+            strictArabic
+          ),
         },
       ],
     });
@@ -1217,7 +1400,11 @@ export async function generateLessonVerificationQuiz(params: {
           apiKey,
           model: activeModel,
           systemInstruction,
-          parts: [{ text: userPrompt }],
+          parts: buildGeminiPartsWithImages(
+            userPrompt,
+            lookup.matchedImages,
+            strictArabic
+          ),
           responseMimeType: 'application/json',
           responseSchema: quizSchema,
           thinkingLevel:
@@ -1261,9 +1448,7 @@ export async function generateLessonVerificationQuiz(params: {
       };
     });
 
-  const questions = strictArabic
-    ? sanitizeQuestionsForStrictArabic(rawQuestionsMapped)
-    : rawQuestionsMapped;
+  const questions = sanitizeQuestionsOutput(rawQuestionsMapped, strictArabic);
 
   if (questions.length === 0) {
     throw new Error('لم يتمكن الذكاء الاصطناعي من توليد أسئلة اختبار الإتمام. حاول مرة أخرى.');
@@ -1355,7 +1540,7 @@ export async function extractCurriculumFromSources(params: {
     const ollamaSystem = strictArabic
       ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}
 
-أنت محلل فهرس صارم. استخرج فقط الفروع والوحدات الرئيسية العليا كما وردت في فهرس المصدر دون تقسيم العناوين الفرعية أو التدريبات أو المراجعات إلى فروع مستقلة، وضع الدروس بدقة تحت فرعها الأب وبنفس الترتيب. اكتب جميع النصوص والعناوين والملخص والتوصيات والمفاهيم باللغة العربية الفصحى الخالصة فقط دون أي كلمات أجنبية، وأعد البنية المطلوبة: {"summary":"ملخص تحليلي موجز للمصدر","coverageAssessment":"تقييم التغطية","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["درس 1","درس 2"]}]}.`
+أنت محلل فهرس صارم. استخرج فقط الفروع والوحدات الرئيسية العليا كما وردت في فهرس المصدر دون تقسيم العناوين الفرعية أو التدريبات أو المراجعات إلى فروع مستقلة، وضع الدروس بدقة تحت فرعها الأب وبنفس الترتيب. اكتب كل العناوين والملخص والتوصيات والمفاهيم بالعامية المصرية الواضحة فقط (ممنوع الفصحى وممنوع أي كلمات أجنبية)، وأعد البنية المطلوبة: {"summary":"ملخص تحليلي موجز للمصدر","coverageAssessment":"تقييم التغطية","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["درس 1","درس 2"]}]}.`
       : `أنت محلل فهرس صارم (Strict TOC Parser). استخرج فقط الفروع/الوحدات الرئيسية العليا كما وردت في فهرس المصدر دون تقسيم العناوين الفرعية أو التدريبات أو المراجعات إلى فروع مستقلة، وضع الدروس بدقة تحت فرعها الأب وبنفس الترتيب. أعد JSON فقط بهذا الشكل: {"summary":"ملخص تحليلي موجز للمصدر","coverageAssessment":"تقييم التغطية","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["درس 1","درس 2"]}]}. ${requireEnglishTitles ? 'All branch titles and lesson names MUST be in academic English only.' : ''}`;
 
     const raw = await callOllamaChat(
@@ -1406,7 +1591,7 @@ export async function extractCurriculumFromSources(params: {
   const nonGeminiParserSystem = strictArabic
     ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}
 
-أنت محلل فهرس صارم لمناهج البكالوريا المصرية. التزم حصرياً بالفروع أو الوحدات الرئيسية العليا الواردة في فهرس المصدر فقط، ولا تقسم الموضوعات الفرعية أو التدريبات أو المراجعات إلى فروع جديدة. ضع كل درس تحت فرعه الأب الدقيق بنفس العنوان والترتيب الأصلي. التزم التزاماً مطلقاً بأن تكون كل القيم النصية للملخص والمفاهيم والتوصيات وعناوين الفروع والدروس باللغة العربية الفصحى الخالصة فقط دون أي كلمات إنجليزية أو حروف لاتينية، وأعد البنية التالية: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`
+أنت محلل فهرس صارم لمناهج البكالوريا المصرية. التزم حصرياً بالفروع أو الوحدات الرئيسية العليا الواردة في فهرس المصدر فقط، ولا تقسم الموضوعات الفرعية أو التدريبات أو المراجعات إلى فروع جديدة. ضع كل درس تحت فرعه الأب الدقيق بنفس العنوان والترتيب الأصلي. التزم التزاماً مطلقاً بأن تكون كل القيم النصية للملخص والمفاهيم والتوصيات وعناوين الفروع والدروس بالعامية المصرية الواضحة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية)، وأعد البنية التالية: {"summary":"ملخص تحليلي دقيق","coverageAssessment":"تقييم تغطية المصدر","keyConcepts":["مفهوم 1"],"studyRecommendations":["توصية 1"],"branches":[{"title":"اسم الفرع","lessons":["اسم الدرس 1","اسم الدرس 2"]}]}`
     : (() => {
         const englishRule = requireEnglishTitles
           ? 'CRITICAL: All branches[].title and branches[].lessons[] MUST be strictly in English (academic Language Schools terminology, never Arabic).'
@@ -1496,7 +1681,7 @@ export async function extractCurriculumFromSources(params: {
     const apiKey = getRequiredGeminiKey(settings);
     const branchTitleDesc = requireEnglishTitles
       ? 'Exact top-level Branch or Unit title from the source Table of Contents strictly in English (e.g., "Unit 1: Algebra & Equations", "Trigonometry", "Aquatic Ecosystem", "Python Fundamentals"). Never create top-level branches from sub-topics, exercises, or revisions.'
-      : 'عنوان الفرع أو الوحدة الرئيسية العليا فقط كما وردت في فهرس المصدر بدون أرقام صفحات، ودون تحويل العناوين الفرعية أو التمارين أو المراجعات إلى فروع مستقلة باللغة العربية الفصحى';
+      : 'عنوان الفرع أو الوحدة الرئيسية العليا فقط كما وردت في فهرس المصدر بدون أرقام صفحات، ودون تحويل العناوين الفرعية أو التمارين أو المراجعات إلى فروع مستقلة بالعربية';
     const lessonDesc = requireEnglishTitles
       ? 'Exact ordered list of individual lessons/topics belonging strictly under this parent branch in English (preserving original order, without page numbers).'
       : 'قائمة الدروس أو الموضوعات الفردية التابعة بدقة لهذا الفرع الأب كما وردت في المصدر وبنفس ترتيبها وعناوينها الدقيقة بدون أرقام صفحات';
@@ -1551,8 +1736,8 @@ export async function extractCurriculumFromSources(params: {
 التزم حرفياً بالتالي:
 1. استخرج فقط الفروع أو الوحدات الرئيسية العليا المذكورة صراحةً في فهرس المصدر أو عناوين الوحدات الكبرى. إذا احتوى المصدر على أربع وحدات مثلاً، فأرجع تلك الفروع الأربع فقط دون زيادة.
 2. يُمنع منعاً باتاً تقسيم الموضوعات الفرعية أو التدريبات أو المراجعات أو العناوين الثانوية إلى فروع رئيسية جديدة.
-3. ضع جميع الدروس بدقة تحت فرعها الأب الصحيح مع الحفاظ على عناوينها باللغة العربية الفصحى الخالصة وبنفس ترتيبها الأصلي في المصدر دون اختراع أو حذف.
-4. يُمنع منعاً باتاً كتابة أي كلمة إنجليزية أو حرف لاتيني في الملخص أو المفاهيم أو التوصيات أو الفروع أو الدروس.`
+3. ضع جميع الدروس بدقة تحت فرعها الأب الصحيح مع الحفاظ على عناوينها بالعامية المصرية وبنفس ترتيبها الأصلي في المصدر دون اختراع أو حذف.
+4. يُمنع منعاً باتاً كتابة أي كلمة إنجليزية أو حرف لاتيني في الملخص أو المفاهيم أو التوصيات أو الفروع أو الدروس، واكتبها بالعامية المصرية الواضحة بدون فصحى.`
       : requireEnglishTitles
         ? `أنت محلل فهرس صارم (Strict Table-of-Contents Parser) لمناهج البكالوريا المصرية (مدارس اللغات - Language Schools) ولست مبدعاً لتقسيمات جديدة.
 التزم حرفياً بالتالي:
@@ -1722,7 +1907,7 @@ export async function generateSmartSchedule(params: {
     subjectsSummary.length > 0 &&
     subjectsSummary.every((s) => isStrictArabicSubject(s.nameAr, s.id));
   const strictArabicScheduleRule = hasAnyStrictArabic
-    ? '\n- لمواد (الفلسفة والمنطق، اللغة العربية، التاريخ، التربية الدينية): يُمنع منعاً باتاً كتابة أي كلمات إنجليزية أو حروف لاتينية داخل أسماء الفروع أو الدروس أو الملاحظات أو عناوين الأيام الخاصة بها؛ اكتبها باللغة العربية الفصحى الخالصة فقط.'
+    ? '\n- لمواد (الفلسفة والمنطق، اللغة العربية، التاريخ، التربية الدينية): يُمنع منعاً باتاً كتابة أي كلمات إنجليزية أو حروف لاتينية داخل أسماء الفروع أو الدروس أو الملاحظات أو عناوين الأيام الخاصة بها؛ اكتبها بالعامية المصرية البسيطة الخالصة فقط بدون فصحى.'
     : '';
 
   if (settings.provider === 'ollama') {
@@ -1731,7 +1916,7 @@ export async function generateSmartSchedule(params: {
         ? 'For math, science, and programming subjects, write branchTitle and lessonTitle strictly in English.'
         : '';
     const ollamaSys = allStrictArabic
-      ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\nأعد البنية المطلوبة لليوم والمهام باللغة العربية الفصحى الخالصة في النصوص الظاهرة: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"...","tasks":[{"subjectId":"arabic","branchTitle":"...","lessonTitle":"...","modeId":"detailed","durationMinutes":45,"notes":"..."}]}]}.`
+      ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\nأعد البنية المطلوبة لليوم والمهام بالعامية المصرية البسيطة الخالصة في النصوص الظاهرة: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"...","tasks":[{"subjectId":"arabic","branchTitle":"...","lessonTitle":"...","modeId":"detailed","durationMinutes":45,"notes":"..."}]}]}.`
       : `أعد JSON فقط: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"...","tasks":[{"subjectId":"...","branchTitle":"...","lessonTitle":"...","modeId":"...","durationMinutes":45,"notes":"..."}]}]}. subjectId من: ${validSubs}. modeId من: ${validModesList}. ${stemNote}`;
     const raw = await callOllamaChat(
       settings,
@@ -1764,7 +1949,7 @@ ${englishStemNote}${strictArabicScheduleRule}
 - لا تتجاوز مدة المهام اليومية الإجمالية (${dailyHours * 60} دقيقة) في اليوم الواحد.`;
 
     const jsonScheduleSystem = allStrictArabic
-      ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\nأعد كائن JSON منظم باللغة العربية الفصحى الخالصة لكل النصوص الظاهرة (عناوين الأيام، الفروع، الدروس، والملاحظات) بهذا الشكل: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"عنوان اليوم","tasks":[{"subjectId":"arabic","branchTitle":"النحو","lessonTitle":"الدرس","modeId":"detailed","durationMinutes":45,"notes":"ملاحظة"}]}]}`
+      ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\nأعد كائن JSON منظم بالعامية المصرية البسيطة الخالصة لكل النصوص الظاهرة (عناوين الأيام، الفروع، الدروس، والملاحظات) بدون فصحى بهذا الشكل: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"عنوان اليوم","tasks":[{"subjectId":"arabic","branchTitle":"النحو","lessonTitle":"الدرس","modeId":"detailed","durationMinutes":45,"notes":"ملاحظة"}]}]}`
       : 'أعد JSON فقط بهذا الشكل: {"days":[{"dayIndex":1,"dateLabel":"اليوم 1","focusTheme":"عنوان اليوم","tasks":[{"subjectId":"arabic","branchTitle":"النحو","lessonTitle":"الدرس","modeId":"detailed","durationMinutes":45,"notes":"ملاحظة"}]}]}';
 
     if (settings.provider === 'openai_compatible') {
@@ -1844,7 +2029,7 @@ ${englishStemNote}${strictArabicScheduleRule}
             apiKey,
             model: activeModel,
             systemInstruction: allStrictArabic
-              ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\nأنت مخطط دراسي خبير لطلاب البكالوريا المصرية. أنشئ جدولاً عملياً منظماً وموزوناً بالأوقات والأوضاع التسعة باللغة العربية الفصحى الخالصة فقط دون أي كلمات إنجليزية.`
+              ? `${STRICT_ARABIC_SYSTEM_INSTRUCTION}\nأنت مخطط دراسي خبير لطلاب البكالوريا المصرية. أنشئ جدولاً عملياً منظماً وموزوناً بالأوقات والأوضاع التسعة بالعامية المصرية البسيطة الخالصة فقط بدون فصحى وبدون أي كلمات إنجليزية.`
               : 'أنت مخطط دراسي خبير لطلاب البكالوريا المصرية. أنشئ جدولاً عملياً منظماً وموزوناً بالأوقات والأوضاع التسعة.',
             parts: [{ text: prompt }],
             responseMimeType: 'application/json',
@@ -1909,8 +2094,18 @@ export async function sendTeacherChatTurn(params: {
   settings: AppSettings;
   systemInstruction: string;
   messages: Array<{ role: 'user' | 'model'; content: string }>;
+  activeSources?: SourceItem[];
+  branchTitle?: string;
+  lessonTitle?: string;
 }): Promise<TeacherChatTurnResult> {
-  const { settings, systemInstruction, messages } = params;
+  const {
+    settings,
+    systemInstruction,
+    messages,
+    activeSources,
+    branchTitle,
+    lessonTitle,
+  } = params;
   const turns = normalizeTeacherChatTurns(messages);
   if (turns.length === 0) {
     throw new Error('يرجى كتابة سؤالك أو رسالتك أولاً.');
@@ -1922,6 +2117,23 @@ export async function sendTeacherChatTurn(params: {
   );
   const strictArabic = isStrictArabicPrompt(effectiveSystemInstruction);
 
+  const lastUserIdx = turns.reduce(
+    (acc, t, idx) => (t.role === 'user' ? idx : acc),
+    -1
+  );
+  const latestUserQuery = lastUserIdx >= 0 ? turns[lastUserIdx].content : '';
+  const matchedImages = resolveAttachedImages({
+    activeSources,
+    lessonTitle,
+    branchTitle,
+    userQuery: latestUserQuery,
+    strictArabic,
+    maxImages: 4,
+  });
+  const ollamaLastUserImages = matchedImages
+    .map((img) => parseDataUrlBase64(img.dataUrl)?.data)
+    .filter((d): d is string => Boolean(d));
+
   const finalizeTeacherText = (
     rawClean: string,
     commands: WebsiteControlCommand[],
@@ -1931,14 +2143,16 @@ export async function sendTeacherChatTurn(params: {
       rawClean ||
       (commands.length > 0
         ? strictArabic
-          ? describeWebsiteCommandStandardArabic(commands[0])
+          ? describeWebsiteCommandStrictEgyptian(commands[0])
           : describeWebsiteCommandEgyptian(commands[0])
         : rawOriginal);
-    if (!strictArabic) return candidate;
+    if (!strictArabic) {
+      return sanitizeForeignTokenizerGlitches(candidate);
+    }
     const sanitized = sanitizeStrictArabicOutput(candidate);
     if (sanitized) return sanitized;
     return commands.length > 0
-      ? describeWebsiteCommandStandardArabic(commands[0])
+      ? describeWebsiteCommandStrictEgyptian(commands[0])
       : candidate;
   };
 
@@ -1957,9 +2171,12 @@ export async function sendTeacherChatTurn(params: {
         },
         messages: [
           { role: 'system', content: effectiveSystemInstruction },
-          ...turns.map((t) => ({
+          ...turns.map((t, idx) => ({
             role: t.role === 'model' ? 'assistant' : 'user',
             content: t.content,
+            ...(idx === lastUserIdx && ollamaLastUserImages.length > 0
+              ? { images: ollamaLastUserImages }
+              : {}),
           })),
         ],
       }),
@@ -1997,9 +2214,12 @@ export async function sendTeacherChatTurn(params: {
         top_p: DEFAULT_CHAT_TOP_P,
         messages: [
           { role: 'system', content: effectiveSystemInstruction },
-          ...turns.map((t) => ({
+          ...turns.map((t, idx) => ({
             role: t.role === 'model' ? 'assistant' : 'user',
-            content: t.content,
+            content:
+              idx === lastUserIdx && matchedImages.length > 0
+                ? buildOpenAiMultimodalContent(t.content, matchedImages, strictArabic)
+                : t.content,
           })),
         ],
       }),
@@ -2030,13 +2250,15 @@ export async function sendTeacherChatTurn(params: {
       enableWebsiteControl: true,
       messages: [
         { role: 'system', content: effectiveSystemInstruction },
-        ...turns.map((t) => ({
+        ...turns.map((t, idx) => ({
           role: (t.role === 'model' ? 'assistant' : 'user') as 'assistant' | 'user',
-          content: t.content,
+          content:
+            idx === lastUserIdx && matchedImages.length > 0
+              ? buildOpenAiMultimodalContent(t.content, matchedImages, strictArabic)
+              : t.content,
         })),
       ],
     });
-    if (!strictArabic) return backendResult;
     return {
       ...backendResult,
       text: finalizeTeacherText(
@@ -2048,9 +2270,12 @@ export async function sendTeacherChatTurn(params: {
   }
 
   const apiKey = getRequiredGeminiKey(settings);
-  const contents = turns.map((t) => ({
+  const contents = turns.map((t, idx) => ({
     role: t.role,
-    parts: [{ text: t.content }],
+    parts:
+      idx === lastUserIdx && matchedImages.length > 0
+        ? buildGeminiPartsWithImages(t.content, matchedImages, strictArabic)
+        : [{ text: t.content }],
   }));
 
   const { result } = await callGeminiWithDirectFallback({

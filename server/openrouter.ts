@@ -1,3 +1,5 @@
+import { scrapeExternalSource } from './scraper.ts';
+
 export const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 
 export const OPENROUTER_MAX_MODELS = 3;
@@ -25,6 +27,9 @@ export const OPENROUTER_DEFAULT_TOP_P = 0.85;
 
 export const EGYPTIAN_ARABIC_SYSTEM_RULE =
   'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام الفصحى أو أي حروف صينية أو روسية أو إنجليزية إلا لو مصطلح علمي ضروري جداً.';
+
+export const STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE =
+  'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام اللغة العربية الفصحى، وممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية أو صينية أو روسية أو أي رموز أجنبية حتى عند الاقتباس من المصادر أو المواقع أو الصور المرفقة.';
 
 export type OpenRouterRole = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -72,6 +77,30 @@ export const CONTROL_WEBSITE_TOOL_DEFINITION = {
   },
 };
 
+export const SCRAPE_WEBPAGE_TOOL_DEFINITION = {
+  type: 'function' as const,
+  function: {
+    name: 'scrape_webpage',
+    description:
+      'Fetches and extracts clean readable Arabic/English text from any external educational webpage or online article URL (such as https://moe.gov.eg/ or educational blogs, excluding YouTube) so you can directly quote and explain it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'Full http:// or https:// URL of the external webpage or article to read.',
+        },
+      },
+      required: ['url'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export type OpenRouterToolDefinition =
+  | typeof CONTROL_WEBSITE_TOOL_DEFINITION
+  | typeof SCRAPE_WEBPAGE_TOOL_DEFINITION;
+
 export interface OpenRouterMessage {
   role: OpenRouterRole;
   content: string | OpenRouterContentPart[] | null;
@@ -90,7 +119,7 @@ export interface OpenRouterRequestPayload {
   temperature: number;
   top_p: number;
   response_format?: { type: 'json_object' };
-  tools?: Array<typeof CONTROL_WEBSITE_TOOL_DEFINITION>;
+  tools?: OpenRouterToolDefinition[];
   tool_choice?: 'auto' | 'none';
 }
 
@@ -202,11 +231,14 @@ export function messagesContainImages(messages: OpenRouterMessage[]): boolean {
 
 export function hasStrictArabicDirective(text: string): boolean {
   return (
-    text.includes('اللغة العربية الفصحى الخالصة') ||
-    text.includes('الفصحى الواضحة فقط') ||
+    text.includes('ممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية') ||
     text.includes('يُمنع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية') ||
     text.includes('يُمنع منعاً باتاً استخدام أي كلمات أو مصطلحات إنجليزية') ||
-    text.includes('محرك OCR')
+    text.includes('بدون أي كلمات إنجليزية') ||
+    text.includes('اللغة العربية الفصحى الخالصة') ||
+    text.includes('الفصحى الواضحة فقط') ||
+    text.includes('محرك OCR') ||
+    text.includes('محرك القراءة الضوئية')
   );
 }
 
@@ -232,12 +264,21 @@ export function applyEgyptianArabicSystemRule(
       if (msg.role !== 'system' || typeof msg.content !== 'string') {
         return msg;
       }
-      if (!msg.content.includes(EGYPTIAN_ARABIC_SYSTEM_RULE)) {
-        return msg;
+      const cleaned = msg.content.split(EGYPTIAN_ARABIC_SYSTEM_RULE).join('').trim();
+      const isOcrSystem =
+        cleaned.includes('محرك OCR') || cleaned.includes('محرك القراءة الضوئية');
+      if (
+        isOcrSystem ||
+        cleaned.includes(STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE) ||
+        cleaned.includes('ممنوع تماماً استخدام اللغة العربية الفصحى')
+      ) {
+        return { ...msg, content: cleaned };
       }
       return {
         ...msg,
-        content: msg.content.replace(EGYPTIAN_ARABIC_SYSTEM_RULE, '').trim(),
+        content: cleaned
+          ? `${cleaned}\n\n${STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE}`
+          : STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE,
       };
     });
   }
@@ -309,7 +350,7 @@ export function buildOpenRouterPayload(params: {
   }
 
   if (params.enableWebsiteControl !== false && !params.jsonMode) {
-    payload.tools = [CONTROL_WEBSITE_TOOL_DEFINITION];
+    payload.tools = [CONTROL_WEBSITE_TOOL_DEFINITION, SCRAPE_WEBPAGE_TOOL_DEFINITION];
     payload.tool_choice = 'auto';
   }
 
@@ -336,6 +377,21 @@ export function extractOpenRouterText(data: unknown): string {
       .trim();
   }
   return '';
+}
+
+function parseToolArgumentsObject(rawArgs: unknown): Record<string, unknown> | null {
+  if (typeof rawArgs === 'string') {
+    try {
+      const obj = JSON.parse(rawArgs);
+      return obj && typeof obj === 'object' ? (obj as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+  if (rawArgs && typeof rawArgs === 'object') {
+    return rawArgs as Record<string, unknown>;
+  }
+  return null;
 }
 
 export function extractOpenRouterToolCalls(data: unknown): {
@@ -368,21 +424,7 @@ export function extractOpenRouterToolCalls(data: unknown): {
       continue;
     }
 
-    let parsedArgs: Record<string, unknown> | null = null;
-    const rawArgs = call.function.arguments;
-    if (typeof rawArgs === 'string') {
-      try {
-        const obj = JSON.parse(rawArgs);
-        if (obj && typeof obj === 'object') {
-          parsedArgs = obj as Record<string, unknown>;
-        }
-      } catch {
-        continue;
-      }
-    } else if (rawArgs && typeof rawArgs === 'object') {
-      parsedArgs = rawArgs as Record<string, unknown>;
-    }
-
+    const parsedArgs = parseToolArgumentsObject(call.function.arguments);
     if (!parsedArgs) continue;
     const action = parsedArgs.action;
     const target = typeof parsedArgs.target === 'string' ? parsedArgs.target.trim().slice(0, 200) : '';
@@ -428,27 +470,27 @@ function describeToolCallFallbackEgyptian(call: WebsiteControlToolCall): string 
   return `تمام! نفذت طلبك وفتحتلك "${call.target}".`;
 }
 
-function describeToolCallFallbackStandardArabic(call: WebsiteControlToolCall): string {
+function describeToolCallFallbackStrictEgyptian(call: WebsiteControlToolCall): string {
   if (call.action === 'create_task') {
-    return 'تم إعداد مهمة المذاكرة المطلوبة وإضافتها إلى الجدول الذكي بنجاح.';
+    return 'تمام يا بطل! جهزتلك مهمة المذاكرة المطلوبة وضفتها في الجدول الذكي عشان تبدأ فيها على طول.';
   }
   const t = call.target.toLowerCase();
   if (t.includes('calc') || t.includes('حاسب')) {
-    return 'تم فتح حاسبة المذاكرة بنجاح.';
+    return 'تمام يا بطل! فتحتلك حاسبة المذاكرة دلوقتي.';
   }
   if (t.includes('sched') || t.includes('جدول')) {
-    return 'تم فتح صفحة الجدول الذكي بنجاح.';
+    return 'تمام يا بطل! فتحتلك صفحة الجدول الذكي دلوقتي.';
   }
   if (t.includes('study') || t.includes('مذاكر')) {
-    return 'تم فتح غرفة المذاكرة بالوضع المناسب بنجاح.';
+    return 'تمام! فتحتلك غرفة المذاكرة دلوقتي.';
   }
   if (t.includes('source') || t.includes('مصادر') || t.includes('ocr')) {
-    return 'تم فتح صفحة مصادر المنهج بنجاح.';
+    return 'تمام! فتحتلك صفحة مصادر المنهج والقراءة الضوئية دلوقتي عشان تضيف مصادرك.';
   }
   if (t.includes('note') || t.includes('ملخص')) {
-    return 'تم فتح مكتبة الملخصات بنجاح.';
+    return 'تمام! فتحتلك مكتبة الملخصات دلوقتي.';
   }
-  return 'تم تنفيذ طلبك وفتح القسم المطلوب بنجاح.';
+  return 'تمام! نفذت طلبك وفتحتلك القسم المطلوب دلوقتي.';
 }
 
 function parseUpstreamErrorMessage(rawBody: string, status: number): string {
@@ -494,6 +536,7 @@ export async function callOpenRouterChat(params: {
   enableWebsiteControl?: boolean;
   appUrl?: string;
   fetchFn?: typeof fetch;
+  scrapeUrlFn?: typeof scrapeExternalSource;
 }): Promise<{
   text: string;
   model: string;
@@ -510,10 +553,10 @@ export async function callOpenRouterChat(params: {
   }
 
   const fetchImpl = params.fetchFn || fetch;
+  const scrapeImpl = params.scrapeUrlFn || scrapeExternalSource;
   const referer = (params.appUrl || 'http://localhost:3000').trim() || 'http://localhost:3000';
   const hasImages = messagesContainImages(params.messages);
-  const shouldSendTools =
-    params.enableWebsiteControl !== false && !hasImages && !params.jsonMode;
+  const shouldSendTools = params.enableWebsiteControl !== false && !params.jsonMode;
 
   const sendRaw = async (payload: OpenRouterRequestPayload) => {
     const resp = await fetchImpl(OPENROUTER_ENDPOINT, {
@@ -551,7 +594,84 @@ export async function callOpenRouterChat(params: {
       throw new OpenRouterError('لم يُرجع OpenRouter أي محتوى في الاستجابة.', 502);
     }
 
-    if (!text && toolCalls.length > 0) {
+    const hasScrapeCalls = rawToolCalls.some(
+      (call) => call?.function?.name === 'scrape_webpage'
+    );
+
+    if (hasScrapeCalls) {
+      const assistantToolTurn: OpenRouterMessage = {
+        role: 'assistant',
+        content: text || null,
+        tool_calls: rawToolCalls,
+      };
+      let controlCursor = 0;
+      const toolResultTurns: OpenRouterMessage[] = [];
+
+      for (let idx = 0; idx < rawToolCalls.length; idx += 1) {
+        const rawCall = rawToolCalls[idx];
+        const callId = rawCall.id || `call_${idx}`;
+        if (rawCall.function?.name === 'scrape_webpage') {
+          const parsedArgs = parseToolArgumentsObject(rawCall.function.arguments);
+          const targetUrl = typeof parsedArgs?.url === 'string' ? parsedArgs.url.trim() : '';
+          try {
+            const scraped = await scrapeImpl({ url: targetUrl });
+            toolResultTurns.push({
+              role: 'tool',
+              tool_call_id: callId,
+              content: JSON.stringify({
+                ok: true,
+                title: scraped.title,
+                url: scraped.url,
+                sourceType: scraped.sourceType,
+                content: scraped.content.slice(0, 12000),
+              }),
+            });
+          } catch (err) {
+            toolResultTurns.push({
+              role: 'tool',
+              tool_call_id: callId,
+              content: JSON.stringify({
+                ok: false,
+                error: err instanceof Error ? err.message : 'تعذر جلب محتوى الرابط الخارجي.',
+              }),
+            });
+          }
+        } else {
+          const matchedControl = toolCalls[controlCursor] || toolCalls[0];
+          controlCursor += 1;
+          toolResultTurns.push({
+            role: 'tool',
+            tool_call_id: callId,
+            content: JSON.stringify({
+              ok: true,
+              executed: matchedControl || null,
+            }),
+          });
+        }
+      }
+
+      const followUpPayload = buildOpenRouterPayload({
+        messages: [...payload.messages, assistantToolTurn, ...toolResultTurns],
+        model: params.model,
+        modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
+        temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
+        top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+        jsonMode: false,
+        enableWebsiteControl: false,
+      });
+      const followUpData = await sendRaw(followUpPayload);
+      const followUpText = extractOpenRouterText(followUpData);
+      if (followUpText) {
+        text = followUpText;
+      } else if (!text && toolCalls.length > 0) {
+        text = hasStrictArabicSystemDirective(payload.messages)
+          ? describeToolCallFallbackStrictEgyptian(toolCalls[0])
+          : describeToolCallFallbackEgyptian(toolCalls[0]);
+      }
+      if (!text) {
+        throw new OpenRouterError('لم يُرجع OpenRouter محتوى بعد قراءة الرابط المطلوب.', 502);
+      }
+    } else if (!text && toolCalls.length > 0) {
       try {
         const assistantToolTurn: OpenRouterMessage = {
           role: 'assistant',
@@ -569,6 +689,7 @@ export async function callOpenRouterChat(params: {
         const followUpPayload = buildOpenRouterPayload({
           messages: [...payload.messages, assistantToolTurn, ...toolResultTurns],
           model: params.model,
+          modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
           temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
           top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
           jsonMode: false,
@@ -582,7 +703,7 @@ export async function callOpenRouterChat(params: {
 
       if (!text) {
         text = hasStrictArabicSystemDirective(payload.messages)
-          ? describeToolCallFallbackStandardArabic(toolCalls[0])
+          ? describeToolCallFallbackStrictEgyptian(toolCalls[0])
           : describeToolCallFallbackEgyptian(toolCalls[0]);
       }
     }

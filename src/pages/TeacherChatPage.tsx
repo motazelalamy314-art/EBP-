@@ -27,7 +27,7 @@ import { recordUserEvent } from '../utils/eventTracker';
 import {
   dedupeWebsiteCommands,
   describeWebsiteCommandEgyptian,
-  describeWebsiteCommandStandardArabic,
+  describeWebsiteCommandStrictEgyptian,
   extractWebsiteCommandsFromText,
   parseRawToolCallsArray,
   type WebsiteControlCommand,
@@ -235,6 +235,9 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
           role: m.role,
           content: m.content,
         })),
+        activeSources: relevantActiveSources,
+        branchTitle: selectedBranchTitle || undefined,
+        lessonTitle: selectedLessonTitle || undefined,
       });
 
       const structuredTools = dedupeWebsiteCommands([
@@ -251,13 +254,13 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         parsedFallback.cleanText.trim() ||
         (executedTools.length > 0
           ? isStrictArabic
-            ? describeWebsiteCommandStandardArabic(executedTools[0])
+            ? describeWebsiteCommandStrictEgyptian(executedTools[0])
             : describeWebsiteCommandEgyptian(executedTools[0])
           : '');
       const replyText = isStrictArabic
         ? sanitizeStrictArabicOutput(rawReplyText) ||
           (executedTools.length > 0
-            ? describeWebsiteCommandStandardArabic(executedTools[0])
+            ? describeWebsiteCommandStrictEgyptian(executedTools[0])
             : rawReplyText)
         : rawReplyText;
 
@@ -293,9 +296,9 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
     if (selectedLessonTitle) {
       return isStrictArabic
         ? [
-            `اشرح لي درس "${selectedLessonTitle}" خطوة بخطوة واختبر فهمي بسؤال في النهاية.`,
-            `ما أهم النقاط التي قد تلتبس عليّ في درس "${selectedLessonTitle}"؟`,
-            `اطرح عليّ سؤالاً تطبيقياً في درس "${selectedLessonTitle}" لأحله معك خطوة بخطوة.`,
+            `اشرحلي درس "${selectedLessonTitle}" خطوة بخطوة وبعدها اسألني سؤال أتأكد إني فهمت.`,
+            `إيه أكتر الحالات اللي ممكن تلخبطني في درس "${selectedLessonTitle}"؟`,
+            `اسألني سؤال تطبيقي في درس "${selectedLessonTitle}" وصححلي إجابتي خطوة بخطوة.`,
           ]
         : [
             `اشرحلي درس "${selectedLessonTitle}" خطوة بخطوة وبعدها اسألني سؤال أتأكد إني فهمت.`,
@@ -307,9 +310,9 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
     if (selectedSubject) {
       return isStrictArabic
         ? [
-            `أريد أن أفهم فكرة أساسية في مادة ${selectedSubjectDisplay} خطوة بخطوة.`,
-            `سأكتب لك مسألة أو سؤالاً في ${selectedSubjectDisplay} لتراجع معي خطوات الحل.`,
-            `اطرح عليّ سؤال متابعة في منهج ${selectedSubjectDisplay} وناقشني في الإجابة.`,
+            `عايز أفهم فكرة أساسية في مادة ${selectedSubjectDisplay} خطوة بخطوة بالعامية المصرية.`,
+            `هكتبلك سؤال في ${selectedSubjectDisplay} عشان تراجع معايا خطوات الحل.`,
+            `اسألني سؤال متابعة في منهج ${selectedSubjectDisplay} وناقشني في الإجابة.`,
           ]
         : [
             `ممكن تشرحلي قاعدة أساسية في ${selectedSubjectDisplay} خطوة بخطوة؟`,
@@ -463,7 +466,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
             <>
               <span aria-hidden="true">·</span>
               <span className="text-indigo-600 dark:text-indigo-400 font-medium">
-                التزام باللغة العربية الفصحى فقط
+                التزام بالعامية المصرية بدون أي كلمات إنجليزية
               </span>
             </>
           )}
@@ -606,7 +609,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
                 <Loader2 className="w-4 h-4 text-indigo-500 animate-spin shrink-0" />
                 <span>
                   {isStrictArabic
-                    ? 'المعلم يجهّز الشرح باللغة العربية الفصحى...'
+                    ? 'المدرس بيجهزلك الشرح بالعامية المصرية بدون كلمات أجنبية...'
                     : 'المدرس بيفكر وبيجهزلك الشرح خطوة بخطوة...'}
                 </span>
               </div>
@@ -654,7 +657,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
               disabled={isLoading}
               placeholder={
                 isStrictArabic
-                  ? 'اكتب سؤالك أو إجابتك للمعلم باللغة العربية هنا... (Enter للإرسال، Shift+Enter لسطر جديد)'
+                  ? 'اكتب سؤالك أو إجابتك للمدرس بالعامية المصرية بدون كلمات أجنبية هنا... (Enter للإرسال، Shift+Enter لسطر جديد)'
                   : 'اكتب سؤالك أو جاوب على سؤال المدرس هنا... (Enter للإرسال، Shift+Enter لسطر جديد)'
               }
               className="flex-1 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none min-h-[48px] max-h-36"

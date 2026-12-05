@@ -333,6 +333,13 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
       ].filter(Boolean);
 
+      const combinedQuery = [
+        isSpecificMode ? specificPartText : '',
+        userQuestion.trim(),
+      ]
+        .filter(Boolean)
+        .join(' ');
+
       const result = await generateStudyContent({
         settings: state.settings,
         modeId: selectedMode,
@@ -340,6 +347,11 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         userPrompt: promptParts.join('\n'),
         subjectId: currentSubject.id,
         subjectNameAr: currentSubjectDisplay,
+        activeSources,
+        branchTitle: selectedBranchTitle || undefined,
+        lessonTitle: activeLessonTarget || undefined,
+        userQuery: combinedQuery || undefined,
+        attachedImages: sourceLookupPreview?.matchedImages,
       });
 
       if (selectedMode === 'question_bank') {

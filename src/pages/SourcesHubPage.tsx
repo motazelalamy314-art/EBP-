@@ -29,6 +29,7 @@ import type {
   AppState,
   BranchItem,
   SourceAnalysisReport,
+  SourceImageAttachment,
   SourceItem,
   SourceLevel,
   SourceType,
@@ -58,8 +59,10 @@ import {
 } from '../utils/studyLogic';
 import { parseManualCurriculumOutline } from '../utils/sourceLookup';
 import {
+  compressOcrImageForStorage,
   extractTextFromPdfFile,
   fileToOcrImage,
+  parsePageNumberFromLabel,
   renderPdfPageRangeToImages,
   type PdfExtractionProgress,
 } from '../utils/pdfExtractor';
@@ -105,6 +108,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const [isScrapingUrl, setIsScrapingUrl] = useState<boolean>(false);
   const [sourceContentError, setSourceContentError] = useState<string>('');
   const [pageCount, setPageCount] = useState<number | undefined>(undefined);
+  const [attachedImages, setAttachedImages] = useState<SourceImageAttachment[]>([]);
 
   // PDF progress & warnings
   const [pdfProgress, setPdfProgress] = useState<PdfExtractionProgress | null>(null);
@@ -255,7 +259,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
       const strictArabicNotes = isStrictArabicSubject(currentSubjectDisplay, selectedSubjectId);
       const userPrompt = strictArabicNotes
-        ? `لخّص واشرح محتوى المصدر التالي («${targetSource.title}») لمادة ${currentSubjectDisplay} في مذكرة مذاكرة منظمة باللغة العربية الفصحى الخالصة الواضحة فقط، مع إبراز أهم الأفكار والنقاط والقواعد وأشهر أسئلة الامتحان المتوقعة. ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
+        ? `لخّص واشرح محتوى المصدر التالي («${targetSource.title}») لمادة ${currentSubjectDisplay} في مذكرة مذاكرة منظمة بالعامية المصرية الواضحة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف أجنبية)، مع إبراز أهم الأفكار والنقاط والقواعد وأشهر أسئلة الامتحان المتوقعة. ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
         : `لخّص واشرح محتوى المصدر التالي ("${targetSource.title}") لمادة ${currentSubjectDisplay} في مذكرة مذاكرة عملية بالعامية المصرية الواضحة مع إبراز أهم الأفكار والنقاط والقوانين وأشهر أسئلة الامتحان المتوقعة.`;
 
       const res = await generateStudyContent({
@@ -265,6 +269,8 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         userPrompt,
         subjectId: selectedSubjectId,
         subjectNameAr: currentSubjectDisplay,
+        activeSources: [targetSource],
+        lessonTitle: targetSource.title,
       });
 
       if (res.text.trim()) {
@@ -274,12 +280,11 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         });
       }
     } catch (err) {
-      const strictArabicNotes = isStrictArabicSubject(currentSubjectDisplay, selectedSubjectId);
       setErrorMsg((prev) =>
         prev
           ? prev
           : err instanceof Error
-            ? `تم حفظ المصدر، لكن تعذر توليد ${strictArabicNotes ? 'مذكرة المذاكرة' : 'مذكرة العامية المصرية'}: ${err.message}`
+            ? `تم حفظ المصدر، لكن تعذر توليد مذكرة العامية المصرية: ${err.message}`
             : 'تم حفظ المصدر، لكن تعذر توليد مذكرة المذاكرة.'
       );
     } finally {
@@ -347,6 +352,16 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         const batchFiles = imageFiles.slice(i, i + batchSize);
         const payloads = await Promise.all(batchFiles.map((f) => fileToOcrImage(f)));
 
+        const storedAttachments: SourceImageAttachment[] = await Promise.all(
+          payloads.map(async (p, idx) => ({
+            id: `img_${Date.now()}_${i + idx}_${Math.random().toString(36).slice(2, 6)}`,
+            label: p.label,
+            dataUrl: await compressOcrImageForStorage(p, 960, 0.68),
+            pageNumber: parsePageNumberFromLabel(p.label),
+          }))
+        );
+        setAttachedImages((prev) => [...prev, ...storedAttachments].slice(0, 6));
+
         setOcrProgress({
           current: Math.min(i + batchFiles.length, imageFiles.length),
           total: imageFiles.length,
@@ -370,7 +385,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         setStatusMessage(
           `تم استخراج النص بنجاح عبر OCR من ${imageFiles.length} ${
             imageFiles.length === 1 ? 'صورة' : 'صور'
-          }. يمكنك مراجعته أو حفظه كمصدر.`
+          } وإرفاق الصور للربط البصري مع الشرح. يمكنك مراجعته أو حفظه كمصدر.`
         );
       }
     } catch (err) {
@@ -417,6 +432,16 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         });
 
         if (ocrCancelRef.current) break;
+
+        const storedAttachments: SourceImageAttachment[] = await Promise.all(
+          pageImages.map(async (p, idx) => ({
+            id: `pdfimg_${Date.now()}_${page + idx}_${Math.random().toString(36).slice(2, 6)}`,
+            label: p.label,
+            dataUrl: await compressOcrImageForStorage(p, 960, 0.68),
+            pageNumber: parsePageNumberFromLabel(p.label) ?? page + idx,
+          }))
+        );
+        setAttachedImages((prev) => [...prev, ...storedAttachments].slice(0, 6));
 
         const text = await performOcrOnImages({
           settings: state.settings,
@@ -592,6 +617,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       title: effectiveTitle,
       type: effectiveType,
       content: effectiveContent,
+      hasImages: attachedImages.length > 0,
     });
     if (!validation.ok) {
       if (validation.field === 'content') {
@@ -608,8 +634,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       title: cleanTitle,
       type: effectiveType,
       level: sourceLevel,
-      content: cleanContent,
+      content: cleanContent || `[صور مرفقة: ${attachedImages.map((img) => img.label).join('، ')}]`,
       sourceUrl: effectiveSourceUrl,
+      images: attachedImages.length > 0 ? attachedImages : undefined,
       charCount: cleanContent.length,
       pageCount,
       active: true,
@@ -622,6 +649,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setScrapedSourceUrl('');
     setSourceContentError('');
     setPageCount(undefined);
+    setAttachedImages([]);
     setPdfProgress(null);
     setScannedWarning(false);
     setLastPdfFile(null);
@@ -689,6 +717,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 setErrorMsg('');
                 setSourceContentError('');
                 setStatusMessage('');
+                setAttachedImages([]);
                 setAnalysisSummary('');
                 setAnalysisReport(null);
                 setEgyptianStudyNotes(null);
@@ -1150,6 +1179,24 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             )}
           </div>
 
+          {attachedImages.length > 0 && (
+            <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-between gap-2 text-xs text-indigo-700 dark:text-indigo-300">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <ImageIcon className="w-4 h-4 shrink-0" />
+                <span>
+                  صور مرفقة للربط البصري مع المعلم والشرح ({attachedImages.length})
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setAttachedImages([])}
+                className="px-2 py-1 rounded-lg hover:bg-indigo-500/20 text-[11px] font-bold"
+              >
+                مسح الصور
+              </button>
+            </div>
+          )}
+
           <button
             type="submit"
             disabled={isExtractingPdf || isRunningOcr || isScrapingUrl || isAnalyzing}
@@ -1461,6 +1508,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             {SOURCE_TYPE_LABELS[src.type]} · {src.charCount.toLocaleString('en-US')} حرف
                             {src.pageCount ? ` · ${src.pageCount} صفحة` : ''}
+                            {src.images && src.images.length > 0 ? ` · ${src.images.length} صور مرفقة` : ''}
                           </p>
                         </div>
 

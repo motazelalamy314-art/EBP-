@@ -168,4 +168,39 @@ test('extractRelevantSourceExcerpts omits Latin sourceUrl when arabicOnlyLabels 
   assert.ok(strictResult.excerptsText.includes('مقال / موقع خارجي'));
 });
 
+test('extractRelevantSourceExcerpts ranks matchedImages by matched pageNumber and keywords across sources', () => {
+  const safeImg1 = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD=';
+  const safeImg2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ';
+  const filler = 'مقدمة تمهيدية عن الحضارات القديمة في منطقة الشرق الأوسط.\n'.repeat(120);
+
+  const bookSource: SourceItem = {
+    id: 'src_book_imgs',
+    subjectId: 'history',
+    title: 'كتاب التاريخ - الصف الأول',
+    type: 'ministry_book',
+    level: 'O-Level',
+    content: `--- صفحة 1 ---\n${filler}\n--- صفحة 12 ---\nالدرس الثاني: حضارة فينيقيا والتجارة البحرية في البحر المتوسط.\n`,
+    images: [
+      { id: 'img_1', label: 'صفحة 1', dataUrl: safeImg1, pageNumber: 1 },
+      { id: 'img_12', label: 'صفحة 12 - خريطة فينيقيا', dataUrl: safeImg2, pageNumber: 12 },
+    ],
+    charCount: filler.length + 120,
+    active: true,
+    createdAt: '2026-12-05T00:00:00Z',
+  };
+
+  const result = extractRelevantSourceExcerpts({
+    activeSources: [bookSource],
+    lessonTitle: 'حضارة فينيقيا',
+    maxImages: 2,
+    arabicOnlyLabels: true,
+  });
+
+  assert.equal(result.matchedImages.length, 2);
+  // Page 12 image matches both the matched page (12) and keyword "فينيقيا", so it must outrank page 1
+  assert.equal(result.matchedImages[0].pageNumber, 12);
+  assert.equal(result.matchedImages[0].dataUrl, safeImg2);
+});
+
+
 

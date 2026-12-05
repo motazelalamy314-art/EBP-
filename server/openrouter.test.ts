@@ -9,6 +9,8 @@ import {
   OPENROUTER_ENDPOINT,
   OPENROUTER_PROVIDER_ORDER,
   OpenRouterError,
+  SCRAPE_WEBPAGE_TOOL_DEFINITION,
+  STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE,
   buildOpenRouterPayload,
   callOpenRouterChat,
   extractOpenRouterText,
@@ -220,15 +222,16 @@ test('extractOpenRouterText handles array-shaped content blocks', () => {
   assert.equal(text, 'الجزء الأول الجزء الثاني');
 });
 
-test('buildOpenRouterPayload and extractOpenRouterToolCalls support control_website tool safely', () => {
+test('buildOpenRouterPayload and extractOpenRouterToolCalls support control_website and scrape_webpage tools safely', () => {
   const payload = buildOpenRouterPayload({
     messages: [{ role: 'user', content: 'افتحلي حاسبة المذاكرة' }],
     enableWebsiteControl: true,
   });
 
   assert.equal(payload.tool_choice, 'auto');
-  assert.equal(payload.tools?.length, 1);
+  assert.equal(payload.tools?.length, 2);
   assert.equal(payload.tools?.[0].function.name, CONTROL_WEBSITE_TOOL_DEFINITION.function.name);
+  assert.equal(payload.tools?.[1].function.name, SCRAPE_WEBPAGE_TOOL_DEFINITION.function.name);
 
   const extracted = extractOpenRouterToolCalls({
     choices: [
@@ -269,7 +272,7 @@ test('callOpenRouterChat handles control_website tool calls and runs follow-up E
     step += 1;
     const body = JSON.parse(String(init?.body)) as { tools?: unknown[]; messages: Array<{ role: string }> };
     if (step === 1) {
-      assert.ok(Array.isArray(body.tools) && body.tools.length === 1);
+      assert.ok(Array.isArray(body.tools) && body.tools.length === 2);
       return new Response(
         JSON.stringify({
           model: 'google/gemini-2.5-flash',
@@ -332,14 +335,23 @@ test('callOpenRouterChat handles control_website tool calls and runs follow-up E
   assert.ok(result.text.includes('الأعداد المركبة'));
 });
 
-test('buildOpenRouterPayload includes control_website tools and tool_choice auto by default on non-JSON chat requests', () => {
+test('buildOpenRouterPayload includes control_website + scrape_webpage tools and tool_choice auto by default on non-JSON chat requests (even with images)', () => {
   const defaultChatPayload = buildOpenRouterPayload({
-    messages: [{ role: 'user', content: 'افتحلي الجدول الذكي' }],
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'افتحلي الجدول الذكي واشرح الصورة' },
+          { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA' } },
+        ],
+      },
+    ],
   });
 
   assert.equal(defaultChatPayload.tool_choice, 'auto');
-  assert.equal(defaultChatPayload.tools?.length, 1);
+  assert.equal(defaultChatPayload.tools?.length, 2);
   assert.equal(defaultChatPayload.tools?.[0].function.name, 'control_website');
+  assert.equal(defaultChatPayload.tools?.[1].function.name, 'scrape_webpage');
 
   const jsonPayload = buildOpenRouterPayload({
     messages: [{ role: 'user', content: 'Return JSON only' }],
@@ -350,9 +362,9 @@ test('buildOpenRouterPayload includes control_website tools and tool_choice auto
   assert.equal(jsonPayload.tool_choice, undefined);
 });
 
-test('buildOpenRouterPayload preserves strict Arabic directive without injecting Egyptian dialect rule', () => {
+test('buildOpenRouterPayload preserves strict Arabic directive without injecting general English-exception rule', () => {
   const strictSystem =
-    'اكتب الإجابة كاملة باللغة العربية الفصحى الخالصة الواضحة فقط. يُمنع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية.';
+    'جاوب بالعامية المصرية البسيطة والمباشرة فقط. ممنوع تماماً استخدام اللغة العربية الفصحى، وممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية.';
   const payload = buildOpenRouterPayload({
     messages: [
       { role: 'system', content: `${strictSystem}\n\n${EGYPTIAN_ARABIC_SYSTEM_RULE}` },
@@ -364,11 +376,21 @@ test('buildOpenRouterPayload preserves strict Arabic directive without injecting
   const systemText = String(payload.messages[0].content);
   assert.ok(systemText.includes(strictSystem));
   assert.equal(systemText.includes(EGYPTIAN_ARABIC_SYSTEM_RULE), false);
+
+  const fushaTriggeredSystem =
+    'ممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية.';
+  const upgradedPayload = buildOpenRouterPayload({
+    messages: [{ role: 'system', content: fushaTriggeredSystem }],
+  });
+  assert.ok(
+    String(upgradedPayload.messages[0].content).includes(
+      STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE
+    )
+  );
 });
 
-test('callOpenRouterChat uses Standard Arabic fallback description when strict Arabic system directive is active', async () => {
-  const strictSystem =
-    'اكتب الإجابة كاملة باللغة العربية الفصحى الخالصة الواضحة فقط. يُمنع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية.';
+test('callOpenRouterChat uses Strict Egyptian Arabic fallback description when strict Arabic system directive is active', async () => {
+  const strictSystem = STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE;
   let step = 0;
   const mockFetch = (async () => {
     step += 1;
@@ -419,8 +441,83 @@ test('callOpenRouterChat uses Standard Arabic fallback description when strict A
   });
 
   assert.ok(result.text.includes('حاسبة المذاكرة'));
+  assert.ok(result.text.includes('فتحتلك'));
   assert.equal(/[A-Za-z]/.test(result.text), false);
-  assert.equal(result.text.includes('يا بطل'), false);
+});
+
+test('callOpenRouterChat executes scrape_webpage tool server-side and passes scraped content to follow-up completion', async () => {
+  let step = 0;
+  let scrapedRequestedUrl = '';
+
+  const mockScrape = (async ({ url }: { url: string }) => {
+    scrapedRequestedUrl = url;
+    return {
+      title: 'درس التمثيل الضوئي - وزارة التربية والتعليم',
+      content: 'تحدث عملية التمثيل الضوئي داخل البلاستيدات الخضراء لإنتاج الجلوكوز والأكسجين.',
+      url,
+      sourceType: 'web_article' as const,
+    };
+  }) as typeof import('./scraper.ts').scrapeExternalSource;
+
+  const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    step += 1;
+    const body = JSON.parse(String(init?.body)) as {
+      messages: Array<{ role: string; content: string | null }>;
+    };
+    if (step === 1) {
+      return new Response(
+        JSON.stringify({
+          model: 'google/gemini-2.5-flash',
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_scrape_1',
+                    type: 'function',
+                    function: {
+                      name: 'scrape_webpage',
+                      arguments: JSON.stringify({ url: 'https://moe.gov.eg/science/lesson1' }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+
+    const toolMsg = body.messages.find((m) => m.role === 'tool');
+    assert.ok(toolMsg);
+    assert.ok(String(toolMsg.content).includes('البلاستيدات الخضراء'));
+    return new Response(
+      JSON.stringify({
+        model: 'google/gemini-2.5-flash',
+        choices: [
+          {
+            message: {
+              content: 'بص يا سيدي، صفحة الوزارة بتقول إن التمثيل الضوئي بيحصل في البلاستيدات الخضراء.',
+            },
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const result = await callOpenRouterChat({
+    apiKey: 'test-key',
+    messages: [{ role: 'user', content: 'اشرحلي صفحة https://moe.gov.eg/science/lesson1' }],
+    fetchFn: mockFetch,
+    scrapeUrlFn: mockScrape,
+  });
+
+  assert.equal(step, 2);
+  assert.equal(scrapedRequestedUrl, 'https://moe.gov.eg/science/lesson1');
+  assert.ok(result.text.includes('البلاستيدات الخضراء'));
 });
 
 

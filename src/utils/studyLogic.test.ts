@@ -44,6 +44,7 @@ import {
   normalizeTeacherChatTurns,
   renameBranchInTree,
   renameLessonInBranchTree,
+  sanitizeForeignTokenizerGlitches,
   sanitizeSpokenScript,
   sanitizeStrictArabicOutput,
   toggleLessonCompletionInTree,
@@ -363,7 +364,7 @@ test('buildModeSystemPrompt embeds exact lesson/branch source lookup directive a
 
   assert.ok(
     prompt.includes(
-      "Locate the exact section covering the lesson 'Complex Numbers' under branch 'Algebra' within the provided source excerpts, and base your explanation/questions strictly on the content found in the source."
+      "Locate the exact section covering the lesson 'Complex Numbers' under branch 'Algebra' within the provided source excerpts (including OCR, PDFs, YouTube notes, scraped web articles, and attached images), and directly quote or ground your explanation/questions in them."
     )
   );
   assert.ok(prompt.includes('Imaginary unit i satisfies i^2 = -1.'));
@@ -739,15 +740,17 @@ test('buildModeSystemPrompt enforces strict Standard Arabic with zero Latin dire
   assert.ok(sciencePrompt.includes('Scientific, Math & Coding Terms'));
 });
 
-test('Quiz generators enforce strict Standard Arabic for Arabic-only subjects and exact 50/35/10/5 breakdown for 100-question bank', () => {
+test('Quiz generators enforce strict Egyptian Arabic for Arabic-only subjects and exact 50/35/10/5 breakdown for 100-question bank', () => {
   const [batch1Arabic, batch2Arabic] = buildQuestionBankBatchPrompts('اختبار فلسفة', true);
-  assert.ok(batch1Arabic.includes('باللغة العربية الفصحى الخالصة فقط'));
+  assert.ok(batch1Arabic.includes('بالعامية المصرية'));
+  assert.ok(batch1Arabic.includes('ممنوع تماماً استخدام اللغة العربية الفصحى'));
   assert.ok(batch1Arabic.includes('50 سؤال'));
-  assert.ok(batch2Arabic.includes('باللغة العربية الفصحى الخالصة فقط'));
+  assert.ok(batch2Arabic.includes('بالعامية المصرية'));
   assert.ok(batch2Arabic.includes('35 سؤال'));
   assert.ok(batch2Arabic.includes('10 أسئلة'));
   assert.ok(batch2Arabic.includes('5 أسئلة'));
-  assert.equal(batch1Arabic.includes('بالعامية المصرية'), false);
+  assert.equal(/[A-Za-z]/.test(batch1Arabic), false);
+  assert.equal(/[A-Za-z]/.test(batch2Arabic), false);
 
   const [batch1Bilingual, batch2Bilingual] = buildQuestionBankBatchPrompts('اختبار علوم', false);
   assert.ok(batch1Bilingual.includes('بالعامية المصرية'));
@@ -1202,6 +1205,71 @@ test('strict Arabic humanities subjects emit ZERO Latin characters across all 9 
     );
   }
 });
+
+test('sanitizeForeignTokenizerGlitches strips CJK and Cyrillic characters while preserving Arabic, English, and digits', () => {
+  const dirty = 'الدرس الأول يشرح المعادلة 的 والمنهج في الفيزياء Привет يعني سرعة 10 m/s';
+  const cleaned = sanitizeForeignTokenizerGlitches(dirty);
+  assert.equal(cleaned.includes('的'), false);
+  assert.equal(cleaned.includes('Привет'), false);
+  assert.ok(cleaned.includes('الدرس الأول يشرح المعادلة'));
+  assert.ok(cleaned.includes('10 m/s'));
+});
+
+test('SourceItem.images persist safely through validateAndParseBackup and attach visual grounding instructions in prompts', () => {
+  const safeImg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD=';
+  const state = createInitialState();
+  state.sources.push({
+    id: 'src_with_imgs',
+    subjectId: 'science',
+    title: 'ملزمة العلوم المصورة',
+    type: 'summary_sheet',
+    level: 'O-Level',
+    content: 'محتوى الدرس الأول في التفاعلات الكيميائية.',
+    images: [
+      { id: 'img_sci_1', label: 'صفحة 1', dataUrl: safeImg, pageNumber: 1 },
+      { id: 'img_sci_unsafe', label: 'unsafe', dataUrl: 'http://127.0.0.1/evil.png', pageNumber: 2 },
+    ],
+    charCount: 44,
+    active: true,
+    createdAt: '2026-12-05T00:00:00Z',
+  });
+
+  const restored = validateAndParseBackup(JSON.stringify(state));
+  assert.equal(restored.sources[0].images?.length, 1);
+  assert.equal(restored.sources[0].images?.[0].dataUrl, safeImg);
+
+  const studyPrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'Integrated Science',
+    subjectId: 'science',
+    lessonTitle: 'التفاعلات الكيميائية',
+    activeSources: restored.sources,
+  });
+  assert.ok(studyPrompt.includes('1 صورة من صفحات المصادر'));
+  assert.ok(studyPrompt.includes('1 صور'));
+
+  const chatPrompt = buildTeacherChatSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'science',
+    subjectNameAr: 'Integrated Science',
+    lessonTitle: 'التفاعلات الكيميائية',
+    activeSources: restored.sources,
+  });
+  assert.ok(chatPrompt.includes('1 صورة من المصادر'));
+
+  const quizPrompt = buildLessonVerificationSystemPrompt({
+    subjectId: 'science',
+    subjectNameAr: 'Integrated Science',
+    branchTitle: 'Unit 1',
+    lessonTitle: 'التفاعلات الكيميائية',
+    activeSources: restored.sources,
+    excerptsText: 'محتوى الدرس الأول',
+    matchedImagesCount: 1,
+  });
+  assert.ok(quizPrompt.includes('1 صورة من المصادر'));
+});
+
 
 
 

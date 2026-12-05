@@ -141,7 +141,8 @@ test('buildDeepCurriculumPrompt uses pure formal Arabic with zero Latin text for
       false,
       `Found unexpected Latin text in buildDeepCurriculumPrompt for ${nameAr}: ${prompt}`
     );
-    assert.ok(prompt.includes('اللغة العربية الفصحى الخالصة'));
+    assert.ok(prompt.includes('بالعامية المصرية الواضحة فقط'));
+    assert.ok(prompt.includes('ممنوع الفصحى'));
   }
 });
 

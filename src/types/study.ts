@@ -80,6 +80,13 @@ export interface SubjectData {
   branches: BranchItem[];
 }
 
+export interface SourceImageAttachment {
+  id: string;
+  label: string;
+  dataUrl: string;
+  pageNumber?: number;
+}
+
 export interface SourceItem {
   id: string;
   subjectId: SubjectId;
@@ -88,6 +95,7 @@ export interface SourceItem {
   level?: SourceLevel;
   content: string;
   sourceUrl?: string;
+  images?: SourceImageAttachment[];
   charCount: number;
   pageCount?: number;
   active: boolean;

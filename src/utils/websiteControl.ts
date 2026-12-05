@@ -596,39 +596,40 @@ export function describeWebsiteCommandEgyptian(cmd: WebsiteControlCommand): stri
   return `تمام يا بطل! جهزتلك مهمة مذاكرة "${taskDesc}" وأضفتها للجدول الذكي وغرفة المذاكرة عشان تبدأ فيها دلوقتي.`;
 }
 
-export function describeWebsiteCommandStandardArabic(cmd: WebsiteControlCommand): string {
+export function describeWebsiteCommandStrictEgyptian(cmd: WebsiteControlCommand): string {
   const resolvedPage = resolvePageFromTarget(cmd.target);
   if (cmd.action === 'navigate' || cmd.action === 'open_tool') {
     if (resolvedPage === 'calculator') {
-      return 'تم فتح حاسبة المذاكرة لتتمكن من حساب ساعات تركيزك وإنتاجيتك.';
+      return 'تمام يا بطل! فتحتلك حاسبة المذاكرة دلوقتي عشان تحسب تركيزك وإنتاجيتك.';
     }
     if (resolvedPage === 'scheduler') {
-      return 'تم فتح صفحة الجدول الذكي لتنظيم مواعيد مذاكرتك.';
+      return 'تمام يا بطل! فتحتلك صفحة الجدول الذكي دلوقتي عشان ترتب مواعيد مذاكرتك.';
     }
     if (resolvedPage === 'study-room') {
-      return cmd.value
-        ? `تم فتح غرفة المذاكرة وتجهيز موضوع «${cmd.value}» لتبدأ المذاكرة مباشرة.`
-        : 'تم فتح غرفة المذاكرة لتبدأ المذاكرة مباشرة.';
+      return 'تمام! فتحتلك غرفة المذاكرة بالوضع المناسب دلوقتي عشان تبدأ تذاكر على طول.';
     }
     if (resolvedPage === 'sources') {
-      return 'تم فتح صفحة مصادر المنهج والقراءة الضوئية الذكية لإضافة مصادرك.';
+      return 'تمام! فتحتلك صفحة مصادر المنهج والقراءة الضوئية الذكية دلوقتي عشان تضيف مصادرك.';
     }
     if (resolvedPage === 'notes') {
-      return 'تم فتح مكتبة الملخصات لمراجعة ملخصاتك المحفوظة.';
+      return 'تمام! فتحتلك مكتبة الملخصات دلوقتي عشان تراجع ملخصاتك المحفوظة.';
     }
     if (resolvedPage === 'settings') {
-      return 'تم فتح صفحة الإعدادات.';
+      return 'تمام! فتحتلك صفحة الإعدادات دلوقتي.';
     }
     if (resolvedPage === 'dashboard') {
-      return 'تمت العودة إلى لوحة التحكم الرئيسية.';
+      return 'تمام! رجعتك للوحة التحكم الرئيسية.';
     }
     if (resolvedPage === 'teacher-chat') {
-      return 'أهلاً بك في صفحة المحادثة مع المعلم، أنا مستعد لمساعدتك في المذاكرة.';
+      return 'أهلاً بيك في صفحة اتكلم مع المدرس! جاهز نذاكر سوا بالعامية المصرية.';
     }
-    return `تم تنفيذ طلبك وفتح القسم المطلوب بنجاح.`;
+    return 'تمام! نفذت طلبك وفتحتلك القسم المطلوب دلوقتي.';
   }
 
-  const taskDesc = (cmd.value || cmd.target || 'مهمة مذاكرة جديدة').trim();
-  return `تم إعداد مهمة المذاكرة «${taskDesc}» وإضافتها إلى الجدول الذكي وغرفة المذاكرة لتبدأ بها الآن.`;
+  return 'تمام يا بطل! جهزتلك مهمة المذاكرة المطلوبة وضفتها في الجدول الذكي وغرفة المذاكرة عشان تبدأ فيها دلوقتي.';
+}
+
+export function describeWebsiteCommandStandardArabic(cmd: WebsiteControlCommand): string {
+  return describeWebsiteCommandStrictEgyptian(cmd);
 }
 
