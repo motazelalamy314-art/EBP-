@@ -19,6 +19,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+const isRunningOnVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 
 export interface CreateAppOptions {
   isProduction?: boolean;
@@ -26,18 +27,60 @@ export interface CreateAppOptions {
   openRouterApiKey?: string;
 }
 
-export async function createApp(options: CreateAppOptions = {}): Promise<Express> {
-  const app = express();
-  const prodMode = options.isProduction ?? isProduction;
-  const includeFrontend = options.includeFrontend ?? true;
+function resolveRequestAppUrl(req: Request): string | undefined {
+  const envAppUrl = (process.env.APP_URL || '').trim();
+  if (
+    envAppUrl &&
+    envAppUrl !== 'MY_APP_URL' &&
+    /^https?:\/\//i.test(envAppUrl)
+  ) {
+    return envAppUrl;
+  }
+
+  const forwardedHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : '';
+  const rawHost =
+    forwardedHost ||
+    (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+
+  if (rawHost && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost)) {
+    const protoHeader =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+        : '';
+    const proto =
+      protoHeader === 'http' || protoHeader === 'https'
+        ? protoHeader
+        : rawHost.startsWith('localhost') || rawHost.startsWith('127.0.0.1')
+        ? 'http'
+        : 'https';
+    return `${proto}://${rawHost}`;
+  }
+
+  const vercelUrl = (
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+    process.env.VERCEL_URL ||
+    ''
+  ).trim();
+  if (vercelUrl && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(vercelUrl)) {
+    return `https://${vercelUrl}`;
+  }
+
+  return undefined;
+}
+
+function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): void {
   const resolveApiKey = () =>
     options.openRouterApiKey !== undefined
       ? options.openRouterApiKey
       : process.env.OPENROUTER_API_KEY;
 
-  app.disable('x-powered-by');
+  targetApp.disable('x-powered-by');
 
   const apiRouter = express.Router();
+  const jsonBodyParser = express.json({ limit: '25mb' });
 
   // Ensure every /api/* response always carries Content-Type: application/json
   apiRouter.use((_req: Request, res: Response, next: NextFunction) => {
@@ -45,7 +88,36 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
     next();
   });
 
-  apiRouter.use(express.json({ limit: '25mb' }));
+  // Support both raw HTTP streams (Express/AI Studio) and pre-parsed bodies (Vercel runtime)
+  apiRouter.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.body !== undefined && req.readableEnded) {
+      if (typeof req.body === 'string') {
+        const trimmed = req.body.trim();
+        if (trimmed) {
+          try {
+            req.body = JSON.parse(trimmed);
+          } catch (parseErr) {
+            next(
+              Object.assign(
+                new Error(
+                  parseErr instanceof Error
+                    ? parseErr.message
+                    : 'صيغة JSON غير صالحة.'
+                ),
+                { status: 400 }
+              )
+            );
+            return;
+          }
+        } else {
+          req.body = {};
+        }
+      }
+      next();
+      return;
+    }
+    jsonBodyParser(req, res, next);
+  });
 
   apiRouter.get('/health', (_req: Request, res: Response) => {
     res.json({
@@ -54,6 +126,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
       configured: Boolean((resolveApiKey() || '').trim()),
       models: [...OPENROUTER_DEFAULT_MODELS],
       providerOrder: [...OPENROUTER_PROVIDER_ORDER],
+      runtime: isRunningOnVercel ? 'vercel' : 'node',
     });
   });
 
@@ -79,7 +152,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
       const result = await testOpenRouterConnection({
         apiKey: resolveApiKey(),
         model: requestedModel,
-        appUrl: process.env.APP_URL,
+        appUrl: resolveRequestAppUrl(req),
       });
 
       res.json(result);
@@ -130,7 +203,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
         top_p,
         jsonMode,
         enableWebsiteControl,
-        appUrl: process.env.APP_URL,
+        appUrl: resolveRequestAppUrl(req),
       });
 
       res.json({
@@ -224,49 +297,72 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Express
   });
 
   // Mount all /api/* handlers BEFORE Vite middleware and before any HTML fallback
-  app.use('/api', apiRouter);
+  targetApp.use('/api', apiRouter);
 
-  app.all('/api/*', (_req: Request, res: Response) => {
+  targetApp.all('/api/*', (_req: Request, res: Response) => {
     res
       .status(404)
       .setHeader('Content-Type', 'application/json; charset=utf-8')
       .json({ ok: false, error: 'نقطة نهاية API غير موجودة.' });
   });
+}
 
-  if (includeFrontend) {
-    if (!prodMode) {
-      const { createServer: createViteServer } = await import('vite');
-      const vite = await createViteServer({
-        server: { middlewareMode: true },
-        appType: 'spa',
-      });
-      app.use(vite.middlewares);
-    } else {
-      const distDir = path.resolve(__dirname, 'dist');
-      const indexHtmlPath = path.join(distDir, 'index.html');
-      app.use(express.static(distDir));
-      app.get('*', (req: Request, res: Response) => {
-        if (req.path === '/api' || req.path.startsWith('/api/')) {
-          res
-            .status(404)
-            .setHeader('Content-Type', 'application/json; charset=utf-8')
-            .json({ ok: false, error: 'نقطة نهاية API غير موجودة.' });
-          return;
-        }
-        if (fs.existsSync(indexHtmlPath)) {
-          res.sendFile(indexHtmlPath);
-        } else {
-          res.status(404).send('Build output not found. Run npm run build first.');
-        }
-      });
-    }
+async function mountFrontendMiddleware(
+  targetApp: Express,
+  prodMode: boolean
+): Promise<void> {
+  if (!prodMode) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    targetApp.use(vite.middlewares);
+    return;
   }
 
-  return app;
+  const distDir = path.resolve(__dirname, 'dist');
+  const indexHtmlPath = path.join(distDir, 'index.html');
+  targetApp.use(express.static(distDir));
+  targetApp.get('*', (req: Request, res: Response) => {
+    if (req.path === '/api' || req.path.startsWith('/api/')) {
+      res
+        .status(404)
+        .setHeader('Content-Type', 'application/json; charset=utf-8')
+        .json({ ok: false, error: 'نقطة نهاية API غير موجودة.' });
+      return;
+    }
+    if (fs.existsSync(indexHtmlPath)) {
+      res.sendFile(indexHtmlPath);
+    } else {
+      res.status(404).send('Build output not found. Run npm run build first.');
+    }
+  });
+}
+
+// Pre-configured Express app ready for Vercel Serverless Functions (api/index.ts)
+export const app: Express = express();
+mountApiRoutes(app);
+
+export async function createApp(options: CreateAppOptions = {}): Promise<Express> {
+  const instance = express();
+  const prodMode = options.isProduction ?? isProduction;
+  const includeFrontend = options.includeFrontend ?? !isRunningOnVercel;
+
+  mountApiRoutes(instance, options);
+
+  if (includeFrontend) {
+    await mountFrontendMiddleware(instance, prodMode);
+  }
+
+  return instance;
 }
 
 async function startServer() {
-  const app = await createApp();
+  if (isRunningOnVercel) {
+    return;
+  }
+  await mountFrontendMiddleware(app, isProduction);
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
@@ -276,10 +372,13 @@ const isDirectEntry =
   typeof process.argv[1] === 'string' &&
   path.resolve(process.argv[1]) === __filename;
 
-if (isDirectEntry) {
+if (isDirectEntry && !isRunningOnVercel) {
   startServer().catch((err) => {
     console.error('Failed to start server:', err);
     process.exit(1);
   });
 }
+
+export default app;
+
 

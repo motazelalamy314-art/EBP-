@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createApp } from '../server.ts';
+import vercelHandler from '../api/index.ts';
+import defaultApp, { createApp } from '../server.ts';
 
 async function withTestServer(
   run: (baseUrl: string) => Promise<void>,
@@ -12,7 +14,7 @@ async function withTestServer(
     includeFrontend: options?.includeFrontend ?? true,
     openRouterApiKey: '',
   });
-  const server = await new Promise<import('node:http').Server>((resolve) => {
+  const server = await new Promise<http.Server>((resolve) => {
     const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
   });
   try {
@@ -99,3 +101,32 @@ test('All /api/* routes return application/json before HTML fallback and unknown
     assert.match(unknownPost.headers.get('content-type') || '', /application\/json/i);
   });
 });
+
+test('Vercel handler api/index.ts forwards requests to default exported Express app and returns JSON', async () => {
+  assert.equal(typeof defaultApp, 'function');
+  assert.equal(typeof vercelHandler, 'function');
+
+  const server = http.createServer((req, res) => {
+    vercelHandler(req, res);
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+
+  try {
+    const { port } = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const health = await fetch(`${baseUrl}/api/health`);
+    assert.equal(health.status, 200);
+    assert.match(health.headers.get('content-type') || '', /application\/json/i);
+
+    const unknown = await fetch(`${baseUrl}/api/non-existent`);
+    assert.equal(unknown.status, 404);
+    assert.match(unknown.headers.get('content-type') || '', /application\/json/i);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+

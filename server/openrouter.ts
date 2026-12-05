@@ -566,7 +566,15 @@ export async function callOpenRouterChat(params: {
 
   const fetchImpl = params.fetchFn || fetch;
   const scrapeImpl = params.scrapeUrlFn || scrapeExternalSource;
-  const referer = (params.appUrl || 'http://localhost:3000').trim() || 'http://localhost:3000';
+  const rawAppUrl = (params.appUrl || '').trim();
+  const referer =
+    rawAppUrl &&
+    rawAppUrl !== 'MY_APP_URL' &&
+    /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(rawAppUrl)
+      ? rawAppUrl
+      : process.env.VERCEL
+      ? 'https://meridian-crylo.vercel.app'
+      : 'http://localhost:3000';
   const hasImages = messagesContainImages(params.messages);
   const shouldSendTools = params.enableWebsiteControl !== false && !params.jsonMode;
 
