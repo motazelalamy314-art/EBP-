@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { createApp } from '../server.ts';
+
+async function withTestServer(
+  run: (baseUrl: string) => Promise<void>,
+  options?: { isProduction?: boolean; includeFrontend?: boolean }
+) {
+  const app = await createApp({
+    isProduction: options?.isProduction ?? true,
+    includeFrontend: options?.includeFrontend ?? true,
+    openRouterApiKey: '',
+  });
+  const server = await new Promise<import('node:http').Server>((resolve) => {
+    const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+  try {
+    const { port } = server.address() as AddressInfo;
+    await run(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+test('All /api/* routes return application/json before HTML fallback and unknown /api/* paths return 404 JSON', async () => {
+  await withTestServer(async (baseUrl) => {
+    const health = await fetch(`${baseUrl}/api/health`);
+    assert.equal(health.status, 200);
+    assert.match(health.headers.get('content-type') || '', /application\/json/i);
+    const healthJson = (await health.json()) as { ok?: boolean };
+    assert.equal(healthJson.ok, true);
+
+    const statusResp = await fetch(`${baseUrl}/api/ai/status`);
+    assert.equal(statusResp.status, 200);
+    assert.match(statusResp.headers.get('content-type') || '', /application\/json/i);
+
+    const postTest = await fetch(`${baseUrl}/api/ai/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'google/gemini-2.5-flash' }),
+    });
+    assert.equal(postTest.status, 503);
+    assert.match(postTest.headers.get('content-type') || '', /application\/json/i);
+    const postTestJson = (await postTest.json()) as { ok?: boolean; error?: string };
+    assert.equal(postTestJson.ok, false);
+    assert.ok(postTestJson.error?.includes('OPENROUTER_API_KEY'));
+
+    const getTest = await fetch(`${baseUrl}/api/ai/test`);
+    assert.equal(getTest.status, 503);
+    assert.match(getTest.headers.get('content-type') || '', /application\/json/i);
+    const getTestJson = (await getTest.json()) as { ok?: boolean };
+    assert.equal(getTestJson.ok, false);
+
+    const chatAlias = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'أهلاً' }] }),
+    });
+    assert.equal(chatAlias.status, 503);
+    assert.match(chatAlias.headers.get('content-type') || '', /application\/json/i);
+
+    const aiChat = await fetch(`${baseUrl}/api/ai/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'أهلاً' }] }),
+    });
+    assert.equal(aiChat.status, 503);
+    assert.match(aiChat.headers.get('content-type') || '', /application\/json/i);
+
+    const scrapeBad = await fetch(`${baseUrl}/api/scrape-source`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
+    });
+    assert.equal(scrapeBad.status, 400);
+    assert.match(scrapeBad.headers.get('content-type') || '', /application\/json/i);
+
+    const malformedJson = await fetch(`${baseUrl}/api/ai/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json',
+    });
+    assert.equal(malformedJson.status, 400);
+    assert.match(malformedJson.headers.get('content-type') || '', /application\/json/i);
+    const malformedBody = (await malformedJson.json()) as { ok?: boolean; error?: string };
+    assert.equal(malformedBody.ok, false);
+
+    const unknownGet = await fetch(`${baseUrl}/api/unknown-endpoint`);
+    assert.equal(unknownGet.status, 404);
+    assert.match(unknownGet.headers.get('content-type') || '', /application\/json/i);
+    const unknownGetJson = (await unknownGet.json()) as { ok?: boolean };
+    assert.equal(unknownGetJson.ok, false);
+
+    const unknownPost = await fetch(`${baseUrl}/api/unknown/nested/path`, {
+      method: 'POST',
+    });
+    assert.equal(unknownPost.status, 404);
+    assert.match(unknownPost.headers.get('content-type') || '', /application\/json/i);
+  });
+});
