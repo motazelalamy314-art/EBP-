@@ -118,6 +118,7 @@ export interface OpenRouterRequestPayload {
   messages: OpenRouterMessage[];
   temperature: number;
   top_p: number;
+  max_tokens?: number;
   response_format?: { type: 'json_object' };
   tools?: OpenRouterToolDefinition[];
   tool_choice?: 'auto' | 'none';
@@ -306,12 +307,14 @@ export function buildOpenRouterPayload(params: {
   modelsOverride?: string[];
   temperature?: number;
   top_p?: number;
+  maxTokens?: number;
   jsonMode?: boolean;
   enableWebsiteControl?: boolean;
 }): OpenRouterRequestPayload {
   const rawRequested = (params.model || '').trim();
   const cleanRequested =
-    rawRequested.toLowerCase() === 'meta-llama/llama-3.3-70b-instruct'
+    rawRequested.toLowerCase() === 'meta-llama/llama-3.3-70b-instruct' ||
+    rawRequested.length > 120
       ? ''
       : rawRequested;
   const baseModels =
@@ -344,6 +347,14 @@ export function buildOpenRouterPayload(params: {
     temperature,
     top_p,
   };
+
+  if (
+    typeof params.maxTokens === 'number' &&
+    Number.isFinite(params.maxTokens) &&
+    params.maxTokens > 0
+  ) {
+    payload.max_tokens = Math.min(8192, Math.floor(params.maxTokens));
+  }
 
   if (params.jsonMode) {
     payload.response_format = { type: 'json_object' };
@@ -532,6 +543,7 @@ export async function callOpenRouterChat(params: {
   model?: string;
   temperature?: number;
   top_p?: number;
+  maxTokens?: number;
   jsonMode?: boolean;
   enableWebsiteControl?: boolean;
   appUrl?: string;
@@ -724,6 +736,7 @@ export async function callOpenRouterChat(params: {
     modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
     temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
     top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+    maxTokens: params.maxTokens,
     jsonMode: params.jsonMode,
     enableWebsiteControl: shouldSendTools,
   });
@@ -743,6 +756,7 @@ export async function callOpenRouterChat(params: {
         modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
         temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
         top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+        maxTokens: params.maxTokens,
         jsonMode: params.jsonMode,
         enableWebsiteControl: false,
       });
@@ -761,6 +775,7 @@ export async function callOpenRouterChat(params: {
         modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
         temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
         top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+        maxTokens: params.maxTokens,
         jsonMode: false,
         enableWebsiteControl: false,
       });
@@ -777,6 +792,7 @@ export async function callOpenRouterChat(params: {
         modelsOverride: [...OPENROUTER_VISION_MODELS],
         temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
         top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+        maxTokens: params.maxTokens,
         jsonMode: false,
         enableWebsiteControl: false,
       });
@@ -785,4 +801,57 @@ export async function callOpenRouterChat(params: {
 
     throw err;
   }
+}
+
+export async function testOpenRouterConnection(params: {
+  apiKey: string | undefined;
+  model?: string;
+  appUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<{
+  ok: true;
+  model: string;
+  provider?: string;
+  latencyMs: number;
+  reply: string;
+  message: string;
+}> {
+  const started = Date.now();
+  const requestedModel =
+    typeof params.model === 'string' && params.model.trim() && params.model.trim().length <= 120
+      ? params.model.trim()
+      : undefined;
+
+  const result = await callOpenRouterChat({
+    apiKey: params.apiKey,
+    model: requestedModel,
+    appUrl: params.appUrl,
+    fetchFn: params.fetchFn,
+    enableWebsiteControl: false,
+    maxTokens: 24,
+    temperature: OPENROUTER_DEFAULT_TEMPERATURE,
+    top_p: OPENROUTER_DEFAULT_TOP_P,
+    messages: [
+      {
+        role: 'system',
+        content: 'رد بعبارة قصيرة جداً بالعامية المصرية: جاهز والشبكة تمام.',
+      },
+      {
+        role: 'user',
+        content: 'اختبار الاتصال',
+      },
+    ],
+  });
+
+  const latencyMs = Date.now() - started;
+  return {
+    ok: true,
+    model: result.model,
+    provider: result.provider,
+    latencyMs,
+    reply: result.text,
+    message: `تم الاتصال بنجاح عبر OpenRouter (${result.model}${
+      result.provider ? ` / ${result.provider}` : ''
+    }) في ${latencyMs}ms`,
+  };
 }

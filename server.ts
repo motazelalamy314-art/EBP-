@@ -10,6 +10,7 @@ import {
   OPENROUTER_PROVIDER_ORDER,
   OpenRouterError,
   callOpenRouterChat,
+  testOpenRouterConnection,
   validateChatMessages,
 } from './server/openrouter.ts';
 import { ScrapeError, scrapeExternalSource } from './server/scraper.ts';
@@ -44,48 +45,32 @@ async function startServer() {
     });
   });
 
-  app.post('/api/ai/test', async (req: Request, res: Response) => {
-    const started = Date.now();
+  const handleAiTest = async (req: Request, res: Response) => {
     try {
-      const requestedModel =
+      const bodyModel =
         req.body && typeof req.body === 'object' && typeof req.body.model === 'string'
           ? req.body.model
           : undefined;
+      const queryModel =
+        typeof req.query?.model === 'string' ? req.query.model : undefined;
+      const requestedModel = (bodyModel || queryModel || '').trim() || undefined;
 
-      const result = await callOpenRouterChat({
+      const result = await testOpenRouterConnection({
         apiKey: process.env.OPENROUTER_API_KEY,
         model: requestedModel,
         appUrl: process.env.APP_URL,
-        messages: [
-          {
-            role: 'system',
-            content: 'أجب بعبارة قصيرة باللغة العربية فقط: تم الاتصال بنجاح.',
-          },
-          {
-            role: 'user',
-            content: 'اختبار اتصال الخادم',
-          },
-        ],
-        temperature: 0.3,
-        top_p: 0.85,
       });
 
-      res.json({
-        ok: true,
-        model: result.model,
-        provider: result.provider,
-        latencyMs: Date.now() - started,
-        message: `تم الاتصال بنجاح عبر OpenRouter (${result.model}${
-          result.provider ? ` / ${result.provider}` : ''
-        }) في ${Date.now() - started}ms`,
-      });
+      res.json(result);
     } catch (err) {
       const status = err instanceof OpenRouterError ? err.status : 500;
       const message =
         err instanceof Error ? err.message : 'فشل الاتصال بخادم OpenRouter.';
       res.status(status).json({ ok: false, error: message });
     }
-  });
+  };
+
+  app.route('/api/ai/test').get(handleAiTest).post(handleAiTest);
 
   app.post('/api/ai/chat', async (req: Request, res: Response) => {
     try {
@@ -150,6 +135,10 @@ async function startServer() {
           : 'تعذر جلب النص من الرابط الخارجي.';
       res.status(status).json({ error: message });
     }
+  });
+
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ ok: false, error: 'نقطة نهاية API غير موجودة.' });
   });
 
   if (!isProduction) {

@@ -115,9 +115,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const handleTestConnection = async () => {
     setIsTesting(true);
     setTestResult(null);
+    const trimmedCustom = (settings.customModelId || '').trim();
+    const isDeprecatedLlama =
+      trimmedCustom.toLowerCase() === 'meta-llama/llama-3.3-70b-instruct';
+    const effectiveSettings = isDeprecatedLlama
+      ? { ...settings, customModelId: '' }
+      : settings;
+
+    if (isDeprecatedLlama) {
+      onUpdateSettings({ customModelId: '' });
+    }
+
     try {
-      const res = await testAiConnection(settings);
+      const res = await testAiConnection(effectiveSettings);
       setTestResult(res);
+
+      const usesServerOpenRouter =
+        effectiveSettings.provider === 'openrouter_backend' ||
+        (effectiveSettings.provider === 'gemini' &&
+          !(effectiveSettings.customGeminiApiKey || '').trim());
+
+      if (usesServerOpenRouter) {
+        if (res.ok) {
+          setServerAiConfigured(true);
+        } else if (res.message.includes('OPENROUTER_API_KEY')) {
+          setServerAiConfigured(false);
+        }
+      }
     } catch (err) {
       setTestResult({
         ok: false,

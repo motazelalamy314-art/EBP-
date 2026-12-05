@@ -610,11 +610,18 @@ export async function testAiConnection(
 
   if (shouldUseBackendOpenRouter(settings)) {
     try {
-      const resp = await fetch('/api/ai/test', {
+      const backendModel = resolveBackendModel(settings);
+      let resp = await fetch('/api/ai/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: resolveBackendModel(settings) }),
+        body: JSON.stringify({ model: backendModel }),
       });
+
+      if (resp.status === 405) {
+        const query = backendModel ? `?model=${encodeURIComponent(backendModel)}` : '';
+        resp = await fetch(`/api/ai/test${query}`, { method: 'GET' });
+      }
+
       const data = await parseSafeJsonResponse<{
         ok?: boolean;
         message?: string;

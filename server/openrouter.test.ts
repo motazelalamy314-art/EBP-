@@ -15,6 +15,7 @@ import {
   callOpenRouterChat,
   extractOpenRouterText,
   extractOpenRouterToolCalls,
+  testOpenRouterConnection,
   validateChatMessages,
 } from './openrouter.ts';
 
@@ -520,4 +521,45 @@ test('callOpenRouterChat executes scrape_webpage tool server-side and passes scr
   assert.ok(result.text.includes('البلاستيدات الخضراء'));
 });
 
+test('testOpenRouterConnection requires apiKey and sends lightweight completion without tools', async () => {
+  await assert.rejects(
+    () => testOpenRouterConnection({ apiKey: '   ' }),
+    (err: unknown) => err instanceof OpenRouterError && err.status === 503
+  );
 
+  let capturedUrl = '';
+  let capturedAuth = '';
+  let capturedBody: Record<string, unknown> | null = null;
+
+  const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    capturedUrl = String(url);
+    const headers = init?.headers as Record<string, string>;
+    capturedAuth = headers.Authorization;
+    capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(
+      JSON.stringify({
+        model: 'google/gemini-2.5-flash',
+        provider: 'Google AI Studio',
+        choices: [{ message: { content: 'جاهز والشبكة تمام.' } }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const result = await testOpenRouterConnection({
+    apiKey: 'test-or-key',
+    model: 'google/gemma-3-27b-it',
+    fetchFn: mockFetch,
+  });
+
+  assert.equal(capturedUrl, OPENROUTER_ENDPOINT);
+  assert.equal(capturedAuth, 'Bearer test-or-key');
+  assert.equal((capturedBody as { max_tokens?: number } | null)?.max_tokens, 24);
+  assert.equal((capturedBody as { tools?: unknown } | null)?.tools, undefined);
+  assert.equal((capturedBody as { model?: string } | null)?.model, 'google/gemma-3-27b-it');
+  assert.equal(result.ok, true);
+  assert.equal(result.model, 'google/gemini-2.5-flash');
+  assert.equal(result.provider, 'Google AI Studio');
+  assert.equal(result.reply, 'جاهز والشبكة تمام.');
+  assert.ok(result.message.includes('OpenRouter'));
+});
