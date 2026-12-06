@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   CONTROL_WEBSITE_TOOL_DEFINITION,
   EGYPTIAN_ARABIC_SYSTEM_RULE,
+  MERMAID_DIAGRAM_SYSTEM_RULE,
+  MERMAID_STRICT_ARABIC_DIAGRAM_RULE,
   OPENROUTER_DEFAULT_MODELS,
   OPENROUTER_DEFAULT_TEMPERATURE,
   OPENROUTER_DEFAULT_TOP_P,
@@ -563,5 +565,67 @@ test('testOpenRouterConnection requires apiKey and sends lightweight completion 
   assert.equal(result.reply, 'جاهز والشبكة تمام.');
   assert.ok(result.message.includes('OpenRouter'));
 });
+
+test('buildOpenRouterPayload injects rich flowchart TD/LR Mermaid rules (banning mindmap and abstract web photos) without duplicating', () => {
+  const generalPayload = buildOpenRouterPayload({
+    messages: [
+      { role: 'system', content: 'أنت معلم ذكي' },
+      { role: 'user', content: 'ارسم مخططاً توضيحياً' },
+    ],
+  });
+  const sysGeneral = String(generalPayload.messages[0].content);
+  assert.ok(sysGeneral.includes(MERMAID_DIAGRAM_SYSTEM_RULE));
+  assert.ok(sysGeneral.includes('flowchart TD'));
+  assert.ok(sysGeneral.includes('<br/>'));
+  assert.ok(sysGeneral.includes('يُمنع تماماً استخدام صيغة mindmap'));
+  assert.ok(sysGeneral.includes('Caridea'));
+
+  const strictPayload = buildOpenRouterPayload({
+    messages: [
+      { role: 'system', content: STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE },
+      { role: 'user', content: 'اشرح الموقف الفلسفي' },
+    ],
+  });
+  const sysStrict = String(strictPayload.messages[0].content);
+  assert.ok(sysStrict.includes(MERMAID_STRICT_ARABIC_DIAGRAM_RULE));
+  assert.ok(sysStrict.includes('<br/>'));
+  assert.ok(sysStrict.includes('يُمنع تماماً استخدام صيغة mindmap'));
+  assert.ok(sysStrict.includes('Averroes'));
+
+  const alreadyInjected = buildOpenRouterPayload({
+    messages: [
+      { role: 'system', content: 'أنت معلم\n\n```mermaid\nflowchart TD\n```' },
+      { role: 'user', content: 'اشرح' },
+    ],
+  });
+  assert.equal(
+    String(alreadyInjected.messages[0].content).includes(MERMAID_DIAGRAM_SYSTEM_RULE),
+    false
+  );
+});
+
+test('buildOpenRouterPayload excludes exam, quiz, Q&A, and script prompts from mandatory visual aids rule', () => {
+  assert.ok(MERMAID_DIAGRAM_SYSTEM_RULE.includes('وسيلتين بصريتين على الأقل'));
+  assert.ok(MERMAID_DIAGRAM_SYSTEM_RULE.includes('[[WEB_IMAGE:'));
+
+  for (const modeMarker of [
+    'وضع الشرح: "امتحان"',
+    'وضع الشرح: "امتحان شامل"',
+    'وضع الشرح: "اجابة سؤال"',
+    'وضع الشرح: "بنك اسئلة"',
+    'وضع الشرح: "اسكريبت"',
+  ]) {
+    const payload = buildOpenRouterPayload({
+      messages: [
+        { role: 'system', content: `أنت معلم مصري\n${modeMarker}` },
+        { role: 'user', content: 'نفذ المطلوب' },
+      ],
+    });
+    const sys = String(payload.messages[0].content);
+    assert.equal(sys.includes(MERMAID_DIAGRAM_SYSTEM_RULE), false);
+    assert.equal(sys.includes('وسيلتين بصريتين على الأقل'), false);
+  }
+});
+
 
 

@@ -32,12 +32,14 @@ import {
   getSubjectDisplayName,
   getSubjectStats,
   hasDisallowedScriptFormatting,
+  hasYouTubePlaylistParam,
   isBranchRequiredForMode,
   isEnglishStemSubject,
   isLessonLockedForMode,
   isLessonRequiredForMode,
   isStrictArabicSubject,
   isValidHttpUrl,
+  isVisualExplanationMode,
   mergeExtractedCurriculum,
   mergeManualCurriculum,
   normalizeBranchTree,
@@ -55,8 +57,10 @@ import {
 import {
   YOUTUBE_NO_CAPTIONS_WARNING,
   extractRelevantSourceExcerpts,
+  fetchYouTubePlaylistFromApi,
   fetchYouTubeTranscriptFromApi,
   isBareUrlOnlySourceContent,
+  searchYouTubeVideosFromApi,
 } from './sourceLookup.ts';
 
 test('zero-start state initializes with 9 official subjects and 0 metrics/branches/lessons', () => {
@@ -1370,4 +1374,164 @@ test('sourceLookup skips bare URL-only video sources to prevent hallucination an
   });
   assert.equal(validTranscriptSubmit.ok, true);
 });
+
+test('sanitizeStrictArabicOutput preserves [[SOURCE_PAGE]] tags and SVG diagrams while keeping descriptions and diagram text Arabic-only', () => {
+  const input = [
+    'الفلسفة Philosophy بتعلمنا نفكر صح.',
+    '',
+    '[[SOURCE_PAGE: src_1700_abcd | 12 | جدول Logical Thinking مقارنة التفكير]]',
+    '',
+    '```svg',
+    '<svg viewBox="0 0 800 450" direction="rtl"><rect x="20" y="20" width="200" height="80" fill="#1e293b" /><text x="120" y="60" fill="#f8fafc">مراحل التفكير Logic</text></svg>',
+    '```',
+  ].join('\n');
+
+  const sanitized = sanitizeStrictArabicOutput(input);
+
+  assert.ok(sanitized.includes('[[SOURCE_PAGE: src_1700_abcd | 12 | جدول مقارنة التفكير]]'));
+  assert.ok(sanitized.includes('viewBox="0 0 800 450"'));
+  assert.ok(sanitized.includes('fill="#1e293b"'));
+  assert.ok(sanitized.includes('مراحل التفكير'));
+  assert.equal(/Philosophy|Logical Thinking|Logic/i.test(sanitized), false);
+});
+
+test('validateAndParseBackup preserves hasPdfBlob metadata flag on sources', () => {
+  const state = createInitialState();
+  state.sources.push({
+    id: 'src_pdf_1',
+    subjectId: 'science',
+    title: 'كتاب العلوم المتكاملة',
+    type: 'ministry_book',
+    level: 'O-Level',
+    content: '--- [صفحة 1] ---\nالنظام البيئي',
+    charCount: 30,
+    pageCount: 40,
+    hasPdfBlob: true,
+    active: true,
+    createdAt: '2026-12-06T00:00:00Z',
+  });
+
+  const restored = validateAndParseBackup(JSON.stringify(state));
+  assert.equal(restored.sources[0]?.hasPdfBlob, true);
+});
+
+test('sanitizeStrictArabicOutput preserves ```mermaid flowchart TD, <br/> line breaks, and legacy structure while stripping stray English words', () => {
+  const input = [
+    'الفلسفة Philosophy بتخلينا نفكر.',
+    '',
+    '```mermaid',
+    'flowchart TD',
+    '  A["العصر اليوناني<br/>سقراط: مبدأ اعرف نفسك Philosophy"] --> B["العصر الوسيط<br/>التوفيق بين الفلسفة والدين Logic"]',
+    '  A --> C["تحديات الموقف الفلسفي Challenges"]',
+    '```',
+  ].join('\n');
+
+  const sanitized = sanitizeStrictArabicOutput(input);
+  assert.ok(sanitized.includes('```mermaid\nflowchart TD'));
+  assert.ok(
+    sanitized.includes(
+      'A["العصر اليوناني<br/>سقراط: مبدأ اعرف نفسك"] --> B["العصر الوسيط<br/>التوفيق بين الفلسفة والدين"]'
+    )
+  );
+  assert.ok(sanitized.includes('A --> C["تحديات الموقف الفلسفي"]'));
+  assert.equal(/Philosophy|Logic|Challenges/i.test(sanitized), false);
+});
+
+test('isVisualExplanationMode includes explanation/study modes and excludes exam, quiz, Q&A, and script modes', () => {
+  assert.equal(isVisualExplanationMode('detailed'), true);
+  assert.equal(isVisualExplanationMode('specific'), true);
+  assert.equal(isVisualExplanationMode('quick_review'), true);
+  assert.equal(isVisualExplanationMode('comprehensive_review'), true);
+
+  assert.equal(isVisualExplanationMode('exam'), false);
+  assert.equal(isVisualExplanationMode('comprehensive_exam'), false);
+  assert.equal(isVisualExplanationMode('question_bank'), false);
+  assert.equal(isVisualExplanationMode('qa'), false);
+  assert.equal(isVisualExplanationMode('script'), false);
+});
+
+test('sanitizeStrictArabicOutput preserves internal [[WEB_IMAGE]] English query while keeping visible caption purely Arabic', () => {
+  const input = [
+    'المماليك History حاربوا في معركة تاريخية كبيرة.',
+    '',
+    '[[WEB_IMAGE: Averroes | ابن رشد الفيلسوف Medieval الأندلسي]]',
+  ].join('\n');
+
+  const sanitized = sanitizeStrictArabicOutput(input);
+  assert.ok(
+    sanitized.includes('[[WEB_IMAGE: Averroes | ابن رشد الفيلسوف الأندلسي]]')
+  );
+  assert.equal(sanitized.includes('History'), false);
+  assert.equal(sanitized.includes('Medieval'), false);
+});
+
+test('playlist source type detection and client API wrappers validate URLs and normalize search/playlist items', async () => {
+  assert.equal(SOURCE_TYPE_LABELS.playlist, 'قائمة تشغيل');
+  assert.equal(hasYouTubePlaylistParam('https://www.youtube.com/playlist?list=PL12345'), true);
+  assert.equal(
+    hasYouTubePlaylistParam('https://www.youtube.com/watch?v=EduVid12345&list=PL67890'),
+    true
+  );
+  assert.equal(hasYouTubePlaylistParam('https://www.youtube.com/watch?v=EduVid12345'), false);
+  assert.equal(hasYouTubePlaylistParam('https://evil.com/?list=PL12345'), false);
+
+  const searchFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: true,
+        videos: [
+          {
+            videoId: 'SearchVid01',
+            title: 'شرح الفلسفة للصف الأول الثانوي',
+            channelName: 'قناة التعليم',
+            duration: '15:30',
+            thumbnail: 'https://i.ytimg.com/vi/SearchVid01/hqdefault.jpg',
+            url: 'https://www.youtube.com/watch?v=SearchVid01',
+          },
+          {
+            videoId: 'BadId',
+            title: 'invalid id ignored',
+            channelName: 'bad',
+            duration: '',
+            thumbnail: '',
+            url: '',
+          },
+        ],
+      }),
+      { status: 200 }
+    )) as typeof fetch;
+
+  const searchResults = await searchYouTubeVideosFromApi('الفلسفة', searchFetch);
+  assert.equal(searchResults.length, 1);
+  assert.equal(searchResults[0].videoId, 'SearchVid01');
+
+  const playlistFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: true,
+        playlistId: 'PLhist2026',
+        playlistTitle: 'دروس التاريخ كاملة',
+        videos: [
+          {
+            videoId: 'HistVid0001',
+            title: 'الدرس الأول: الحضارة والتاريخ',
+            channelName: 'قناة التاريخ',
+            duration: '22:10',
+            thumbnail: 'http://127.0.0.1/unsafe.jpg',
+            url: 'https://www.youtube.com/watch?v=HistVid0001',
+          },
+        ],
+      }),
+      { status: 200 }
+    )) as typeof fetch;
+
+  const playlistRes = await fetchYouTubePlaylistFromApi(
+    'https://www.youtube.com/playlist?list=PLhist2026',
+    playlistFetch
+  );
+  assert.equal(playlistRes.playlistTitle, 'دروس التاريخ كاملة');
+  assert.equal(playlistRes.videos.length, 1);
+  assert.equal(playlistRes.videos[0].thumbnail, 'https://i.ytimg.com/vi/HistVid0001/hqdefault.jpg');
+});
+
 

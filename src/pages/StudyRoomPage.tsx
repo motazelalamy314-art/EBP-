@@ -1012,7 +1012,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
           {/* Modes 1, 3, 4, 5, 6, 8, 9: Rich Markdown + KaTeX */}
           {selectedMode !== 'script' && selectedMode !== 'question_bank' && (
-            <MarkdownRenderer content={responseText} />
+            <MarkdownRenderer content={responseText} sources={state.sources} />
           )}
 
           {/* Mode 7: 100-Question Bank (Interactive Quiz Mode + Readable Answer Key) */}
@@ -1066,7 +1066,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               </div>
 
               {quizView === 'answer_key' ? (
-                <MarkdownRenderer content={responseText} />
+                <MarkdownRenderer content={responseText} sources={state.sources} />
               ) : (
                 <div className="space-y-4">
                   {/* Quiz Score Banner */}

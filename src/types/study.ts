@@ -51,6 +51,7 @@ export type SourceType =
   | 'summary_sheet'
   | 'video_article'
   | 'video_link'
+  | 'playlist'
   | 'web_article';
 
 export type SourceLevel = 'O-Level' | 'A-Level';
@@ -98,6 +99,7 @@ export interface SourceItem {
   images?: SourceImageAttachment[];
   charCount: number;
   pageCount?: number;
+  hasPdfBlob?: boolean;
   active: boolean;
   createdAt: string;
 }

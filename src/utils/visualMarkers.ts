@@ -1,0 +1,732 @@
+export interface SourcePageCitation {
+  raw: string;
+  sourceId: string;
+  pageNumber: number;
+  description: string;
+}
+
+export interface WebImageDirective {
+  raw: string;
+  query: string;
+  caption: string;
+}
+
+export type MarkdownVisualSegment =
+  | { type: 'markdown'; content: string }
+  | { type: 'source_page'; citation: SourcePageCitation }
+  | { type: 'web_image'; image: WebImageDirective };
+
+const ARABIC_INDIC_DIGIT_MAP: Record<string, string> = {
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
+  '۰': '0',
+  '۱': '1',
+  '۲': '2',
+  '۳': '3',
+  '۴': '4',
+  '۵': '5',
+  '۶': '6',
+  '۷': '7',
+  '۸': '8',
+  '۹': '9',
+};
+
+export function normalizeArabicDigits(input: string): string {
+  return (input || '').replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_DIGIT_MAP[ch] ?? ch);
+}
+
+/**
+ * Extracts sorted unique page numbers referenced via `--- [صفحة X] ---` / `--- صفحة X ---`
+ * markers or image attachments.
+ */
+export function extractPdfPageNumbersFromContent(
+  content: string,
+  images?: Array<{ pageNumber?: number }>
+): number[] {
+  const pages = new Set<number>();
+  const pageRegex = /---\s*\[?\s*(?:صفحة|page)\s*([٠-٩۰-۹\d]+)\s*\]?\s*---/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pageRegex.exec(content || '')) !== null) {
+    const parsed = Number.parseInt(normalizeArabicDigits(match[1]), 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      pages.add(parsed);
+    }
+  }
+  if (Array.isArray(images)) {
+    for (const img of images) {
+      if (typeof img?.pageNumber === 'number' && Number.isFinite(img.pageNumber) && img.pageNumber > 0) {
+        pages.add(Math.floor(img.pageNumber));
+      }
+    }
+  }
+  return Array.from(pages).sort((a, b) => a - b);
+}
+
+export function parseSourcePageTag(rawInner: string): Omit<SourcePageCitation, 'raw'> | null {
+  const parts = (rawInner || '').split('|').map((p) => p.trim());
+  if (parts.length < 2) return null;
+
+  const sourceId = parts[0];
+  const pageMatch = normalizeArabicDigits(parts[1]).match(/\d+/);
+  if (!sourceId || !pageMatch) return null;
+
+  const pageNumber = Number.parseInt(pageMatch[0], 10);
+  if (!Number.isFinite(pageNumber) || pageNumber < 1) return null;
+
+  const description = parts.slice(2).join(' | ').trim() || `صفحة ${pageNumber} من المصدر`;
+  return {
+    sourceId,
+    pageNumber,
+    description,
+  };
+}
+
+export function parseWebImageTag(rawInner: string): Omit<WebImageDirective, 'raw'> | null {
+  const parts = (rawInner || '').split('|').map((p) => p.trim());
+  const query = (parts[0] || '').replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim();
+  if (!query) return null;
+
+  const rawCaption = parts.slice(1).join(' | ').trim();
+  const caption = rawCaption || 'صورة توضيحية تعليمية';
+  return {
+    query,
+    caption,
+  };
+}
+
+function findCodeFenceRanges(text: string): Array<{ start: number; end: number }> {
+  const fenceRegex = /```[\s\S]*?```/g;
+  const codeRanges: Array<{ start: number; end: number }> = [];
+  let fenceMatch: RegExpExecArray | null;
+  while ((fenceMatch = fenceRegex.exec(text)) !== null) {
+    codeRanges.push({
+      start: fenceMatch.index,
+      end: fenceMatch.index + fenceMatch[0].length,
+    });
+  }
+  return codeRanges;
+}
+
+const SOURCE_PAGE_TAG_REGEX =
+  /\[\[?\s*SOURCE_PAGE\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+
+const VISUAL_MARKER_TAG_REGEX =
+  /\[\[?\s*(SOURCE_PAGE|WEB_IMAGE)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+
+/**
+ * Splits markdown content around `[[SOURCE_PAGE: sourceId | pageNumber | وصف الصفحة]]` tags
+ * outside fenced code blocks so interactive page preview cards render cleanly without invalid HTML nesting.
+ */
+export function splitMarkdownWithSourcePages(markdown: string): MarkdownVisualSegment[] {
+  const text = markdown || '';
+  if (!text) return [];
+
+  const segments: MarkdownVisualSegment[] = [];
+  const codeRanges = findCodeFenceRanges(text);
+  const isInsideCodeFence = (idx: number) =>
+    codeRanges.some((r) => idx >= r.start && idx < r.end);
+
+  let cursor = 0;
+  SOURCE_PAGE_TAG_REGEX.lastIndex = 0;
+  let tagMatch: RegExpExecArray | null;
+
+  while ((tagMatch = SOURCE_PAGE_TAG_REGEX.exec(text)) !== null) {
+    if (isInsideCodeFence(tagMatch.index)) {
+      continue;
+    }
+
+    const parsed = parseSourcePageTag(tagMatch[1]);
+    if (!parsed) {
+      continue;
+    }
+
+    if (tagMatch.index > cursor) {
+      const mdChunk = text.slice(cursor, tagMatch.index);
+      if (mdChunk.trim()) {
+        segments.push({ type: 'markdown', content: mdChunk });
+      }
+    }
+
+    segments.push({
+      type: 'source_page',
+      citation: {
+        raw: tagMatch[0],
+        ...parsed,
+      },
+    });
+
+    cursor = tagMatch.index + tagMatch[0].length;
+  }
+
+  if (cursor < text.length) {
+    const tail = text.slice(cursor);
+    if (tail.trim()) {
+      segments.push({ type: 'markdown', content: tail });
+    }
+  }
+
+  return segments;
+}
+
+/**
+ * Splits markdown content around BOTH `[[SOURCE_PAGE: ...]]` and `[[WEB_IMAGE: query | caption]]`
+ * tags outside fenced code blocks in exact document order.
+ */
+export function splitMarkdownWithVisualMarkers(markdown: string): MarkdownVisualSegment[] {
+  const text = markdown || '';
+  if (!text) return [];
+
+  const segments: MarkdownVisualSegment[] = [];
+  const codeRanges = findCodeFenceRanges(text);
+  const isInsideCodeFence = (idx: number) =>
+    codeRanges.some((r) => idx >= r.start && idx < r.end);
+
+  let cursor = 0;
+  VISUAL_MARKER_TAG_REGEX.lastIndex = 0;
+  let tagMatch: RegExpExecArray | null;
+
+  while ((tagMatch = VISUAL_MARKER_TAG_REGEX.exec(text)) !== null) {
+    if (isInsideCodeFence(tagMatch.index)) {
+      continue;
+    }
+
+    const tagType = (tagMatch[1] || '').toUpperCase();
+    const rawInner = tagMatch[2] || '';
+
+    if (tagType === 'SOURCE_PAGE') {
+      const parsed = parseSourcePageTag(rawInner);
+      if (!parsed) continue;
+
+      if (tagMatch.index > cursor) {
+        const mdChunk = text.slice(cursor, tagMatch.index);
+        if (mdChunk.trim()) {
+          segments.push({ type: 'markdown', content: mdChunk });
+        }
+      }
+      segments.push({
+        type: 'source_page',
+        citation: { raw: tagMatch[0], ...parsed },
+      });
+      cursor = tagMatch.index + tagMatch[0].length;
+    } else if (tagType === 'WEB_IMAGE') {
+      const parsed = parseWebImageTag(rawInner);
+      if (!parsed) continue;
+
+      if (tagMatch.index > cursor) {
+        const mdChunk = text.slice(cursor, tagMatch.index);
+        if (mdChunk.trim()) {
+          segments.push({ type: 'markdown', content: mdChunk });
+        }
+      }
+      segments.push({
+        type: 'web_image',
+        image: { raw: tagMatch[0], ...parsed },
+      });
+      cursor = tagMatch.index + tagMatch[0].length;
+    }
+  }
+
+  if (cursor < text.length) {
+    const tail = text.slice(cursor);
+    if (tail.trim()) {
+      segments.push({ type: 'markdown', content: tail });
+    }
+  }
+
+  return segments;
+}
+
+/**
+ * Normalizes fenced xml/html blocks containing <svg> or standalone inline <svg>...</svg>
+ * blocks into standard ```svg fenced code blocks for uniform interactive rendering.
+ */
+export function normalizeSvgCodeBlocksInMarkdown(markdown: string): string {
+  const text = markdown || '';
+  if (!/<svg\b/i.test(text)) return text;
+
+  const parts = text.split(/(```[\s\S]*?```)/g);
+  return parts
+    .map((part) => {
+      if (part.startsWith('```') && part.endsWith('```')) {
+        const fenceHeaderMatch = part.match(/^```([a-zA-Z0-9_-]*)\s*\n([\s\S]*?)```$/);
+        if (!fenceHeaderMatch) return part;
+        const lang = (fenceHeaderMatch[1] || '').toLowerCase();
+        const body = fenceHeaderMatch[2] || '';
+        if (
+          (lang === 'xml' || lang === 'html' || lang === '') &&
+          /^\s*<svg\b[\s\S]*<\/svg>\s*$/i.test(body)
+        ) {
+          return `\`\`\`svg\n${body.trim()}\n\`\`\``;
+        }
+        return part;
+      }
+
+      return part.replace(/<svg\b[\s\S]*?<\/svg>/gi, (svgMatch) => {
+        return `\n\n\`\`\`svg\n${svgMatch.trim()}\n\`\`\`\n\n`;
+      });
+    })
+    .join('');
+}
+
+const ALLOWED_SVG_TAGS = new Set([
+  'svg',
+  'g',
+  'defs',
+  'lineargradient',
+  'radialgradient',
+  'stop',
+  'marker',
+  'pattern',
+  'clippath',
+  'rect',
+  'circle',
+  'ellipse',
+  'line',
+  'polyline',
+  'polygon',
+  'path',
+  'text',
+  'tspan',
+  'title',
+  'desc',
+]);
+
+const STRIP_WITH_CONTENT_TAGS = [
+  'script',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'style',
+  'link',
+  'meta',
+  'base',
+  'use',
+  'image',
+  'a',
+  'animate',
+  'animatemotion',
+  'animatetransform',
+  'set',
+];
+
+const ALLOWED_SVG_ATTRS = new Set([
+  'id',
+  'xmlns',
+  'viewbox',
+  'width',
+  'height',
+  'preserveaspectratio',
+  'direction',
+  'unicode-bidi',
+  'transform',
+  'opacity',
+  'fill',
+  'fill-opacity',
+  'fill-rule',
+  'stroke',
+  'stroke-width',
+  'stroke-opacity',
+  'stroke-dasharray',
+  'stroke-dashoffset',
+  'stroke-linecap',
+  'stroke-linejoin',
+  'marker-end',
+  'marker-start',
+  'marker-mid',
+  'clip-path',
+  'dominant-baseline',
+  'alignment-baseline',
+  'text-anchor',
+  'font-size',
+  'font-weight',
+  'font-family',
+  'font-style',
+  'letter-spacing',
+  'x',
+  'y',
+  'x1',
+  'y1',
+  'x2',
+  'y2',
+  'dx',
+  'dy',
+  'cx',
+  'cy',
+  'r',
+  'rx',
+  'ry',
+  'd',
+  'points',
+  'offset',
+  'stop-color',
+  'stop-opacity',
+  'gradientunits',
+  'gradienttransform',
+  'spreadmethod',
+  'markerwidth',
+  'markerheight',
+  'refx',
+  'refy',
+  'orient',
+  'markerunits',
+  'patternunits',
+  'clippathunits',
+  'aria-label',
+  'role',
+  'style',
+]);
+
+const ATTR_CANONICAL_CASE: Record<string, string> = {
+  viewbox: 'viewBox',
+  preserveaspectratio: 'preserveAspectRatio',
+  gradientunits: 'gradientUnits',
+  gradienttransform: 'gradientTransform',
+  spreadmethod: 'spreadMethod',
+  markerwidth: 'markerWidth',
+  markerheight: 'markerHeight',
+  refx: 'refX',
+  refy: 'refY',
+  markerunits: 'markerUnits',
+  patternunits: 'patternUnits',
+  clippathunits: 'clipPathUnits',
+};
+
+const SAFE_STYLE_PROPS = new Set([
+  'fill',
+  'fill-opacity',
+  'stroke',
+  'stroke-width',
+  'stroke-opacity',
+  'opacity',
+  'font-size',
+  'font-weight',
+  'font-family',
+  'text-anchor',
+  'dominant-baseline',
+  'direction',
+  'unicode-bidi',
+]);
+
+function sanitizeInlineStyle(rawStyle: string): string {
+  if (/javascript:|vbscript:|expression\s*\(|@import|url\s*\(/i.test(rawStyle)) {
+    return '';
+  }
+  const safeParts: string[] = [];
+  for (const decl of rawStyle.split(';')) {
+    const colon = decl.indexOf(':');
+    if (colon <= 0) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const val = decl.slice(colon + 1).trim();
+    if (!SAFE_STYLE_PROPS.has(prop)) continue;
+    if (!val || /[\\<>{}]/.test(val)) continue;
+    safeParts.push(`${prop}:${val}`);
+  }
+  return safeParts.join(';');
+}
+
+function isSafeSvgAttributeValue(attrLower: string, value: string): boolean {
+  const v = value.trim();
+  if (/javascript:|vbscript:|data\s*:\s*text\/html|expression\s*\(/i.test(v)) {
+    return false;
+  }
+  if (/url\s*\(/i.test(v)) {
+    // Allow only internal fragment references such as url(#arrow)
+    return /^url\(\s*#[A-Za-z0-9_-]+\s*\)$/i.test(v);
+  }
+  if (attrLower === 'href' || attrLower === 'xlink:href') {
+    return false;
+  }
+  return true;
+}
+
+function sanitizeAttributeList(rawAttrs: string, isRootSvg: boolean): string {
+  const attrs: Array<{ name: string; value: string }> = [];
+  const seen = new Set<string>();
+  const attrRegex = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+
+  while ((m = attrRegex.exec(rawAttrs)) !== null) {
+    const rawName = m[1];
+    const lower = rawName.toLowerCase();
+    const rawVal = m[2] ?? m[3] ?? '';
+
+    if (lower.startsWith('on')) continue;
+    if (!ALLOWED_SVG_ATTRS.has(lower)) continue;
+    if (!isSafeSvgAttributeValue(lower, rawVal)) continue;
+
+    let cleanVal = rawVal.replace(/[\r\n\t]+/g, ' ').trim();
+    if (lower === 'style') {
+      cleanVal = sanitizeInlineStyle(cleanVal);
+      if (!cleanVal) continue;
+    }
+
+    const canonicalName = ATTR_CANONICAL_CASE[lower] || lower;
+    if (seen.has(canonicalName)) continue;
+    seen.add(canonicalName);
+    attrs.push({ name: canonicalName, value: cleanVal });
+  }
+
+  if (isRootSvg) {
+    const map = new Map(attrs.map((a) => [a.name, a.value]));
+    map.set('xmlns', 'http://www.w3.org/2000/svg');
+    if (!map.has('viewBox') || !/^\s*-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?[\s,]+\d+(?:\.\d+)?[\s,]+\d+(?:\.\d+)?\s*$/.test(map.get('viewBox') || '')) {
+      map.set('viewBox', '0 0 800 450');
+    }
+    map.set('width', '100%');
+    map.delete('height');
+    if (!map.has('preserveAspectRatio')) {
+      map.set('preserveAspectRatio', 'xMidYMid meet');
+    }
+    if (!map.has('direction')) {
+      map.set('direction', 'rtl');
+    }
+    if (!map.has('font-family')) {
+      map.set('font-family', "'Cairo', 'Tajawal', 'Segoe UI', Tahoma, Arial, sans-serif");
+    }
+    return Array.from(map.entries())
+      .map(([k, v]) => `${k}="${v.replace(/"/g, '&quot;')}"`)
+      .join(' ');
+  }
+
+  return attrs
+    .map((a) => `${a.name}="${a.value.replace(/"/g, '&quot;')}"`)
+    .join(' ');
+}
+
+/**
+ * Strictly sanitizes AI-generated SVG markup using an element and attribute allowlist
+ * so scripts, foreignObject, event handlers, and external URLs can never execute.
+ */
+export function sanitizeSvgMarkup(rawSvg: string): string {
+  const match = (rawSvg || '').match(/<svg\b[\s\S]*<\/svg>/i);
+  if (!match) return '';
+
+  let working = match[0]
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/gi, '');
+
+  for (const dangerousTag of STRIP_WITH_CONTENT_TAGS) {
+    const paired = new RegExp(`<${dangerousTag}\\b[^>]*>[\\s\\S]*?<\\/${dangerousTag}>`, 'gi');
+    const selfClosing = new RegExp(`<${dangerousTag}\\b[^>]*\\/?>`, 'gi');
+    working = working.replace(paired, '').replace(selfClosing, '');
+  }
+
+  let seenRootSvg = false;
+  working = working.replace(
+    /<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)([^>]*?)(\/?)>/g,
+    (_full, slash: string, rawTag: string, rawAttrs: string, selfClose: string) => {
+      const lowerTag = rawTag.toLowerCase();
+      if (!ALLOWED_SVG_TAGS.has(lowerTag)) {
+        return '';
+      }
+
+      const canonicalTag =
+        lowerTag === 'lineargradient'
+          ? 'linearGradient'
+          : lowerTag === 'radialgradient'
+            ? 'radialGradient'
+            : lowerTag === 'clippath'
+              ? 'clipPath'
+              : lowerTag;
+
+      if (slash === '/') {
+        return `</${canonicalTag}>`;
+      }
+
+      const isRoot = canonicalTag === 'svg' && !seenRootSvg;
+      if (isRoot) seenRootSvg = true;
+
+      const cleanAttrs = sanitizeAttributeList(rawAttrs || '', isRoot);
+      const closing = selfClose === '/' ? ' /' : '';
+      return cleanAttrs ? `<${canonicalTag} ${cleanAttrs}${closing}>` : `<${canonicalTag}${closing}>`;
+    }
+  );
+
+  return working.trim();
+}
+
+export function parseSvgDimensions(sanitizedSvg: string): { width: number; height: number } {
+  const viewBoxMatch = (sanitizedSvg || '').match(
+    /viewBox\s*=\s*"\s*-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)\s*"/i
+  );
+  if (viewBoxMatch) {
+    const w = Number.parseFloat(viewBoxMatch[1]);
+    const h = Number.parseFloat(viewBoxMatch[2]);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { width: Math.round(w), height: Math.round(h) };
+    }
+  }
+  return { width: 800, height: 450 };
+}
+
+/**
+ * Normalizes and hardens AI-generated Mermaid diagram syntax before passing it to mermaid.render():
+ * - Strips script tags, javascript: URLs, and interactive click directives
+ * - Wraps unquoted [label] bracket text on flowchart node IDs in double quotes so Arabic colons/parentheses parse cleanly
+ * - Prepends `flowchart TD` if an edge-based diagram omitted its header
+ */
+export function normalizeMermaidSyntax(rawMermaid: string): string {
+  let working = (rawMermaid || '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+
+  if (!working) return '';
+
+  const lines = working
+    .split('\n')
+    .filter((line) => !/^\s*(?:click\b|href\b|callback\b)/i.test(line))
+    .map((line) => {
+      if (/^\s*(?:flowchart|graph|mindmap|timeline|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt|pie|direction|subgraph|end)\b/i.test(line)) {
+        return line;
+      }
+      // Wrap unquoted A[Arabic text: details] as A["Arabic text: details"] while leaving A["..."], A[[...]], A[(...)], A[/.../] intact
+      return line.replace(
+        /([A-Za-z][A-Za-z0-9_-]*)\[([^"\[\]\n]+)\]/g,
+        (full, nodeId: string, label: string) => {
+          const trimmed = label.trim();
+          if (
+            (trimmed.startsWith('(') && trimmed.endsWith(')')) ||
+            trimmed.startsWith('/') ||
+            trimmed.startsWith('\\')
+          ) {
+            return full;
+          }
+          const safeLabel = trimmed.replace(/"/g, "'");
+          return `${nodeId}["${safeLabel || nodeId}"]`;
+        }
+      );
+    });
+
+  working = lines.join('\n').trim();
+  if (!working) return '';
+
+  const firstNonCommentLine = working
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith('%%'));
+
+  if (
+    firstNonCommentLine &&
+    !/^(?:flowchart|graph|mindmap|timeline|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt|pie)\b/i.test(
+      firstNonCommentLine
+    ) &&
+    /(?:-->|---|-\.-|==>)/.test(working)
+  ) {
+    working = `flowchart TD\n${working}`;
+  }
+
+  return working;
+}
+
+/**
+ * Applies a label cleaner (such as strict Arabic sanitization) ONLY to human-readable node/edge labels
+ * inside a Mermaid diagram while keeping structural keywords (`flowchart TD`, `mindmap`, `subgraph`,
+ * `end`, `root`), node IDs, and arrows intact.
+ */
+export function sanitizeMermaidLabels(
+  rawMermaid: string,
+  cleanLabelFn: (label: string) => string
+): string {
+  const normalized = normalizeMermaidSyntax(rawMermaid);
+  if (!normalized) return '';
+
+  const headerLine = normalized
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith('%%')) || '';
+  const isMindmap = /^mindmap\b/i.test(headerLine);
+
+  const lines = normalized.split('\n');
+  const cleanedLines = lines.map((rawLine) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('%%')) return '';
+
+    // Preserve Mermaid structural header/direction/end lines verbatim
+    if (
+      /^(?:flowchart\s+(?:TD|TB|BT|LR|RL)|graph\s+(?:TD|TB|BT|LR|RL)|mindmap|timeline|sequenceDiagram|direction\s+(?:TD|TB|BT|LR|RL)|end)\s*$/i.test(
+        trimmed
+      )
+    ) {
+      return rawLine;
+    }
+
+    let line = rawLine.replace(/::icon\([^)]*\)/gi, '');
+
+    // Preserve `subgraph` keyword; sanitize title if unquoted
+    const subgraphPlain = line.match(/^(\s*subgraph\s+)([^"\[\]\n]+)$/i);
+    if (subgraphPlain) {
+      const cleanedTitle = cleanLabelFn(subgraphPlain[2].trim()) || 'مجموعة';
+      return `${subgraphPlain[1]}"${cleanedTitle.replace(/"/g, "'")}"`;
+    }
+
+    // 1. Clean quoted strings "..."
+    line = line.replace(/"([^"\n]+)"/g, (_m, inner: string) => {
+      const cleaned = cleanLabelFn(inner).replace(/"/g, "'").trim();
+      return `"${cleaned || 'عنصر'}"`;
+    });
+
+    // 2. Clean pipe edge labels |...|
+    line = line.replace(/\|([^"|\n]+)\|/g, (_m, inner: string) => {
+      const cleaned = cleanLabelFn(inner).trim();
+      return cleaned ? `|${cleaned}|` : '';
+    });
+
+    // 3. Clean double-paren labels ((...)) such as mindmap root((...))
+    line = line.replace(/\(\(([^"()\n]+)\)\)/g, (_m, inner: string) => {
+      const cleaned = cleanLabelFn(inner).replace(/"/g, "'").trim();
+      return `(("${cleaned || 'فكرة'}"))`;
+    });
+
+    // 4. Clean single-paren node labels attached to node IDs or mindmap root/child: id(...)
+    line = line.replace(
+      /(\b(?:root|[A-Za-z][A-Za-z0-9_-]*)\b|\s)\(([^"()\n]+)\)/g,
+      (_m, prefix: string, inner: string) => {
+        const cleaned = cleanLabelFn(inner).replace(/"/g, "'").trim();
+        return `${prefix}("${cleaned || 'عنصر'}")`;
+      }
+    );
+
+    // 5. Clean unquoted curly-brace decision nodes id{...}
+    line = line.replace(
+      /([A-Za-z][A-Za-z0-9_-]*)\{([^"{}\n]+)\}/g,
+      (_m, nodeId: string, inner: string) => {
+        const cleaned = cleanLabelFn(inner).replace(/"/g, "'").trim();
+        return `${nodeId}{"${cleaned || 'قرار'}"}`;
+      }
+    );
+
+    // 6. Clean unquoted square-bracket mindmap labels [text]
+    line = line.replace(/\[([^"\[\]\n]+)\]/g, (_m, inner: string) => {
+      const cleaned = cleanLabelFn(inner).replace(/"/g, "'").trim();
+      return `["${cleaned || 'عنصر'}"]`;
+    });
+
+    // 7. In mindmap diagrams, handle bare indented label lines with no brackets/quotes
+    if (isMindmap && !/["\[\]\(\)\{\}]/.test(line)) {
+      const indentMatch = line.match(/^(\s*)(.*)$/);
+      const indent = indentMatch?.[1] || '';
+      const body = indentMatch?.[2] || '';
+      if (body && !/^root\b/i.test(body)) {
+        const cleaned = cleanLabelFn(body).trim();
+        return cleaned ? `${indent}${cleaned}` : '';
+      }
+    }
+
+    return line;
+  });
+
+  return cleanedLines.filter((l, idx, arr) => l !== '' || (idx > 0 && arr[idx - 1] !== '')).join('\n').trim();
+}
+

@@ -7,12 +7,18 @@ import {
   YOUTUBE_NO_CAPTIONS_MESSAGE,
   YouTubeTranscriptError,
   extractYouTubeFree,
+  extractYouTubePlaylistId,
   extractYouTubeVideoId,
   extractYouTubeVideoWithGemini,
   extractYouTubeWithGeminiDirect,
+  fetchYouTubePlaylist,
   fetchYouTubeTranscript,
   parseYouTubeJinaReaderOutput,
+  parseYouTubePlaylistXmlFeed,
+  parseYouTubePlaylistYtInitialData,
+  parseYouTubeSearchYtInitialData,
   parseYouTubeTranscriptPayload,
+  searchYouTubeVideos,
   selectBestCaptionTrack,
   validateCaptionTrackUrl,
 } from './youtube.ts';
@@ -463,4 +469,258 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
       err.message.includes('GEMINI_API_KEY')
   );
 });
+
+test('extractYouTubePlaylistId validates YouTube hosts and list= parameters strictly', () => {
+  assert.deepEqual(
+    extractYouTubePlaylistId('https://www.youtube.com/playlist?list=PLTT2xsDBuWt4'),
+    {
+      playlistId: 'PLTT2xsDBuWt4',
+      canonicalUrl: 'https://www.youtube.com/playlist?list=PLTT2xsDBuWt4',
+    }
+  );
+  assert.deepEqual(
+    extractYouTubePlaylistId('https://www.youtube.com/watch?v=EduVid12345&list=PLmath2026'),
+    {
+      playlistId: 'PLmath2026',
+      canonicalUrl: 'https://www.youtube.com/playlist?list=PLmath2026',
+    }
+  );
+
+  assert.throws(
+    () => extractYouTubePlaylistId('https://evil.com/playlist?list=PLabc123'),
+    YouTubeTranscriptError
+  );
+  assert.throws(
+    () => extractYouTubePlaylistId('https://www.youtube.com/watch?v=EduVid12345'),
+    YouTubeTranscriptError
+  );
+});
+
+test('searchYouTubeVideos parses top 6-8 ytInitialData videoRenderer items and sanitizes thumbnails', async () => {
+  const sampleYtInitialData = {
+    contents: {
+      twoColumnSearchResultsRenderer: {
+        primaryContents: {
+          sectionListRenderer: {
+            contents: [
+              {
+                itemSectionRenderer: {
+                  contents: [
+                    {
+                      videoRenderer: {
+                        videoId: 'EduMath0001',
+                        title: { runs: [{ text: 'شرح الأعداد المركبة للصف الأول الثانوي' }] },
+                        ownerText: { runs: [{ text: 'قناة التفوق' }] },
+                        lengthText: { simpleText: '24:15' },
+                        thumbnail: {
+                          thumbnails: [
+                            { url: 'http://insecure.example.com/bad.jpg' },
+                            { url: 'https://i.ytimg.com/vi/EduMath0001/hqdefault.jpg' },
+                          ],
+                        },
+                      },
+                    },
+                    {
+                      videoRenderer: {
+                        videoId: 'EduMath0002',
+                        title: { simpleText: 'حل تمارين المعادلات التربيعية' },
+                        longBylineText: { runs: [{ text: 'أستاذ رياضيات' }] },
+                        thumbnailOverlays: [
+                          {
+                            thumbnailOverlayTimeStatusRenderer: {
+                              text: { simpleText: '18:40' },
+                            },
+                          },
+                        ],
+                        thumbnail: {
+                          thumbnails: [{ url: '//127.0.0.1/ssrf.jpg' }],
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const directParsed = parseYouTubeSearchYtInitialData(sampleYtInitialData, 8);
+  assert.equal(directParsed.length, 2);
+  assert.equal(directParsed[0].title, 'شرح الأعداد المركبة للصف الأول الثانوي');
+  assert.equal(directParsed[0].channelName, 'قناة التفوق');
+  assert.equal(directParsed[0].duration, '24:15');
+  assert.equal(directParsed[0].thumbnail, 'https://i.ytimg.com/vi/EduMath0001/hqdefault.jpg');
+  assert.equal(directParsed[1].thumbnail, 'https://i.ytimg.com/vi/EduMath0002/hqdefault.jpg');
+
+  const mockFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.startsWith('https://www.youtube.com/results?')) {
+      return new Response(
+        `<html><body><script>var ytInitialData = ${JSON.stringify(
+          sampleYtInitialData
+        )};</script></body></html>`,
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const res = await searchYouTubeVideos({
+    query: 'الأعداد المركبة',
+    limit: 8,
+    fetchFn: mockFetch,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.videos.length, 2);
+  assert.equal(res.videos[0].url, 'https://www.youtube.com/watch?v=EduMath0001');
+});
+
+test('fetchYouTubePlaylist uses official XML feed primary, merges >15 videos via InnerTube browse, and logs status on total failure', async () => {
+  const sampleXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+  <title>سلسلة اللغة العربية أولى ثانوي</title>
+  <entry>
+    <yt:videoId>ArLesson001</yt:videoId>
+    <title>الدرس الأول: كان وأخواتها</title>
+    <author><name>أستاذ النحو</name></author>
+  </entry>
+  <entry>
+    <yt:videoId>ArLesson002</yt:videoId>
+    <title>الدرس الثاني: كاد وأخواتها</title>
+    <author><name>أستاذ النحو</name></author>
+  </entry>
+</feed>`;
+
+  const parsedXml = parseYouTubePlaylistXmlFeed(sampleXml);
+  assert.equal(parsedXml.playlistTitle, 'سلسلة اللغة العربية أولى ثانوي');
+  assert.equal(parsedXml.videos.length, 2);
+  assert.equal(parsedXml.videos[0].thumbnail, 'https://i.ytimg.com/vi/ArLesson001/hqdefault.jpg');
+
+  // Case 1: Primary XML feed succeeds without needing InnerTube browse when <=14 items
+  let browseCalledOnShortXml = false;
+  const xmlOnlyFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u === 'https://www.youtube.com/feeds/videos.xml?playlist_id=PLTT2xsDBuWt4') {
+      return new Response(sampleXml, { status: 200 });
+    }
+    if (u.includes('youtubei/v1/browse')) {
+      browseCalledOnShortXml = true;
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const xmlRes = await fetchYouTubePlaylist({
+    url: 'https://www.youtube.com/playlist?list=PLTT2xsDBuWt4',
+    fetchFn: xmlOnlyFetch,
+  });
+  assert.equal(browseCalledOnShortXml, false);
+  assert.equal(xmlRes.ok, true);
+  assert.equal(xmlRes.playlistId, 'PLTT2xsDBuWt4');
+  assert.equal(xmlRes.playlistTitle, 'سلسلة اللغة العربية أولى ثانوي');
+  assert.equal(xmlRes.videos.length, 2);
+  assert.equal(xmlRes.videos[0].channelName, 'أستاذ النحو');
+  assert.equal(xmlRes.videos[1].url, 'https://www.youtube.com/watch?v=ArLesson002');
+
+  // Case 2: XML returns 15 videos -> InnerTube browse is called to merge >15 items & deduplicate
+  const fifteenXmlEntries = Array.from({ length: 15 }, (_, idx) => {
+    const id = `Vid15Item${String(idx + 1).padStart(2, '0')}`;
+    return `<entry><yt:videoId>${id}</yt:videoId><title>درس رقم ${idx + 1}</title><author><name>القناة</name></author></entry>`;
+  }).join('');
+  const fifteenXml = `<feed><title>قائمة طويلة</title>${fifteenXmlEntries}</feed>`;
+
+  const browse18Items = Array.from({ length: 18 }, (_, idx) => ({
+    playlistVideoRenderer: {
+      videoId: `Vid15Item${String(idx + 1).padStart(2, '0')}`,
+      title: { runs: [{ text: `درس رقم ${idx + 1}` }] },
+      shortBylineText: { runs: [{ text: 'القناة' }] },
+      lengthText: { simpleText: `${10 + idx}:00` },
+    },
+  }));
+
+  const mergedFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u === 'https://www.youtube.com/feeds/videos.xml?playlist_id=PLlong2026') {
+      return new Response(fifteenXml, { status: 200 });
+    }
+    if (u === 'https://www.youtube.com/youtubei/v1/browse?prettyPrint=false') {
+      const body = JSON.parse(String(init?.body)) as {
+        browseId?: string;
+        context?: { client?: { clientVersion?: string } };
+      };
+      assert.equal(body.browseId, 'VLPLlong2026');
+      assert.equal(body.context?.client?.clientVersion, '2.20261001.00.00');
+      return new Response(
+        JSON.stringify({
+          contents: {
+            twoColumnBrowseResultsRenderer: {
+              tabs: [
+                {
+                  tabRenderer: {
+                    content: {
+                      sectionListRenderer: {
+                        contents: [
+                          {
+                            itemSectionRenderer: {
+                              contents: [
+                                {
+                                  playlistVideoListRenderer: {
+                                    contents: browse18Items,
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const mergedRes = await fetchYouTubePlaylist({
+    url: 'https://www.youtube.com/playlist?list=PLlong2026',
+    fetchFn: mergedFetch,
+  });
+  assert.equal(mergedRes.videos.length, 18);
+  assert.equal(mergedRes.videos[0].duration, '10:00');
+  assert.equal(mergedRes.videos[17].videoId, 'Vid15Item18');
+
+  // Case 3: Both XML feed and InnerTube browse fail -> error includes prefix + HTTP status codes
+  const bothFailFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('feeds/videos.xml')) {
+      return new Response('', { status: 404 });
+    }
+    if (u.includes('youtubei/v1/browse')) {
+      return new Response('', { status: 403 });
+    }
+    return new Response('', { status: 500 });
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      fetchYouTubePlaylist({
+        url: 'https://www.youtube.com/playlist?list=PLfail123',
+        fetchFn: bothFailFetch,
+      }),
+    (err: unknown) =>
+      err instanceof YouTubeTranscriptError &&
+      err.message.includes('تعذر جلب فيديوهات قائمة التشغيل') &&
+      err.message.includes('404') &&
+      err.message.includes('403')
+  );
+});
+
+
 

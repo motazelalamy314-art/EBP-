@@ -31,7 +31,7 @@ export async function extractTextFromPdfFile(
   const pdf = await loadingTask.promise;
   const totalPages = pdf.numPages;
 
-  const pageTexts: string[] = [];
+  const extractedPages: Array<{ pageNum: number; pageText: string }> = [];
   let charCount = 0;
 
   for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
@@ -75,11 +75,10 @@ export async function extractTextFromPdfFile(
     }
 
     const pageText = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-
     if (pageText) {
-      pageTexts.push(`--- صفحة ${pageNum} ---\n${pageText}`);
       charCount += pageText.length;
     }
+    extractedPages.push({ pageNum, pageText });
 
     onProgress?.({
       currentPage: pageNum,
@@ -88,10 +87,20 @@ export async function extractTextFromPdfFile(
     });
   }
 
-  const fullText = pageTexts.join('\n\n').trim();
   // Detect image-only / scanned PDFs with practically no selectable text
   const avgCharsPerPage = totalPages > 0 ? charCount / totalPages : 0;
   const isLikelyScanned = totalPages > 0 && (charCount < 35 || avgCharsPerPage < 15);
+
+  const pageTexts = extractedPages
+    .filter((p) => (!isLikelyScanned ? true : Boolean(p.pageText)))
+    .map(
+      (p) =>
+        `--- [صفحة ${p.pageNum}] ---\n${
+          p.pageText || '[صفحة مصوّرة أو تحتوي على رسومات وأشكال توضيحية]'
+        }`
+    );
+
+  const fullText = pageTexts.join('\n\n').trim();
 
   return {
     text: fullText,
@@ -263,4 +272,195 @@ export async function compressOcrImageForStorage(
     return rawDataUrl;
   }
 }
+
+const PDF_IDB_NAME = 'meridian_curriculum_pdfs_v1';
+const PDF_IDB_VERSION = 1;
+const PDF_IDB_STORE = 'pdf_blobs';
+
+const renderedPageCache = new Map<string, string>();
+const inflightPageRenders = new Map<string, Promise<string>>();
+
+function openPdfBlobDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('المتصفح لا يدعم تخزين ملفات PDF محلياً (IndexedDB).'));
+      return;
+    }
+    const request = indexedDB.open(PDF_IDB_NAME, PDF_IDB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(PDF_IDB_STORE)) {
+        db.createObjectStore(PDF_IDB_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () =>
+      reject(request.error || new Error('تعذر فتح قاعدة بيانات ملفات الـ PDF المحلية.'));
+  });
+}
+
+export async function savePdfBlobForSource(sourceId: string, fileOrBlob: Blob): Promise<void> {
+  const cleanId = (sourceId || '').trim();
+  if (!cleanId || !fileOrBlob) return;
+  const db = await openPdfBlobDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PDF_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(PDF_IDB_STORE);
+      store.put(fileOrBlob, cleanId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () =>
+        reject(tx.error || new Error('تعذر حفظ ملف الـ PDF في التخزين المحلي.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function getPdfBlobForSource(sourceId: string): Promise<Blob | null> {
+  const cleanId = (sourceId || '').trim();
+  if (!cleanId || typeof indexedDB === 'undefined') return null;
+  const db = await openPdfBlobDb();
+  try {
+    return await new Promise<Blob | null>((resolve, reject) => {
+      const tx = db.transaction(PDF_IDB_STORE, 'readonly');
+      const store = tx.objectStore(PDF_IDB_STORE);
+      const req = store.get(cleanId);
+      req.onsuccess = () => {
+        const result = req.result;
+        resolve(result instanceof Blob ? result : null);
+      };
+      req.onerror = () =>
+        reject(req.error || new Error('تعذر قراءة ملف الـ PDF من التخزين المحلي.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function deletePdfBlobForSource(sourceId: string): Promise<void> {
+  const cleanId = (sourceId || '').trim();
+  if (!cleanId) return;
+  for (const key of renderedPageCache.keys()) {
+    if (key.startsWith(`${cleanId}::`)) {
+      renderedPageCache.delete(key);
+    }
+  }
+  if (typeof indexedDB === 'undefined') return;
+  const db = await openPdfBlobDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PDF_IDB_STORE, 'readwrite');
+      tx.objectStore(PDF_IDB_STORE).delete(cleanId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('تعذر حذف ملف الـ PDF.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function clearAllPdfBlobs(): Promise<void> {
+  renderedPageCache.clear();
+  if (typeof indexedDB === 'undefined') return;
+  const db = await openPdfBlobDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PDF_IDB_STORE, 'readwrite');
+      tx.objectStore(PDF_IDB_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('تعذر مسح ملفات الـ PDF.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Loads the stored PDF blob from IndexedDB for `sourceId` and renders the exact
+ * `pageNumber` on an offscreen HTML5 <canvas> as a high-resolution PNG data URL (`image/png`).
+ */
+export async function renderPdfPageAsImage(
+  sourceId: string,
+  pageNumber: number,
+  options?: { scale?: number }
+): Promise<string> {
+  const cleanId = (sourceId || '').trim();
+  const safePage = Math.floor(Number(pageNumber));
+  if (!cleanId || !Number.isFinite(safePage) || safePage < 1) {
+    throw new Error('معرّف المصدر أو رقم الصفحة غير صالح.');
+  }
+  if (typeof document === 'undefined') {
+    throw new Error('عرض صفحات PDF غير متاح خارج المتصفح.');
+  }
+
+  const requestedScale = Math.min(3, Math.max(1, options?.scale ?? 2.0));
+  const cacheKey = `${cleanId}::${safePage}::${requestedScale}`;
+
+  const cached = renderedPageCache.get(cacheKey);
+  if (cached) return cached;
+
+  const existingPromise = inflightPageRenders.get(cacheKey);
+  if (existingPromise) return existingPromise;
+
+  const task = (async () => {
+    const blob = await getPdfBlobForSource(cleanId);
+    if (!blob) {
+      throw new Error('ملف الـ PDF غير محفوظ في المتصفح لهذا المصدر.');
+    }
+
+    const arrayBuffer = await blob.arrayBuffer();
+    const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+    const pdf = await loadingTask.promise;
+
+    const canvas = document.createElement('canvas');
+    try {
+      if (safePage > pdf.numPages) {
+        throw new Error(
+          `الصفحة ${safePage} غير موجودة في هذا الملف (إجمالي الصفحات ${pdf.numPages}).`
+        );
+      }
+
+      const page = await pdf.getPage(safePage);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const maxEdge = Math.max(baseViewport.width, baseViewport.height) || 1;
+      const clampedScale = Math.min(requestedScale, 2600 / maxEdge);
+      const viewport = page.getViewport({ scale: Math.max(1, clampedScale) });
+
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('تعذر تهيئة Canvas لعرض صفحة الـ PDF.');
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({
+        canvasContext: ctx,
+        viewport,
+        canvas,
+      }).promise;
+
+      const pngDataUrl = canvas.toDataURL('image/png');
+      renderedPageCache.set(cacheKey, pngDataUrl);
+      return pngDataUrl;
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+      await pdf.cleanup?.();
+      await loadingTask.destroy().catch(() => undefined);
+    }
+  })();
+
+  inflightPageRenders.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inflightPageRenders.delete(cacheKey);
+  }
+}
+
 

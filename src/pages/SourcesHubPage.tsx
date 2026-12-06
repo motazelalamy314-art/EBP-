@@ -24,6 +24,8 @@ import {
   ExternalLink,
   Globe,
   Link2,
+  Search,
+  ListVideo,
 } from 'lucide-react';
 import type {
   AppState,
@@ -48,6 +50,7 @@ import {
   getBranchStats,
   getSourceLevel,
   getSubjectDisplayName,
+  hasYouTubePlaylistParam,
   isEnglishStemSubject,
   isStrictArabicSubject,
   isValidHttpUrl,
@@ -59,9 +62,13 @@ import {
 } from '../utils/studyLogic';
 import {
   YOUTUBE_EXTRACTION_ERROR,
+  fetchYouTubePlaylistFromApi,
   fetchYouTubeTranscriptFromApi,
   isBareUrlOnlySourceContent,
   parseManualCurriculumOutline,
+  searchYouTubeVideosFromApi,
+  type YouTubePlaylistLookupResult,
+  type YouTubeVideoListItem,
 } from '../utils/sourceLookup';
 import {
   compressOcrImageForStorage,
@@ -69,6 +76,7 @@ import {
   fileToOcrImage,
   parsePageNumberFromLabel,
   renderPdfPageRangeToImages,
+  savePdfBlobForSource,
   type PdfExtractionProgress,
 } from '../utils/pdfExtractor';
 import {
@@ -77,10 +85,11 @@ import {
   performOcrOnImages,
   scrapeExternalSourceUrl,
 } from '../utils/aiClient';
+import { MarkdownRenderer } from '../components/MarkdownRenderer';
 
 interface SourcesHubPageProps {
   state: AppState;
-  onAddSource: (source: Omit<SourceItem, 'id' | 'createdAt'>) => void;
+  onAddSource: (source: Omit<SourceItem, 'id' | 'createdAt'> & { id?: string }) => SourceItem | void;
   onToggleSourceActive: (sourceId: string) => void;
   onDeleteSource: (sourceId: string) => void;
   onUpdateSubjectCurriculum: (
@@ -114,6 +123,26 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const [sourceContentError, setSourceContentError] = useState<string>('');
   const [pageCount, setPageCount] = useState<number | undefined>(undefined);
   const [attachedImages, setAttachedImages] = useState<SourceImageAttachment[]>([]);
+
+  // YouTube Playlist & Collapsible YouTube Search state
+  const [playlistData, setPlaylistData] = useState<YouTubePlaylistLookupResult | null>(null);
+  const [selectedPlaylistIds, setSelectedPlaylistIds] = useState<string[]>([]);
+  const [isExtractingPlaylist, setIsExtractingPlaylist] = useState<boolean>(false);
+  const [playlistProgress, setPlaylistProgress] = useState<{
+    current: number;
+    total: number;
+    currentTitle: string;
+    succeeded: number;
+    failed: number;
+  } | null>(null);
+  const [playlistFailedNotes, setPlaylistFailedNotes] = useState<string[]>([]);
+  const [showYoutubeSearch, setShowYoutubeSearch] = useState<boolean>(false);
+  const [youtubeSearchQuery, setYoutubeSearchQuery] = useState<string>('');
+  const [isSearchingYoutube, setIsSearchingYoutube] = useState<boolean>(false);
+  const [youtubeSearchResults, setYoutubeSearchResults] = useState<YouTubeVideoListItem[]>([]);
+  const [hasSearchedYoutube, setHasSearchedYoutube] = useState<boolean>(false);
+  const [extractingSearchVideoId, setExtractingSearchVideoId] = useState<string | null>(null);
+  const [addedSearchVideoIds, setAddedSearchVideoIds] = useState<string[]>([]);
 
   // PDF progress & warnings
   const [pdfProgress, setPdfProgress] = useState<PdfExtractionProgress | null>(null);
@@ -297,12 +326,48 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     }
   };
 
+  const isPlaylistMode =
+    sourceType === 'playlist' || hasYouTubePlaylistParam(externalUrlInput);
+
   const handleScrapeUrlPreview = async (urlToFetch: string) => {
     const cleanUrl = urlToFetch.trim();
     if (!isValidHttpUrl(cleanUrl)) {
       setSourceContentError(
-        'يرجى إدخال رابط صحيح يبدأ بـ http:// أو https:// (رابط يوتيوب أو مقال/موقع خارجي).'
+        'يرجى إدخال رابط صحيح يبدأ بـ http:// أو https:// (رابط يوتيوب أو قائمة تشغيل أو مقال/موقع خارجي).'
       );
+      return;
+    }
+
+    if (sourceType === 'playlist' || hasYouTubePlaylistParam(cleanUrl)) {
+      setErrorMsg('');
+      setSourceContentError('');
+      setStatusMessage('');
+      setPlaylistFailedNotes([]);
+      setPlaylistProgress(null);
+      setIsScrapingUrl(true);
+      try {
+        const res = await fetchYouTubePlaylistFromApi(cleanUrl);
+        setSourceType('playlist');
+        setPlaylistData(res);
+        setSelectedPlaylistIds(res.videos.map((v) => v.videoId));
+        if (!title.trim() && res.playlistTitle) {
+          setTitle(res.playlistTitle);
+        }
+        setStatusMessage(
+          `تم جلب قائمة التشغيل ("${res.playlistTitle}") بنجاح (${res.videos.length} درس). حدد الدروس واضغط "استخراج وحفظ الدروس المحددة".`
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'تعذر جلب دروس قائمة التشغيل من يوتيوب.';
+        setErrorMsg(msg);
+        setSourceContentError(msg);
+        setPlaylistData(null);
+        setSelectedPlaylistIds([]);
+      } finally {
+        setIsScrapingUrl(false);
+      }
       return;
     }
 
@@ -312,7 +377,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       setStatusMessage('');
       setIsScrapingUrl(true);
       try {
-        const yt = await fetchYouTubeTranscriptFromApi(cleanUrl);
+        const yt = await fetchYouTubeTranscriptFromApi(cleanUrl, fetch, {
+          timeoutMs: 90_000,
+        });
         setSourceType('video_link');
         if (!title.trim()) {
           setTitle(yt.title);
@@ -358,6 +425,189 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       setSourceContentError(msg);
     } finally {
       setIsScrapingUrl(false);
+    }
+  };
+
+  const handleToggleSelectAllPlaylist = () => {
+    if (!playlistData) return;
+    if (selectedPlaylistIds.length === playlistData.videos.length) {
+      setSelectedPlaylistIds([]);
+    } else {
+      setSelectedPlaylistIds(playlistData.videos.map((v) => v.videoId));
+    }
+  };
+
+  const handleTogglePlaylistVideo = (videoId: string) => {
+    setSelectedPlaylistIds((prev) =>
+      prev.includes(videoId) ? prev.filter((id) => id !== videoId) : [...prev, videoId]
+    );
+  };
+
+  const handleExtractSelectedPlaylistVideos = async () => {
+    if (!playlistData || selectedPlaylistIds.length === 0 || isExtractingPlaylist) {
+      return;
+    }
+
+    const selectedVideos = playlistData.videos.filter((v) =>
+      selectedPlaylistIds.includes(v.videoId)
+    );
+    if (selectedVideos.length === 0) return;
+
+    setErrorMsg('');
+    setSourceContentError('');
+    setStatusMessage('');
+    setPlaylistFailedNotes([]);
+    setIsExtractingPlaylist(true);
+
+    let succeeded = 0;
+    let failed = 0;
+    const failures: string[] = [];
+    const addedSources: SourceItem[] = [];
+
+    try {
+      for (let idx = 0; idx < selectedVideos.length; idx += 1) {
+        const video = selectedVideos[idx];
+        setPlaylistProgress({
+          current: idx + 1,
+          total: selectedVideos.length,
+          currentTitle: video.title,
+          succeeded,
+          failed,
+        });
+
+        try {
+          const yt = await fetchYouTubeTranscriptFromApi(video.url, fetch, {
+            timeoutMs: 90_000,
+          });
+          const nextId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const finalTitle = (yt.title || '').trim() || video.title;
+          const draft: Omit<SourceItem, 'id' | 'createdAt'> & { id?: string } = {
+            id: nextId,
+            subjectId: selectedSubjectId,
+            title: finalTitle,
+            type: 'video_link',
+            level: sourceLevel,
+            content: yt.content,
+            sourceUrl: yt.url || video.url,
+            charCount: yt.content.length,
+            active: true,
+          };
+          onAddSource(draft);
+          addedSources.push({
+            ...draft,
+            id: nextId,
+            createdAt: new Date().toISOString(),
+          });
+          succeeded += 1;
+        } catch (err) {
+          failed += 1;
+          const reason =
+            err instanceof Error && err.message
+              ? err.message
+              : YOUTUBE_EXTRACTION_ERROR;
+          failures.push(`${video.title}: ${reason}`);
+        }
+
+        setPlaylistProgress({
+          current: idx + 1,
+          total: selectedVideos.length,
+          currentTitle: video.title,
+          succeeded,
+          failed,
+        });
+      }
+
+      setPlaylistFailedNotes(failures);
+      if (succeeded > 0) {
+        setStatusMessage(
+          `تم استخراج وحفظ ${succeeded} من أصل ${selectedVideos.length} درس في مادة ${currentSubjectDisplay}.${
+            failed > 0 ? ` تعذر استخراج ${failed} درس.` : ''
+          }`
+        );
+        if (state.settings.autoSyncSources) {
+          await runCurriculumAnalysis([...activeSubjectSources, ...addedSources]);
+        }
+      } else if (failures.length > 0) {
+        setErrorMsg(failures[0]);
+      }
+    } finally {
+      setIsExtractingPlaylist(false);
+    }
+  };
+
+  const handleSearchYouTube = async () => {
+    const query = youtubeSearchQuery.trim();
+    if (!query || isSearchingYoutube) return;
+
+    setErrorMsg('');
+    setSourceContentError('');
+    setIsSearchingYoutube(true);
+    setHasSearchedYoutube(true);
+    try {
+      const results = await searchYouTubeVideosFromApi(query);
+      setYoutubeSearchResults(results);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر البحث على يوتيوب حالياً.'
+      );
+      setYoutubeSearchResults([]);
+    } finally {
+      setIsSearchingYoutube(false);
+    }
+  };
+
+  const handleExtractSearchVideo = async (video: YouTubeVideoListItem) => {
+    if (extractingSearchVideoId) return;
+
+    setErrorMsg('');
+    setSourceContentError('');
+    setStatusMessage('');
+    setExtractingSearchVideoId(video.videoId);
+    try {
+      const yt = await fetchYouTubeTranscriptFromApi(video.url, fetch, {
+        timeoutMs: 90_000,
+      });
+      const nextId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const finalTitle = (yt.title || '').trim() || video.title;
+      const draft: Omit<SourceItem, 'id' | 'createdAt'> & { id?: string } = {
+        id: nextId,
+        subjectId: selectedSubjectId,
+        title: finalTitle,
+        type: 'video_link',
+        level: sourceLevel,
+        content: yt.content,
+        sourceUrl: yt.url || video.url,
+        charCount: yt.content.length,
+        active: true,
+      };
+
+      onAddSource(draft);
+      setAddedSearchVideoIds((prev) =>
+        prev.includes(video.videoId) ? prev : [...prev, video.videoId]
+      );
+      setStatusMessage(
+        `تم استخراج شرح "${finalTitle}" (${yt.content.length.toLocaleString('en-US')} حرف) وإضافته للمنهج في مادة ${currentSubjectDisplay}.`
+      );
+
+      if (state.settings.autoSyncSources) {
+        const syntheticSource: SourceItem = {
+          ...draft,
+          id: nextId,
+          createdAt: new Date().toISOString(),
+        };
+        await runCurriculumAnalysis([...activeSubjectSources, syntheticSource]);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : YOUTUBE_EXTRACTION_ERROR;
+      setErrorMsg(msg);
+      setSourceContentError(msg);
+    } finally {
+      setExtractingSearchVideoId(null);
     }
   };
 
@@ -577,6 +827,15 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setSourceContentError('');
     setStatusMessage('');
 
+    if (sourceType === 'playlist' || hasYouTubePlaylistParam(externalUrlInput)) {
+      if (playlistData && selectedPlaylistIds.length > 0) {
+        await handleExtractSelectedPlaylistVideos();
+      } else {
+        await handleScrapeUrlPreview(externalUrlInput || rawText);
+      }
+      return;
+    }
+
     const trimmedInput = rawText.trim() || externalUrlInput.trim();
     const isLinkType =
       sourceType === 'video_link' ||
@@ -678,8 +937,21 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     }
 
     const { cleanTitle, cleanContent } = validation;
+    const pdfFileToPersist = lastPdfFile;
+    const nextSourceId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-    const newSourceDraft: Omit<SourceItem, 'id' | 'createdAt'> = {
+    let savedPdfBlob = false;
+    if (pdfFileToPersist) {
+      try {
+        await savePdfBlobForSource(nextSourceId, pdfFileToPersist);
+        savedPdfBlob = true;
+      } catch {
+        savedPdfBlob = false;
+      }
+    }
+
+    const newSourceDraft: Omit<SourceItem, 'id' | 'createdAt'> & { id?: string } = {
+      id: nextSourceId,
       subjectId: selectedSubjectId,
       title: cleanTitle,
       type: effectiveType,
@@ -689,6 +961,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       images: attachedImages.length > 0 ? attachedImages : undefined,
       charCount: cleanContent.length,
       pageCount,
+      hasPdfBlob: savedPdfBlob || undefined,
       active: true,
     };
 
@@ -704,12 +977,14 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setScannedWarning(false);
     setLastPdfFile(null);
     setStatusMessage(
-      `تمت إضافة "${cleanTitle}" (${sourceLevel}) وتفعيله كمصدر لمادة ${currentSubjectDisplay}.`
+      savedPdfBlob
+        ? `تمت إضافة "${cleanTitle}" (${sourceLevel}) وحفظ صفحات الـ PDF لعرضها تفاعلياً مع الشرح لمادة ${currentSubjectDisplay}.`
+        : `تمت إضافة "${cleanTitle}" (${sourceLevel}) وتفعيله كمصدر لمادة ${currentSubjectDisplay}.`
     );
 
     const syntheticNewSource: SourceItem = {
       ...newSourceDraft,
-      id: 'temp_new',
+      id: nextSourceId,
       createdAt: new Date().toISOString(),
     };
 
@@ -775,6 +1050,13 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 setManualError('');
                 setEditingBranchId(null);
                 setEditingLessonTarget(null);
+                setPlaylistData(null);
+                setSelectedPlaylistIds([]);
+                setPlaylistProgress(null);
+                setPlaylistFailedNotes([]);
+                setYoutubeSearchResults([]);
+                setHasSearchedYoutube(false);
+                setAddedSearchVideoIds([]);
               }}
               className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition-colors whitespace-nowrap ${
                 active
@@ -841,9 +1123,16 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 id="source-type"
                 value={sourceType}
                 onChange={(e) => {
-                  setSourceType(e.target.value as SourceType);
+                  const nextType = e.target.value as SourceType;
+                  setSourceType(nextType);
                   setSourceContentError('');
                   setErrorMsg('');
+                  if (nextType !== 'playlist') {
+                    setPlaylistData(null);
+                    setSelectedPlaylistIds([]);
+                    setPlaylistProgress(null);
+                    setPlaylistFailedNotes([]);
+                  }
                 }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
@@ -851,6 +1140,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 <option value="summary_sheet">ملزمة / تلخيص</option>
                 <option value="video_article">رابط فيديو / مقال</option>
                 <option value="video_link">لينك فيديو</option>
+                <option value="playlist">قائمة تشغيل</option>
                 <option value="web_article">مقال / موقع خارجي</option>
               </select>
             </div>
@@ -930,7 +1220,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             </label>
           </div>
 
-          {/* Quick URL Importer (YouTube + Any External Website / Article) */}
+          {/* Quick URL Importer (YouTube Video + Playlist + YouTube Search + Any External Website / Article) */}
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label
@@ -938,11 +1228,16 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
               >
                 <Link2 className="w-3.5 h-3.5 text-indigo-500" />
-                <span>استيراد من رابط ويب (يوتيوب أو موقع / مقال تعليمي)</span>
+                <span>استيراد من رابط ويب (يوتيوب أو قائمة تشغيل أو مقال تعليمي)</span>
               </label>
 
               {isValidHttpUrl(externalUrlInput) && (
-                isYouTubeUrl(externalUrlInput) ? (
+                hasYouTubePlaylistParam(externalUrlInput) ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30">
+                    <ListVideo className="w-3 h-3" />
+                    <span>قائمة تشغيل يوتيوب</span>
+                  </span>
+                ) : isYouTubeUrl(externalUrlInput) ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30">
                     <Video className="w-3 h-3" />
                     <span>فيديو يوتيوب</span>
@@ -968,34 +1263,333 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                   setScrapedSourceUrl('');
                   if (sourceContentError) setSourceContentError('');
                   if (isValidHttpUrl(val)) {
-                    setSourceType(isYouTubeUrl(val) ? 'video_link' : 'web_article');
+                    if (hasYouTubePlaylistParam(val)) {
+                      setSourceType('playlist');
+                    } else {
+                      setSourceType(isYouTubeUrl(val) ? 'video_link' : 'web_article');
+                    }
                     setRawText(val);
                   }
                 }}
-                placeholder="https://moe.gov.eg/... أو https://www.youtube.com/watch?v=..."
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (isValidHttpUrl(externalUrlInput)) {
+                      void handleScrapeUrlPreview(externalUrlInput);
+                    }
+                  }
+                }}
+                placeholder={
+                  isPlaylistMode
+                    ? 'https://www.youtube.com/playlist?list=...'
+                    : 'https://moe.gov.eg/... أو https://www.youtube.com/watch?v=...'
+                }
                 className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               <button
                 type="button"
-                disabled={isScrapingUrl || !isValidHttpUrl(externalUrlInput)}
+                disabled={isScrapingUrl || isExtractingPlaylist || !isValidHttpUrl(externalUrlInput)}
                 onClick={() => handleScrapeUrlPreview(externalUrlInput)}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors shrink-0"
               >
                 {isScrapingUrl ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>جاري الجلب...</span>
+                    <span>{isPlaylistMode ? 'جاري جلب القائمة...' : 'جاري الجلب...'}</span>
                   </>
                 ) : (
                   <>
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>جلب النص من الرابط</span>
+                    {isPlaylistMode ? (
+                      <ListVideo className="w-3.5 h-3.5" />
+                    ) : (
+                      <Globe className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isPlaylistMode ? 'جلب دروس القائمة' : 'جلب النص من الرابط'}</span>
                   </>
                 )}
               </button>
+              <button
+                type="button"
+                aria-expanded={showYoutubeSearch}
+                onClick={() => setShowYoutubeSearch((prev) => !prev)}
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-colors shrink-0 ${
+                  showYoutubeSearch
+                    ? 'bg-rose-600 text-white border-rose-500'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-rose-500/60'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>البحث على اليوتيوب</span>
+              </button>
             </div>
+
+            {/* Collapsible YouTube Lesson Search Panel */}
+            {showYoutubeSearch && (
+              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="youtube-lesson-search-input"
+                    type="text"
+                    value={youtubeSearchQuery}
+                    onChange={(e) => setYoutubeSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void handleSearchYouTube();
+                      }
+                    }}
+                    placeholder="ادخل الدرس المراد البحث عنه"
+                    className="flex-1 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSearchingYoutube || !youtubeSearchQuery.trim()}
+                    onClick={handleSearchYouTube}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-500 disabled:opacity-50 transition-colors shrink-0"
+                  >
+                    {isSearchingYoutube ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>جاري البحث...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Search className="w-3.5 h-3.5" />
+                        <span>بحث</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {isSearchingYoutube && (
+                  <div className="py-4 text-center text-xs text-slate-500 dark:text-slate-400 flex items-center justify-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-rose-500" />
+                    <span>جاري البحث عن دروس الفيديو على يوتيوب...</span>
+                  </div>
+                )}
+
+                {!isSearchingYoutube && hasSearchedYoutube && youtubeSearchResults.length === 0 && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-2">
+                    لم يتم العثور على نتائج مطابقة. جرّب صياغة اسم الدرس بشكل أوضح.
+                  </p>
+                )}
+
+                {!isSearchingYoutube && youtubeSearchResults.length > 0 && (
+                  <div className="max-h-80 overflow-y-auto space-y-2 pr-0.5">
+                    {youtubeSearchResults.map((video) => {
+                      const isExtractingThis = extractingSearchVideoId === video.videoId;
+                      const isAdded = addedSearchVideoIds.includes(video.videoId);
+                      return (
+                        <div
+                          key={video.videoId}
+                          className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center gap-3"
+                        >
+                          <img
+                            src={video.thumbnail}
+                            alt={video.title}
+                            loading="lazy"
+                            className="w-28 h-16 rounded-md object-cover bg-slate-200 dark:bg-slate-800 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white line-clamp-2">
+                              {video.title}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span>{video.channelName}</span>
+                              {video.duration && (
+                                <span
+                                  dir="ltr"
+                                  className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 font-mono tabular-nums"
+                                >
+                                  {video.duration}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={Boolean(extractingSearchVideoId)}
+                            onClick={() => handleExtractSearchVideo(video)}
+                            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shrink-0 ${
+                              isAdded
+                                ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/25'
+                                : 'bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50'
+                            }`}
+                          >
+                            {isExtractingThis ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>جاري الاستخراج...</span>
+                              </>
+                            ) : isAdded ? (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>تمت الإضافة (إعادة)</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>استخراج وإضافة للمنهج</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Playlist Videos Checklist + Sequential Extraction */}
+            {playlistData && (
+              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-indigo-500/30 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {playlistData.playlistTitle}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      تم تحديد {selectedPlaylistIds.length} من {playlistData.videos.length} درس
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={
+                        playlistData.videos.length > 0 &&
+                        selectedPlaylistIds.length === playlistData.videos.length
+                      }
+                      onChange={handleToggleSelectAllPlaylist}
+                      disabled={isExtractingPlaylist}
+                      className="rounded border-slate-300 dark:border-slate-700 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>تحديد الكل</span>
+                  </label>
+                </div>
+
+                <div className="max-h-64 overflow-y-auto space-y-1.5 pr-0.5">
+                  {playlistData.videos.map((video, idx) => {
+                    const checked = selectedPlaylistIds.includes(video.videoId);
+                    return (
+                      <label
+                        key={video.videoId}
+                        className={`flex items-start gap-2.5 p-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-indigo-500/5 border-indigo-500/30 text-slate-900 dark:text-white'
+                            : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleTogglePlaylistVideo(video.videoId)}
+                          disabled={isExtractingPlaylist}
+                          className="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold line-clamp-1">
+                            {idx + 1}. {video.title}
+                          </p>
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span>{video.channelName}</span>
+                            {video.duration && (
+                              <span dir="ltr" className="font-mono tabular-nums">
+                                {video.duration}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                {playlistProgress && (
+                  <div className="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/30 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2 font-semibold text-indigo-700 dark:text-indigo-300">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {isExtractingPlaylist ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {isExtractingPlaylist
+                            ? `جاري استخراج الدرس ${playlistProgress.current} من ${playlistProgress.total}...`
+                            : `اكتمل: ${playlistProgress.succeeded} نجاح${
+                                playlistProgress.failed > 0
+                                  ? ` · ${playlistProgress.failed} تعذر`
+                                  : ''
+                              }`}
+                        </span>
+                      </span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        {playlistProgress.current}/{playlistProgress.total}
+                      </span>
+                    </div>
+                    {isExtractingPlaylist && playlistProgress.currentTitle && (
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                        {playlistProgress.currentTitle}
+                      </p>
+                    )}
+                    <div className="w-full h-1.5 rounded-full bg-indigo-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-600 transition-all duration-200"
+                        style={{
+                          width: `${
+                            playlistProgress.total > 0
+                              ? Math.round((playlistProgress.current / playlistProgress.total) * 100)
+                              : 0
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {playlistFailedNotes.length > 0 && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-200 space-y-1">
+                    <p className="font-bold">دروس تعذر استخراجها:</p>
+                    <ul className="list-disc list-inside space-y-0.5">
+                      {playlistFailedNotes.map((note, idx) => (
+                        <li key={idx}>{note}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={
+                    selectedPlaylistIds.length === 0 || isExtractingPlaylist || isScrapingUrl
+                  }
+                  onClick={handleExtractSelectedPlaylistVideos}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2 px-3.5 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors"
+                >
+                  {isExtractingPlaylist ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>
+                        {playlistProgress
+                          ? `جاري استخراج الدرس ${playlistProgress.current} من ${playlistProgress.total}...`
+                          : 'جاري استخراج الدروس...'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <ListVideo className="w-3.5 h-3.5" />
+                      <span>استخراج وحفظ الدروس المحددة</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              يدعم روابط يوتيوب ومواقع الوزارة والمقالات التعليمية الخارجية مثل{' '}
+              يدعم روابط يوتيوب وقوائم التشغيل ومواقع الوزارة والمقالات التعليمية الخارجية مثل{' '}
               <span dir="ltr" className="font-mono">https://moe.gov.eg/</span>
             </p>
           </div>
@@ -1250,10 +1844,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
           <button
             type="submit"
-            disabled={isExtractingPdf || isRunningOcr || isScrapingUrl || isAnalyzing}
+            disabled={isExtractingPdf || isRunningOcr || isScrapingUrl || isExtractingPlaylist || isAnalyzing}
             className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
           >
-            {isScrapingUrl ? (
+            {isScrapingUrl || isExtractingPlaylist ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>جاري تحليل واستخراج المحتوى وحفظه...</span>
@@ -1381,8 +1975,11 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                   )}
                 </div>
                 {egyptianStudyNotes && (
-                  <div className="max-h-64 overflow-y-auto p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
-                    {egyptianStudyNotes.content}
+                  <div className="max-h-96 overflow-y-auto p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm">
+                    <MarkdownRenderer
+                      content={egyptianStudyNotes.content}
+                      sources={state.sources}
+                    />
                   </div>
                 )}
               </div>
@@ -1559,6 +2156,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             {SOURCE_TYPE_LABELS[src.type]} · {src.charCount.toLocaleString('en-US')} حرف
                             {src.pageCount ? ` · ${src.pageCount} صفحة` : ''}
+                            {src.hasPdfBlob ? ' · صفحات مصورة تفاعلية' : ''}
                             {src.images && src.images.length > 0 ? ` · ${src.images.length} صور مرفقة` : ''}
                           </p>
                         </div>

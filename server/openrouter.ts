@@ -31,6 +31,10 @@ export const EGYPTIAN_ARABIC_SYSTEM_RULE =
 export const STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE =
   'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام اللغة العربية الفصحى، وممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية أو صينية أو روسية أو أي رموز أجنبية حتى عند الاقتباس من المصادر أو المواقع أو الصور المرفقة.';
 
+export const MERMAID_DIAGRAM_SYSTEM_RULE = "عند شرح أي درس أو مفهوم تعليمي (باستثناء أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة)، يجب أن يتضمن الشرح وسيلتين بصريتين على الأقل (إما مخططين ```mermaid، أو مخطط ```mermaid + من 1 إلى 2 صورة موثقة عبر [[WEB_IMAGE: Exact Wikipedia Entity | وصف الصورة بالعربية]]، أو صورتين عبر [[WEB_IMAGE: ...]]). عند إنشاء أي مخطط، استخدم حصرياً كتلة ```mermaid بصيغة flowchart TD أو flowchart LR فقط، ويُمنع تماماً استخدام صيغة mindmap أو كتابة كود <svg> خام. يجب أن يحتوي كل مربع على تفاصيل الدرس الكاملة في أسطر منفصلة باستخدام <br/> (مثال: A[\"العصر اليوناني<br/>سقراط: مبدأ اعرف نفسك\"] --> B[\"العصر الوسيط<br/>التوفيق بين الفلسفة والدين\"]). وبالنسبة لـ [[WEB_IMAGE: ...]]: يُمنع تماماً استخدامها للمفاهيم المجردة أو المجموعات العامة (ممنوع البحث بعبارات مثل \"Muslim scholars studying books\" أو \"people thinking\" أو \"philosophy\")، وتُستخدم حصرياً للكيانات المادية الملموسة في العلوم أو التاريخ أو الجغرافيا (مثل [[WEB_IMAGE: Caridea | الجمبري]] أو [[WEB_IMAGE: Rosetta Stone | حجر رشيد]] أو [[WEB_IMAGE: Averroes | ابن رشد]]). وفي مادة الفلسفة والمنطق، اعتمد على مخططات flowchart TD بدلاً من الصور إلا عند ذكر اسم فيلسوف محدد ومشهور.";
+
+export const MERMAID_STRICT_ARABIC_DIAGRAM_RULE = "عند شرح أي درس أو مفهوم تعليمي (باستثناء أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة)، يجب أن يتضمن الشرح وسيلتين بصريتين على الأقل (إما مخططين ```mermaid، أو مخطط ```mermaid + من 1 إلى 2 صورة موثقة عبر [[WEB_IMAGE: Exact Wikipedia Entity | وصف الصورة بالعربية]]، أو صورتين عبر [[WEB_IMAGE: ...]]). عند إنشاء أي مخطط، استخدم حصرياً كتلة ```mermaid بصيغة flowchart TD أو flowchart LR فقط، ويُمنع تماماً استخدام صيغة mindmap أو كتابة كود <svg> خام. يجب أن يحتوي كل مربع على تفاصيل الدرس الكاملة في أسطر منفصلة باستخدام <br/> (مثال: A[\"العصر اليوناني<br/>سقراط: مبدأ اعرف نفسك\"] --> B[\"العصر الوسيط<br/>التوفيق بين الفلسفة والدين\"]) مع صفر كلمات إنجليزية أو حروف أجنبية داخل المربعات أو الشرح الظاهر للطالب لمواد الفلسفة والمنطق واللغة العربية والتاريخ والتربية الدينية. وبالنسبة لـ [[WEB_IMAGE: ...]]: يُمنع تماماً استخدامها للمفاهيم المجردة أو المجموعات العامة (ممنوع البحث بعبارات مثل \"Muslim scholars studying books\" أو \"people thinking\" أو \"philosophy\")، وتُستخدم حصرياً للكيانات المادية الملموسة (شخصية تاريخية محددة، معلم أثري، فيلسوف بعينه) مثل [[WEB_IMAGE: Averroes | ابن رشد]] أو [[WEB_IMAGE: Rosetta Stone | حجر رشيد]] بحيث يظل الاستعلام الإنجليزي مخفياً ويظهر الوصف العربي فقط. وفي الفلسفة والمنطق اعتمد على مخططات flowchart TD بدلاً من الصور إلا عند ذكر اسم فيلسوف محدد ومشهور.";
+
 export type OpenRouterRole = 'system' | 'user' | 'assistant' | 'tool';
 
 export type OpenRouterContentPart =
@@ -252,6 +256,20 @@ export function hasStrictArabicSystemDirective(messages: OpenRouterMessage[]): b
   );
 }
 
+export function isExamOrQuizOrQaSystemPrompt(text: string): boolean {
+  return (
+    text.includes('وضع الشرح: "امتحان"') ||
+    text.includes('وضع الشرح: "امتحان شامل"') ||
+    text.includes('وضع الشرح: "اجابة سؤال"') ||
+    text.includes('وضع الشرح: "بنك اسئلة"') ||
+    text.includes('وضع الشرح: "اسكريبت"') ||
+    text.includes('اختبار تحقق إلزامي') ||
+    text.includes('نموذج امتحان رسمي') ||
+    text.includes('امتحان شامل متكامل') ||
+    text.includes('بنك أسئلة شامل')
+  );
+}
+
 export function applyEgyptianArabicSystemRule(
   messages: OpenRouterMessage[]
 ): OpenRouterMessage[] {
@@ -336,6 +354,51 @@ export function buildOpenRouterPayload(params: {
       ? Math.min(1, Math.max(0, params.top_p))
       : OPENROUTER_DEFAULT_TOP_P;
 
+  const normalizedMessages = applyEgyptianArabicSystemRule(params.messages);
+  const hasExplicitSystem = params.messages.some((m) => m.role === 'system');
+  const isTinyCompletion =
+    typeof params.maxTokens === 'number' && params.maxTokens <= 100;
+  const isOcrRequest = normalizedMessages.some(
+    (m) =>
+      m.role === 'system' &&
+      typeof m.content === 'string' &&
+      (m.content.includes('محرك OCR') || m.content.includes('محرك القراءة الضوئية'))
+  );
+  const alreadyHasMermaidRule = normalizedMessages.some(
+    (m) =>
+      m.role === 'system' &&
+      typeof m.content === 'string' &&
+      m.content.includes('```mermaid')
+  );
+  const isExamQuizQaOrScript = normalizedMessages.some(
+    (m) =>
+      m.role === 'system' &&
+      typeof m.content === 'string' &&
+      isExamOrQuizOrQaSystemPrompt(m.content)
+  );
+  const strictArabicActive = hasStrictArabicSystemDirective(normalizedMessages);
+
+  const finalMessages =
+    hasExplicitSystem &&
+    !params.jsonMode &&
+    !isTinyCompletion &&
+    !isOcrRequest &&
+    !isExamQuizQaOrScript &&
+    !alreadyHasMermaidRule
+      ? normalizedMessages.map((m, idx) =>
+          idx === 0 && m.role === 'system' && typeof m.content === 'string'
+            ? {
+                ...m,
+                content: `${m.content}\n\n${
+                  strictArabicActive
+                    ? MERMAID_STRICT_ARABIC_DIAGRAM_RULE
+                    : MERMAID_DIAGRAM_SYSTEM_RULE
+                }`,
+              }
+            : m
+        )
+      : normalizedMessages;
+
   const payload: OpenRouterRequestPayload = {
     model: models[0],
     models,
@@ -343,7 +406,7 @@ export function buildOpenRouterPayload(params: {
       order: [...OPENROUTER_PROVIDER_ORDER],
       allow_fallbacks: true,
     },
-    messages: applyEgyptianArabicSystemRule(params.messages),
+    messages: finalMessages,
     temperature,
     top_p,
   };

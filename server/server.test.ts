@@ -115,6 +115,18 @@ test('All /api/* routes return application/json before HTML fallback and unknown
     const malformedBody = (await malformedJson.json()) as { ok?: boolean; error?: string };
     assert.equal(malformedBody.ok, false);
 
+    const imgSearchMissingQ = await fetch(`${baseUrl}/api/search-images`);
+    assert.equal(imgSearchMissingQ.status, 400);
+    assert.match(imgSearchMissingQ.headers.get('content-type') || '', /application\/json/i);
+    const imgSearchMissingQJson = (await imgSearchMissingQ.json()) as { ok?: boolean };
+    assert.equal(imgSearchMissingQJson.ok, false);
+
+    const imgSearchBadMethod = await fetch(`${baseUrl}/api/search-images`, {
+      method: 'DELETE',
+    });
+    assert.equal(imgSearchBadMethod.status, 405);
+    assert.match(imgSearchBadMethod.headers.get('content-type') || '', /application\/json/i);
+
     const unknownGet = await fetch(`${baseUrl}/api/unknown-endpoint`);
     assert.equal(unknownGet.status, 404);
     assert.match(unknownGet.headers.get('content-type') || '', /application\/json/i);

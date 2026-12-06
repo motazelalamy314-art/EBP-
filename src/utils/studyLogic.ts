@@ -18,6 +18,12 @@ import {
   isSafeSourceImageDataUrl,
   normalizeSearchText,
 } from './sourceLookup.ts';
+import {
+  parseSourcePageTag,
+  parseWebImageTag,
+  sanitizeMermaidLabels,
+  sanitizeSvgMarkup,
+} from './visualMarkers.ts';
 
 export const STORAGE_KEY = 'bacc_ai_study_hub_state_v1';
 
@@ -89,7 +95,7 @@ export function sanitizeForeignTokenizerGlitches(rawText: string): string {
     .trim();
 }
 
-export function sanitizeStrictArabicOutput(rawText: string): string {
+function sanitizeStrictArabicProse(rawText: string): string {
   if (!rawText || typeof rawText !== 'string') return '';
 
   const out = rawText
@@ -109,6 +115,124 @@ export function sanitizeStrictArabicOutput(rawText: string): string {
     .trim();
 
   return sanitizeForeignTokenizerGlitches(out);
+}
+
+function sanitizeSvgLabelsStrictArabic(rawSvg: string): string {
+  const safeSvg = sanitizeSvgMarkup(rawSvg);
+  if (!safeSvg) return '';
+
+  // Keep SVG XML tags/attributes untouched, while stripping Latin words from visible inner text nodes
+  return safeSvg.replace(/>([^<]+)</g, (full, innerText: string) => {
+    if (!innerText.trim()) return full;
+    const cleaned = sanitizeStrictArabicProse(innerText);
+    return `>${cleaned}<`;
+  });
+}
+
+function sanitizeStrictArabicMermaidLabel(rawLabel: string): string {
+  if (!rawLabel || typeof rawLabel !== 'string') return '';
+  const withPlaceholder = rawLabel.replace(/<br\s*\/?>/gi, '\uE002');
+  const cleaned = sanitizeStrictArabicProse(withPlaceholder);
+  return cleaned
+    .replace(/\uE002/g, '<br/>')
+    .replace(/(?:<br\/>){2,}/g, '<br/>')
+    .replace(/^(?:<br\/>|\s)+|(?:<br\/>|\s)+$/g, '')
+    .trim();
+}
+
+export function sanitizeStrictArabicOutput(rawText: string): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+
+  const preservedCitations: string[] = [];
+  const preservedWebImages: string[] = [];
+  const preservedMermaid: string[] = [];
+  const preservedSvgs: string[] = [];
+  let working = rawText;
+
+  // 1. Protect fenced ```mermaid blocks while enforcing strict Arabic on human-readable node/edge labels
+  working = working.replace(
+    /```mermaid\s*\n([\s\S]*?)```/gi,
+    (_full, mermaidBody: string) => {
+      const cleanMermaid = sanitizeMermaidLabels(
+        mermaidBody,
+        sanitizeStrictArabicMermaidLabel
+      );
+      if (!cleanMermaid) return '';
+      const idx = preservedMermaid.length;
+      preservedMermaid.push(`\`\`\`mermaid\n${cleanMermaid}\n\`\`\``);
+      return `\n\n\uE000مخطط_${idx}\uE001\n\n`;
+    }
+  );
+
+  // 2. Protect any legacy fenced ```svg / xml / html blocks and standalone <svg>...</svg> blocks
+  working = working.replace(
+    /```(?:svg|xml|html)?\s*\n\s*(<svg\b[\s\S]*?<\/svg>)\s*```/gi,
+    (_full, svgBody: string) => {
+      const cleanSvg = sanitizeSvgLabelsStrictArabic(svgBody);
+      if (!cleanSvg) return '';
+      const idx = preservedSvgs.length;
+      preservedSvgs.push(`\`\`\`svg\n${cleanSvg}\n\`\`\``);
+      return `\n\n\uE000رسم_${idx}\uE001\n\n`;
+    }
+  );
+
+  working = working.replace(/<svg\b[\s\S]*?<\/svg>/gi, (svgMatch: string) => {
+    const cleanSvg = sanitizeSvgLabelsStrictArabic(svgMatch);
+    if (!cleanSvg) return '';
+    const idx = preservedSvgs.length;
+    preservedSvgs.push(`\`\`\`svg\n${cleanSvg}\n\`\`\``);
+    return `\n\n\uE000رسم_${idx}\uE001\n\n`;
+  });
+
+  // 3. Protect [[SOURCE_PAGE: sourceId | pageNumber | وصف الصفحة]] citations while keeping description Arabic-only
+  working = working.replace(
+    /\[\[?\s*SOURCE_PAGE\s*:\s*([^\]\n]+?)\s*\]?\]/gi,
+    (_full, inner: string) => {
+      const parsed = parseSourcePageTag(inner);
+      if (!parsed) return '';
+      const cleanDesc =
+        sanitizeStrictArabicProse(parsed.description) ||
+        `صفحة ${parsed.pageNumber} من المصدر`;
+      const idx = preservedCitations.length;
+      preservedCitations.push(
+        `[[SOURCE_PAGE: ${parsed.sourceId} | ${parsed.pageNumber} | ${cleanDesc}]]`
+      );
+      return `\uE000مرجع_${idx}\uE001`;
+    }
+  );
+
+  // 4. Protect [[WEB_IMAGE: English query | وصف الصورة بالعربية]] keeping search query internal and caption purely Arabic
+  working = working.replace(
+    /\[\[?\s*WEB_IMAGE\s*:\s*([^\]\n]+?)\s*\]?\]/gi,
+    (_full, inner: string) => {
+      const parsed = parseWebImageTag(inner);
+      if (!parsed) return '';
+      const cleanCaption =
+        sanitizeStrictArabicProse(parsed.caption) || 'صورة توضيحية تعليمية';
+      const idx = preservedWebImages.length;
+      preservedWebImages.push(
+        `[[WEB_IMAGE: ${parsed.query} | ${cleanCaption}]]`
+      );
+      return `\uE000صورة_${idx}\uE001`;
+    }
+  );
+
+  let cleaned = sanitizeStrictArabicProse(working);
+
+  cleaned = cleaned.replace(/\uE000مرجع_(\d+)\uE001/g, (_m, i: string) => {
+    return preservedCitations[Number(i)] || '';
+  });
+  cleaned = cleaned.replace(/\uE000صورة_(\d+)\uE001/g, (_m, i: string) => {
+    return preservedWebImages[Number(i)] || '';
+  });
+  cleaned = cleaned.replace(/\uE000مخطط_(\d+)\uE001/g, (_m, i: string) => {
+    return preservedMermaid[Number(i)] || '';
+  });
+  cleaned = cleaned.replace(/\uE000رسم_(\d+)\uE001/g, (_m, i: string) => {
+    return preservedSvgs[Number(i)] || '';
+  });
+
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function sanitizePersonaForStrictArabic(basePersona: string): string {
@@ -301,6 +425,7 @@ export const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
   summary_sheet: 'ملزمة / تلخيص',
   video_article: 'رابط فيديو / مقال',
   video_link: 'لينك فيديو',
+  playlist: 'قائمة تشغيل',
   web_article: 'مقال / موقع خارجي',
 };
 
@@ -336,6 +461,31 @@ export function isYouTubeUrl(rawValue: string): boolean {
   }
 }
 
+export function extractYouTubePlaylistIdClient(rawValue: string): string | null {
+  if (!isYouTubeUrl(rawValue)) return null;
+  try {
+    const parsed = new URL(rawValue.trim());
+    const listParam = (parsed.searchParams.get('list') || '').trim();
+    if (/^[A-Za-z0-9_-]{2,128}$/.test(listParam)) {
+      return listParam;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function hasYouTubePlaylistParam(rawValue: string): boolean {
+  const trimmed = (rawValue || '').trim();
+  if (!trimmed) return false;
+  if (extractYouTubePlaylistIdClient(trimmed)) return true;
+  return (
+    isValidHttpUrl(trimmed) &&
+    isYouTubeUrl(trimmed) &&
+    /[?&]list=[^&\s]+/i.test(trimmed)
+  );
+}
+
 export type DetectedLinkKind = 'youtube' | 'web_article' | 'invalid';
 
 export function detectLinkSourceKind(rawValue: string): DetectedLinkKind {
@@ -355,6 +505,14 @@ export function validateSourceSubmission(params: {
   const cleanTitle = (params.title || '').trim();
   const cleanContent = (params.content || '').trim();
   const cleanSourceUrl = (params.sourceUrl || '').trim();
+
+  if (params.type === 'playlist') {
+    return {
+      ok: false,
+      field: 'content',
+      message: 'لقوائم التشغيل، اضغط "جلب دروس القائمة" ثم "استخراج وحفظ الدروس المحددة" لحفظ الدروس تلقائياً.',
+    };
+  }
 
   if (!cleanTitle) {
     return {
@@ -1086,6 +1244,17 @@ export function isBranchRequiredForMode(modeId: StudyModeId): boolean {
 
 export function isLessonLockedForMode(modeId: StudyModeId): boolean {
   return modeId === 'comprehensive_exam';
+}
+
+export const VISUAL_EXPLANATION_MODE_IDS = new Set<StudyModeId>([
+  'detailed',
+  'specific',
+  'quick_review',
+  'comprehensive_review',
+]);
+
+export function isVisualExplanationMode(modeId: StudyModeId): boolean {
+  return VISUAL_EXPLANATION_MODE_IDS.has(modeId);
 }
 
 export function validateStudyRoomInput(params: {
@@ -1890,6 +2059,7 @@ export function validateAndParseBackup(rawJson: string): AppState {
               ? src.sourceUrl.trim()
               : undefined,
           images: validImages && validImages.length > 0 ? validImages : undefined,
+          hasPdfBlob: Boolean(src.hasPdfBlob),
         };
       })
     : [];

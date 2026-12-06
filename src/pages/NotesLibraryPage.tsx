@@ -228,7 +228,7 @@ export const NotesLibraryPage: React.FC<NotesLibraryPageProps> = ({
                 </div>
               </div>
 
-              <MarkdownRenderer content={activeNote.content} />
+              <MarkdownRenderer content={activeNote.content} sources={state.sources} />
             </article>
           )}
         </div>

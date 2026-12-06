@@ -45,6 +45,10 @@ import { SchedulerPage } from './pages/SchedulerPage';
 import { NotesLibraryPage } from './pages/NotesLibraryPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { attachInteractiveCards } from './utils/cardInteractivity.js';
+import {
+  clearAllPdfBlobs,
+  deletePdfBlobForSource,
+} from './utils/pdfExtractor';
 
 function loadPersistedState(): AppState {
   if (typeof window === 'undefined') {
@@ -356,17 +360,23 @@ export default function App() {
     [activePage, teacherChatSubjectId]
   );
 
-  const handleAddSource = useCallback((source: Omit<SourceItem, 'id' | 'createdAt'>) => {
-    const created: SourceItem = {
-      ...source,
-      id: `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      createdAt: new Date().toISOString(),
-    };
-    setState((prev) => ({
-      ...prev,
-      sources: [created, ...prev.sources],
-    }));
-  }, []);
+  const handleAddSource = useCallback(
+    (source: Omit<SourceItem, 'id' | 'createdAt'> & { id?: string }) => {
+      const created: SourceItem = {
+        ...source,
+        id:
+          source.id?.trim() ||
+          `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        sources: [created, ...prev.sources],
+      }));
+      return created;
+    },
+    []
+  );
 
   const handleToggleSourceActive = useCallback((sourceId: string) => {
     setState((prev) => ({
@@ -382,6 +392,7 @@ export default function App() {
       ...prev,
       sources: prev.sources.filter((s) => s.id !== sourceId),
     }));
+    void deletePdfBlobForSource(sourceId).catch(() => undefined);
   }, []);
 
   const handleUpdateSubjectCurriculum = useCallback(
@@ -498,6 +509,7 @@ export default function App() {
     } catch {
       // Ignore
     }
+    void clearAllPdfBlobs().catch(() => undefined);
   }, []);
 
   const activeSourcesCount = state.sources.filter((s) => s.active).length;

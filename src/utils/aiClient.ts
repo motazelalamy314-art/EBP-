@@ -17,6 +17,7 @@ import {
   buildQuestionBankBatchPrompts,
   isEnglishStemSubject,
   isStrictArabicSubject,
+  isVisualExplanationMode,
   normalizeTeacherChatTurns,
   sanitizeForeignTokenizerGlitches,
   sanitizeSpokenScript,
@@ -35,6 +36,7 @@ import {
   isSafeSourceImageDataUrl,
   type MatchedSourceImage,
 } from './sourceLookup';
+import { extractPdfPageNumbersFromContent } from './visualMarkers';
 import {
   USER_EVENTS_PROMPT_HEADER,
   formatUserEventsForPrompt,
@@ -199,6 +201,124 @@ function enforceEgyptianDialectSystemPrompt(
   }
 
   return appendUserEventsToSystemPrompt(clean, false);
+}
+
+export function buildVisualAndCitationInstructions(params: {
+  activeSources?: SourceItem[];
+  strictArabic: boolean;
+  subjectId?: SubjectId;
+  subjectNameAr?: string;
+  includeDiagrams?: boolean;
+  includeWebImages?: boolean;
+  isTeacherChat?: boolean;
+}): string {
+  const {
+    activeSources = [],
+    strictArabic,
+    subjectId,
+    subjectNameAr = '',
+    includeDiagrams = true,
+    includeWebImages = true,
+    isTeacherChat = false,
+  } = params;
+  const sections: string[] = [];
+  const isPhilosophySubject =
+    subjectId === 'philosophy' ||
+    /فلسف|منطق|philosophy|logic/i.test(subjectNameAr);
+
+  const pdfSourcesCatalog = activeSources
+    .filter((src) => src && src.active !== false)
+    .map((src) => {
+      const detectedPages = extractPdfPageNumbersFromContent(src.content, src.images);
+      const hasPages =
+        Boolean(src.hasPdfBlob) ||
+        (typeof src.pageCount === 'number' && src.pageCount > 0) ||
+        detectedPages.length > 0;
+      if (!hasPages) return null;
+
+      const totalPages =
+        src.pageCount ||
+        (detectedPages.length > 0 ? detectedPages[detectedPages.length - 1] : undefined);
+      const pageSummary =
+        detectedPages.length > 0
+          ? detectedPages.slice(0, 18).join('، ') + (detectedPages.length > 18 ? '...' : '')
+          : totalPages
+            ? `1 إلى ${totalPages}`
+            : 'متاحة';
+      const safeTitle = strictArabic
+        ? sanitizeStrictArabicOutput(src.title) || 'مصدر الكتاب'
+        : src.title;
+      return `- معرّف المصدر: "${src.id}" | العنوان: "${safeTitle}" | الصفحات المتاحة: ${pageSummary}`;
+    })
+    .filter((item): item is string => Boolean(item));
+
+  if (pdfSourcesCatalog.length > 0) {
+    sections.push(
+      [
+        '### تعليمات عرض صفحات الكتب والـ PDF التفاعلية (مهم جداً):',
+        'الطالب لديه صفحات مرفوعة ومفهرسة بالعلامة `--- [صفحة X] ---` من المصادر التالية:',
+        ...pdfSourcesCatalog,
+        'كلما اعتمدت على صفحة من أي مصدر أعلاه تحتوي على رسم توضيحي، خريطة، جدول مقارنة، مخطط، أو ملخص مباشر للدرس، يجب عليك كتابة سطر مستقل بالصيغة الحرفية التالية ليظهر للطالب صورة الصفحة الأصلية داخل الشرح:',
+        '`[[SOURCE_PAGE: sourceId | pageNumber | وصف الصفحة]]`',
+        strictArabic
+          ? 'مثال توضيحي: `[[SOURCE_PAGE: src_123 | 14 | جدول مقارنة مراحل التفكير الفلسفي]]` — التزم بنسخ معرّف المصدر ورقم الصفحة بدقة، واجعل وصف الصفحة بالعامية المصرية الواضحة فقط بدون أي كلمات إنجليزية.'
+          : 'مثال: `[[SOURCE_PAGE: src_123 | 14 | مخطط دورة الماء والنظام البيئي]]` — التزم بنسخ `sourceId` ورقم الصفحة الصحيح كما ورد في المصدر.',
+      ].join('\n')
+    );
+  }
+
+  if (includeDiagrams) {
+    const minimumVisualsHeader = isTeacherChat
+      ? '### قاعدة إلزامية للوسائل البصرية أثناء شرح الدروس والمفاهيم (2 وسيلتين بصريتين على الأقل):'
+      : '### قاعدة إلزامية للوسائل البصرية في كل شرح درس (2 وسيلتين بصريتين على الأقل):';
+
+    const minimumVisualsRules = [
+      minimumVisualsHeader,
+      isTeacherChat
+        ? 'كلما كنت تشرح درساً أو مفهوماً تعليمياً للطالب في المحادثة، يجب أن يتضمن ردك **ما لا يقل عن وسيلتين (2) بصريتين واضحتين** (تُستثنى من ذلك الرسائل التي تكون مجرد أسئلة اختبار أو تصحيح إجابة أو سؤال وجواب سريع):'
+        : 'في كل شرح درس، يجب أن يتضمن ردك **ما لا يقل عن وسيلتين (2) بصريتين واضحتين** لمساعدة الطالب على الفهم البصري (هذه القاعدة مخصصة لأوضاع الشرح والمراجعة فقط وتُستثنى منها أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة والاسكريبت):',
+      '- إما **مخططين (2) تفصيليين بصيغة ```mermaid (`flowchart TD` أو `flowchart LR`)** (مثل مخطط مراحل + مخطط مقارنة أو شجرة خصائص)،',
+      '- أو **مخطط واحد (1) بصيغة ```mermaid (`flowchart TD` أو `flowchart LR`) + صورة موثقة عبر `[[WEB_IMAGE: ...]]` لكيان مادي محدد وملموس فقط**،',
+      '- أو **صورتين موثقتين عبر `[[WEB_IMAGE: ...]]` في المواد العلمية أو التاريخية أو الجغرافية الملموسة**.',
+    ];
+
+    const mermaidRules = [
+      '### تعليمات المخططات الغنية والتفصيلية (Mermaid.js — flowchart TD / flowchart LR فقط):',
+      '- استخدم حصرياً كتلة ```mermaid بصيغة `flowchart TD` أو `flowchart LR` فقط في كل المخططات والتلخيصات والشبكات المفاهيمية.',
+      '- **يُمنع تماماً** استخدام صيغة `mindmap` (لأنها تفتقر للتفاصيل وتضعف التباين البصري)، كما يُمنع تماماً كتابة كود `<svg>` خام أو إحداثيات بكسل يدوياً (`<rect>`, `<circle>`, `viewBox`).',
+      '- **قاعدة المحتوى الغني داخل المربعات:** لا تكتفِ بعناوين فارغة أو كلمة واحدة؛ يجب أن يحتوي كل مربع على تفاصيل المذاكرة الكاملة على أسطر منفصلة باستخدام `<br/>` (مثل العصر، اسم الفيلسوف، المبدأ الأساسي، القانون، أو نتيجة المقارنة):',
+      '```mermaid',
+      'flowchart TD',
+      '  A["الموقف الفلسفي<br/>النظرة العامة للشخص تجاه ما يثير تفكيره"] --> B["العصر اليوناني<br/>سقراط: مبدأ اعرف نفسك"]',
+      '  A --> C["العصر الوسيط<br/>التوفيق بين الفلسفة والدين"]',
+      '```',
+      '- استخدم معرّفات عقد قصيرة (`A`, `B`, `C`) وضع التسميات والتفاصيل داخل `["..."]` مع `<br/>` بين الأسطر لضمان وضوح القراءة والصناديق والأسهم.',
+      strictArabic
+        ? '- قاعدة صارمة لمواد (الفلسفة والمنطق، اللغة العربية، التاريخ، التربية الدينية): جميع النصوص الظاهرة داخل المربعات والأسهم في مخطط ```mermaid يجب أن تكون بالعامية المصرية الواضحة فقط مع صفر كلمات إنجليزية أو حروف أجنبية ظاهرة للطالب.'
+        : '- اجعل تسميات المربعات واضحة وغنية بالمعلومات، ويمكن إبقاء المصطلح العلمي الضروري فقط في المواد العلمية واللغات.',
+    ];
+
+    sections.push([...minimumVisualsRules, '', ...mermaidRules].join('\n'));
+  }
+
+  if (includeWebImages) {
+    const webImageLines = [
+      '### تعليمات الصور التوضيحية الموثقة من ويكيبيديا (للكيانات المادية الملموسة فقط):',
+      '- تُستخدم `[[WEB_IMAGE: Exact Wikipedia Article Title | وصف الصورة بالعربية]]` **حصرياً** للكيانات الفيزيائية والمادية الملموسة في العلوم أو التاريخ أو الجغرافيا (كائنات حية، آثار ومعالم جغرافية، أجهزة علمية، أو شخصية تاريخية/فيلسوف محدد بالاسم).',
+      '- **حظر تام على الصور المجردة:** يُمنع منعاً باتاً استخدام `[[WEB_IMAGE: ...]]` للمفاهيم المجردة أو التعميمات أو المجموعات البشرية العامة (ممنوع تماماً البحث بعبارات مثل `"Muslim scholars studying books"` أو `"people thinking"` أو `"philosophy"` أو `"logic"` أو `"ethics"`).',
+      isPhilosophySubject
+        ? '- **قاعدة خاصة لمادة الفلسفة والمنطق:** اعتمد في الفلسفة والمنطق على مخططات ```mermaid (`flowchart TD`) التفصيلية بدلاً من الصور التوضيحية، ولا تستخدم `[[WEB_IMAGE: ...]]` نهائياً إلا إذا كنت تشرح عن فيلسوف واحد مشهور بعينه (مثل: `[[WEB_IMAGE: Averroes | ابن رشد]]`).'
+        : '- **تنبيه لمادة الفلسفة والمنطق والمفاهيم النظرية:** استخدم مخططات ```mermaid (`flowchart TD`) بدلاً من الصور التوضيحية في الفلسفة والمنطق إلا عند ذكر اسم فيلسوف واحد مشهور بعينه.',
+      'أمثلة صحيحة مقبولة فقط:',
+      '- `[[WEB_IMAGE: Caridea | الجمبري]]`',
+      '- `[[WEB_IMAGE: Averroes | ابن رشد]]`',
+      '- `[[WEB_IMAGE: Rosetta Stone | حجر رشيد]]`',
+      'ملاحظة: اسم المقال الإنجليزي في الجزء الأول يظل مخفياً للبحث التلقائي في ويكيبيديا فقط ولا يظهر للطالب، بينما يُعرض الجزء الثاني فقط («وصف الصورة بالعربية») للطالب، لذلك اجعل الوصف العربي واضحاً وبالعامية المصرية بدون أي كلمات إنجليزية ظاهرة.',
+    ];
+    sections.push(webImageLines.join('\n'));
+  }
+
+  return sections.join('\n\n');
 }
 
 async function callBackendOpenRouterWithTools(params: {
@@ -977,6 +1097,22 @@ export async function generateStudyContent(params: {
     .map((img) => parseDataUrlBase64(img.dataUrl)?.data)
     .filter((d): d is string => Boolean(d));
 
+  const useVisualExplanationAids = isVisualExplanationMode(modeId);
+  const visualCitationBlock = useVisualExplanationAids
+    ? buildVisualAndCitationInstructions({
+        activeSources,
+        strictArabic,
+        subjectId,
+        subjectNameAr,
+        includeDiagrams: true,
+        includeWebImages: true,
+        isTeacherChat: false,
+      })
+    : '';
+  const augmentedSystemInstruction = visualCitationBlock
+    ? `${systemInstruction.trim()}\n\n${visualCitationBlock}`
+    : systemInstruction;
+
   const finalizeStudyText = (raw: string): string => {
     const scripted = modeId === 'script' ? sanitizeSpokenScript(raw) : raw;
     return strictArabic
@@ -1019,7 +1155,7 @@ export async function generateStudyContent(params: {
 
     const text = await callOllamaChat(
       settings,
-      systemInstruction,
+      augmentedSystemInstruction,
       userPrompt,
       false,
       ollamaImages.length > 0 ? ollamaImages : undefined
@@ -1067,7 +1203,7 @@ export async function generateStudyContent(params: {
       baseUrl: settings.openAiBaseUrl || '',
       apiKey: settings.openAiApiKey || '',
       model,
-      systemInstruction,
+      systemInstruction: augmentedSystemInstruction,
       userContent: buildOpenAiMultimodalContent(userPrompt, matchedImages, strictArabic),
     });
     return { text: finalizeStudyText(text) };
@@ -1137,7 +1273,7 @@ export async function generateStudyContent(params: {
     const text = await callBackendOpenRouter({
       model: backendModel,
       messages: [
-        { role: 'system', content: systemInstruction },
+        { role: 'system', content: augmentedSystemInstruction },
         {
           role: 'user',
           content: buildOpenAiMultimodalContent(userPrompt, matchedImages, strictArabic),
@@ -1249,7 +1385,7 @@ export async function generateStudyContent(params: {
       callGeminiDirect({
         apiKey,
         model: activeModel,
-        systemInstruction,
+        systemInstruction: augmentedSystemInstruction,
         parts: buildGeminiPartsWithImages(userPrompt, matchedImages, strictArabic),
         thinkingLevel:
           activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
@@ -2102,6 +2238,8 @@ export async function sendTeacherChatTurn(params: {
   systemInstruction: string;
   messages: Array<{ role: 'user' | 'model'; content: string }>;
   activeSources?: SourceItem[];
+  subjectId?: SubjectId;
+  subjectNameAr?: string;
   branchTitle?: string;
   lessonTitle?: string;
 }): Promise<TeacherChatTurnResult> {
@@ -2110,6 +2248,8 @@ export async function sendTeacherChatTurn(params: {
     systemInstruction,
     messages,
     activeSources,
+    subjectId,
+    subjectNameAr,
     branchTitle,
     lessonTitle,
   } = params;
@@ -2118,11 +2258,23 @@ export async function sendTeacherChatTurn(params: {
     throw new Error('يرجى كتابة سؤالك أو رسالتك أولاً.');
   }
 
-  const effectiveSystemInstruction = enforceEgyptianDialectSystemPrompt(
+  const baseSystemInstruction = enforceEgyptianDialectSystemPrompt(
     systemInstruction,
     true
   );
-  const strictArabic = isStrictArabicPrompt(effectiveSystemInstruction);
+  const strictArabic = isStrictArabicPrompt(baseSystemInstruction);
+  const visualCitationBlock = buildVisualAndCitationInstructions({
+    activeSources,
+    strictArabic,
+    subjectId,
+    subjectNameAr,
+    includeDiagrams: true,
+    includeWebImages: true,
+    isTeacherChat: true,
+  });
+  const effectiveSystemInstruction = visualCitationBlock
+    ? `${baseSystemInstruction}\n\n${visualCitationBlock}`
+    : baseSystemInstruction;
 
   const lastUserIdx = turns.reduce(
     (acc, t, idx) => (t.role === 'user' ? idx : acc),

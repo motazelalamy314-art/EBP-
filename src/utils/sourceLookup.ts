@@ -35,15 +35,99 @@ export function isBareUrlOnlySourceContent(content: string): boolean {
   return Boolean(trimmed) && /^https?:\/\/\S+$/i.test(trimmed);
 }
 
+export interface YouTubeVideoListItem {
+  videoId: string;
+  title: string;
+  channelName: string;
+  duration: string;
+  thumbnail: string;
+  url: string;
+}
+
+export interface YouTubePlaylistLookupResult {
+  playlistId: string;
+  playlistTitle: string;
+  videos: YouTubeVideoListItem[];
+}
+
+const DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS = 90_000;
+
+function normalizeSafeYouTubeItem(raw: unknown): YouTubeVideoListItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Partial<YouTubeVideoListItem>;
+  const videoId = typeof item.videoId === 'string' ? item.videoId.trim() : '';
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+
+  const title = typeof item.title === 'string' ? item.title.trim() : '';
+  if (!title) return null;
+
+  const channelName =
+    typeof item.channelName === 'string' && item.channelName.trim()
+      ? item.channelName.trim()
+      : 'قناة يوتيوب';
+  const duration = typeof item.duration === 'string' ? item.duration.trim() : '';
+  const fallbackThumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+  let thumbnail = fallbackThumb;
+  if (typeof item.thumbnail === 'string' && item.thumbnail.trim()) {
+    try {
+      const parsed = new URL(item.thumbnail.trim());
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol === 'https:' &&
+        (host === 'ytimg.com' ||
+          host.endsWith('.ytimg.com') ||
+          host === 'ggpht.com' ||
+          host.endsWith('.ggpht.com'))
+      ) {
+        thumbnail = parsed.toString();
+      }
+    } catch {
+      thumbnail = fallbackThumb;
+    }
+  }
+
+  return {
+    videoId,
+    title,
+    channelName,
+    duration,
+    thumbnail,
+    url: `https://www.youtube.com/watch?v=${videoId}`,
+  };
+}
+
 export async function fetchYouTubeTranscriptFromApi(
   url: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options?: { timeoutMs?: number }
 ): Promise<YouTubeTranscriptLookupResult> {
-  const resp = await fetchFn('/api/youtube-transcript', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url: url.trim() }),
-  });
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let resp: Response;
+  try {
+    resp = await fetchFn('/api/youtube-transcript', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: url.trim() }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.name === 'AbortError' || /abort/i.test(err.message))
+    ) {
+      throw new Error('انتهت مهلة استخراج شرح الفيديو (90 ثانية).');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   const rawText = await resp.text();
   let data: (Partial<YouTubeTranscriptLookupResult> & { error?: string }) | null = null;
@@ -80,11 +164,136 @@ export async function fetchYouTubeTranscriptFromApi(
   };
 }
 
+export async function searchYouTubeVideosFromApi(
+  query: string,
+  fetchFn: typeof fetch = fetch
+): Promise<YouTubeVideoListItem[]> {
+  const cleanQuery = query.trim();
+  if (!cleanQuery) {
+    throw new Error('يرجى إدخال عنوان الدرس المراد البحث عنه.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  let resp: Response;
+  try {
+    resp = await fetchFn('/api/youtube-search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: cleanQuery, limit: 8 }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.name === 'AbortError' || /abort/i.test(err.message))
+    ) {
+      throw new Error('استغرق البحث على يوتيوب وقتاً طويلاً. حاول مرة أخرى.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const rawText = await resp.text();
+  let data: { ok?: boolean; videos?: unknown[]; error?: string } | null = null;
+  if (rawText.trim()) {
+    try {
+      data = JSON.parse(rawText) as { ok?: boolean; videos?: unknown[]; error?: string };
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!resp.ok) {
+    throw new Error(data?.error?.trim() || 'تعذر البحث على يوتيوب حالياً.');
+  }
+
+  const rawList = Array.isArray(data?.videos) ? data.videos : [];
+  return rawList
+    .map(normalizeSafeYouTubeItem)
+    .filter((v): v is YouTubeVideoListItem => v !== null)
+    .slice(0, 8);
+}
+
+export async function fetchYouTubePlaylistFromApi(
+  url: string,
+  fetchFn: typeof fetch = fetch
+): Promise<YouTubePlaylistLookupResult> {
+  const cleanUrl = url.trim();
+  if (!cleanUrl) {
+    throw new Error('يرجى إدخال رابط قائمة التشغيل أولاً.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  let resp: Response;
+  try {
+    resp = await fetchFn('/api/youtube-playlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: cleanUrl }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.name === 'AbortError' || /abort/i.test(err.message))
+    ) {
+      throw new Error('استغرق جلب قائمة التشغيل وقتاً طويلاً. حاول مرة أخرى.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const rawText = await resp.text();
+  let data: {
+    ok?: boolean;
+    playlistId?: string;
+    playlistTitle?: string;
+    videos?: unknown[];
+    error?: string;
+  } | null = null;
+  if (rawText.trim()) {
+    try {
+      data = JSON.parse(rawText) as {
+        ok?: boolean;
+        playlistId?: string;
+        playlistTitle?: string;
+        videos?: unknown[];
+        error?: string;
+      };
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!resp.ok) {
+    throw new Error(data?.error?.trim() || 'تعذر جلب دروس قائمة التشغيل من يوتيوب.');
+  }
+
+  const rawList = Array.isArray(data?.videos) ? data.videos : [];
+  const videos = rawList
+    .map(normalizeSafeYouTubeItem)
+    .filter((v): v is YouTubeVideoListItem => v !== null);
+
+  return {
+    playlistId: typeof data?.playlistId === 'string' ? data.playlistId : '',
+    playlistTitle:
+      typeof data?.playlistTitle === 'string' && data.playlistTitle.trim()
+        ? data.playlistTitle.trim()
+        : 'قائمة تشغيل يوتيوب',
+    videos,
+  };
+}
+
 const SOURCE_TYPE_NAMES: Record<SourceType, string> = {
   ministry_book: 'كتاب الوزارة',
   summary_sheet: 'ملزمة / تلخيص',
   video_article: 'رابط فيديو / مقال',
   video_link: 'فيديو يوتيوب (شرح مستخرج)',
+  playlist: 'قائمة تشغيل',
   web_article: 'مقال / موقع خارجي',
 };
 

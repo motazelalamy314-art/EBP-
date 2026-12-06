@@ -17,7 +17,10 @@ import { ScrapeError, scrapeExternalSource } from './server/scraper.ts';
 import {
   YouTubeTranscriptError,
   extractYouTubeWithGeminiDirect,
+  fetchYouTubePlaylist,
+  searchYouTubeVideos,
 } from './server/youtube.ts';
+import { ImageSearchError, searchWikipediaImages } from './server/images.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -324,6 +327,106 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       res.status(405).json({
         ok: false,
         error: 'طريقة الطلب غير مدعومة. استخدم POST.',
+      });
+    });
+
+  const handleYouTubeSearch = async (req: Request, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        query?: unknown;
+        limit?: unknown;
+      };
+      const result = await searchYouTubeVideos({
+        query: body.query,
+        limit: typeof body.limit === 'number' ? body.limit : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      const status = err instanceof YouTubeTranscriptError ? err.status : 500;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر البحث على يوتيوب حالياً.';
+      res.status(status).json({ ok: false, error: message });
+    }
+  };
+
+  apiRouter
+    .route('/youtube-search')
+    .post(handleYouTubeSearch)
+    .all((_req: Request, res: Response) => {
+      res.status(405).json({
+        ok: false,
+        error: 'طريقة الطلب غير مدعومة. استخدم POST.',
+      });
+    });
+
+  const handleYouTubePlaylist = async (req: Request, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        url?: unknown;
+      };
+      const result = await fetchYouTubePlaylist({ url: body.url });
+      res.json(result);
+    } catch (err) {
+      const status = err instanceof YouTubeTranscriptError ? err.status : 500;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر جلب دروس قائمة التشغيل من يوتيوب.';
+      res.status(status).json({ ok: false, error: message });
+    }
+  };
+
+  apiRouter
+    .route('/youtube-playlist')
+    .post(handleYouTubePlaylist)
+    .all((_req: Request, res: Response) => {
+      res.status(405).json({
+        ok: false,
+        error: 'طريقة الطلب غير مدعومة. استخدم POST.',
+      });
+    });
+
+  const handleSearchImages = async (req: Request, res: Response) => {
+    try {
+      const queryParam =
+        typeof req.query?.q === 'string'
+          ? req.query.q
+          : typeof req.query?.query === 'string'
+            ? req.query.query
+            : undefined;
+      const bodyObj =
+        req.body && typeof req.body === 'object'
+          ? (req.body as { q?: unknown; query?: unknown })
+          : {};
+      const rawQuery =
+        queryParam !== undefined
+          ? queryParam
+          : bodyObj.q !== undefined
+            ? bodyObj.q
+            : bodyObj.query;
+
+      const result = await searchWikipediaImages({ query: rawQuery });
+      res.json(result);
+    } catch (err) {
+      const status = err instanceof ImageSearchError ? err.status : 500;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر البحث عن الصورة التوضيحية الآن.';
+      res.status(status).json({ ok: false, error: message });
+    }
+  };
+
+  apiRouter
+    .route('/search-images')
+    .get(handleSearchImages)
+    .post(handleSearchImages)
+    .all((_req: Request, res: Response) => {
+      res.status(405).json({
+        ok: false,
+        error: 'طريقة الطلب غير مدعومة. استخدم GET أو POST.',
       });
     });
 

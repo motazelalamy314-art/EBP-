@@ -236,6 +236,8 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
           content: m.content,
         })),
         activeSources: relevantActiveSources,
+        subjectId: selectedSubjectId === 'general' ? undefined : selectedSubjectId,
+        subjectNameAr: selectedSubjectDisplay || undefined,
         branchTitle: selectedBranchTitle || undefined,
         lessonTitle: selectedLessonTitle || undefined,
       });
@@ -297,11 +299,13 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
       return isStrictArabic
         ? [
             `اشرحلي درس "${selectedLessonTitle}" خطوة بخطوة وبعدها اسألني سؤال أتأكد إني فهمت.`,
+            `ارسملي مخطط ومقارنة واضحة لدرس "${selectedLessonTitle}" عشان يثبت في دماغي.`,
             `إيه أكتر الحالات اللي ممكن تلخبطني في درس "${selectedLessonTitle}"؟`,
             `اسألني سؤال تطبيقي في درس "${selectedLessonTitle}" وصححلي إجابتي خطوة بخطوة.`,
           ]
         : [
             `اشرحلي درس "${selectedLessonTitle}" خطوة بخطوة وبعدها اسألني سؤال أتأكد إني فهمت.`,
+            `ارسملي مخطط أو خريطة ذهنية لدرس "${selectedLessonTitle}" عشان يثبت في دماغي.`,
             `إيه أكتر التريكات أو الحالات الشاذة في درس "${selectedLessonTitle}"؟`,
             `اسألني سؤال متدرج في "${selectedLessonTitle}" وصححلي إجابتي خطوة بخطوة.`,
           ];
@@ -311,11 +315,13 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
       return isStrictArabic
         ? [
             `عايز أفهم فكرة أساسية في مادة ${selectedSubjectDisplay} خطوة بخطوة بالعامية المصرية.`,
+            `ارسملي خريطة ذهنية لأهم أفكار مادة ${selectedSubjectDisplay}.`,
             `هكتبلك سؤال في ${selectedSubjectDisplay} عشان تراجع معايا خطوات الحل.`,
             `اسألني سؤال متابعة في منهج ${selectedSubjectDisplay} وناقشني في الإجابة.`,
           ]
         : [
             `ممكن تشرحلي قاعدة أساسية في ${selectedSubjectDisplay} خطوة بخطوة؟`,
+            `ارسملي خريطة ذهنية ومقارنة سريعة في ${selectedSubjectDisplay}.`,
             `عندي سؤال في ${selectedSubjectDisplay} عاوز أفهم طريقة حله مش مجرد الإجابة.`,
             `ابدأ معايا مراجعة تفاعلية سؤال وجواب في ${selectedSubjectDisplay}.`,
           ];
@@ -323,6 +329,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
 
     return [
       'عندي مفهوم صعب ومحتاج تشرحه لي خطوة بخطوة وبهدوء.',
+      'ارسملي خريطة ذهنية أو مخطط مقارنة لموضوع في المنهج.',
       'ممكن نبدأ جلسة سؤال وجواب تفاعلية تختبر فيها فهمي؟',
       'ساعدني أرتب طريقة مذاكرة مادة صعبة قبل الامتحان.',
     ];
@@ -593,7 +600,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
                             ))}
                           </div>
                         )}
-                        <MarkdownRenderer content={msg.content} />
+                        <MarkdownRenderer content={msg.content} sources={state.sources} />
                       </div>
                     )}
                   </div>
