@@ -563,3 +563,5 @@ test('testOpenRouterConnection requires apiKey and sends lightweight completion 
   assert.equal(result.reply, 'جاهز والشبكة تمام.');
   assert.ok(result.message.includes('OpenRouter'));
 });
+
+

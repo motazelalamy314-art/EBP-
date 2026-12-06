@@ -11,11 +11,80 @@ export function isSafeSourceImageDataUrl(value: unknown): value is string {
   );
 }
 
+export const YOUTUBE_NO_CAPTIONS_WARNING =
+  'الفيديو ده مفهوش ترجمة أو نص مكتوب متاح، ارفع ملف PDF أو ملخص الدرس مكانه';
+
+export const YOUTUBE_EXTRACTION_ERROR =
+  'تعذر استخراج شرح الفيديو عبر الذكاء الاصطناعي. تأكد من أن الرابط عام وصالح أو جرب رفع ملف PDF أو ملخص الدرس مكانه.';
+
+export interface YouTubeTranscriptLookupResult {
+  title: string;
+  content: string;
+  transcript?: string;
+  description?: string;
+  url: string;
+  videoId?: string;
+  languageCode?: string;
+  model?: string;
+  provider?: string;
+  sourceType: 'youtube';
+}
+
+export function isBareUrlOnlySourceContent(content: string): boolean {
+  const trimmed = (content || '').trim();
+  return Boolean(trimmed) && /^https?:\/\/\S+$/i.test(trimmed);
+}
+
+export async function fetchYouTubeTranscriptFromApi(
+  url: string,
+  fetchFn: typeof fetch = fetch
+): Promise<YouTubeTranscriptLookupResult> {
+  const resp = await fetchFn('/api/youtube-transcript', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: url.trim() }),
+  });
+
+  const rawText = await resp.text();
+  let data: (Partial<YouTubeTranscriptLookupResult> & { error?: string }) | null = null;
+  if (rawText.trim()) {
+    try {
+      data = JSON.parse(rawText) as Partial<YouTubeTranscriptLookupResult> & {
+        error?: string;
+      };
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!resp.ok) {
+    throw new Error(data?.error?.trim() || YOUTUBE_EXTRACTION_ERROR);
+  }
+
+  const content = (data?.content || '').trim();
+  if (!content || isBareUrlOnlySourceContent(content)) {
+    throw new Error(data?.error?.trim() || YOUTUBE_EXTRACTION_ERROR);
+  }
+
+  return {
+    title: (data?.title || '').trim() || 'شرح فيديو يوتيوب',
+    content,
+    transcript: data?.transcript,
+    description: data?.description,
+    url: (data?.url || url).trim(),
+    videoId: data?.videoId,
+    languageCode: data?.languageCode,
+    model: data?.model,
+    provider: data?.provider,
+    sourceType: 'youtube',
+  };
+}
+
 const SOURCE_TYPE_NAMES: Record<SourceType, string> = {
   ministry_book: 'كتاب الوزارة',
   summary_sheet: 'ملزمة / تلخيص',
   video_article: 'رابط فيديو / مقال',
-  video_link: 'لينك فيديو',
+  video_link: 'فيديو يوتيوب (شرح مستخرج)',
   web_article: 'مقال / موقع خارجي',
 };
 
@@ -572,10 +641,30 @@ export function extractRelevantSourceExcerpts(params: {
       queryKeywords.length > 0
   );
 
+  // Filter out bare URL-only video sources lacking any extracted transcript/images
+  const usableSources = activeSources.filter((src) => {
+    const raw = (src.content || '').trim();
+    const hasImgs = Array.isArray(src.images) && src.images.length > 0;
+    if (src.type === 'video_link' && isBareUrlOnlySourceContent(raw) && !hasImgs) {
+      return false;
+    }
+    return Boolean(raw || hasImgs);
+  });
+
+  if (usableSources.length === 0) {
+    return {
+      excerptsText: '',
+      matchedCount: 0,
+      matchedSources: [],
+      matchedImages: [],
+      usedFallback: false,
+    };
+  }
+
   // If no lesson/branch/query selected, return balanced leading slices + leading images
   if (!hasSearchTarget) {
-    const perSource = Math.max(2500, Math.floor(maxTotalChars / activeSources.length));
-    const text = activeSources
+    const perSource = Math.max(2500, Math.floor(maxTotalChars / usableSources.length));
+    const text = usableSources
       .map((s, idx) => {
         const cleanBody =
           s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
@@ -586,7 +675,7 @@ export function extractRelevantSourceExcerpts(params: {
       })
       .join('\n\n');
     const matchedImages = collectMatchedImages({
-      orderedSources: activeSources.map((source) => ({ source })),
+      orderedSources: usableSources.map((source) => ({ source })),
       keywords: allKeywords,
       maxImages,
     });
@@ -608,8 +697,8 @@ export function extractRelevantSourceExcerpts(params: {
     ranges: Array<{ start: number; end: number; score: number; pageLabel: string }>;
   }> = [];
 
-  for (let sIdx = 0; sIdx < activeSources.length; sIdx += 1) {
-    const src = activeSources[sIdx];
+  for (let sIdx = 0; sIdx < usableSources.length; sIdx += 1) {
+    const src = usableSources[sIdx];
     const content =
       src.type === 'web_article'
         ? sanitizeWebSourceContent(src.content || '')
@@ -617,7 +706,7 @@ export function extractRelevantSourceExcerpts(params: {
     const hasAttachedImages = Array.isArray(src.images) && src.images.length > 0;
     if (!content.trim() && !hasAttachedImages) continue;
 
-    // Short sources (including YouTube links and image-only/short sources) match on title + content
+    // Short sources (including short transcripts and image-only sources) match on title + content
     if (content.length <= 5000) {
       const searchableText = `${src.title || ''} ${content} ${(src.images || []).map((img) => img.label || '').join(' ')}`;
       const norm = normalizeSearchText(searchableText);
@@ -761,8 +850,8 @@ export function extractRelevantSourceExcerpts(params: {
 
   // Fallback when search found zero matching windows in any active source
   if (perSourceHits.length === 0) {
-    const perSource = Math.max(2500, Math.floor(maxTotalChars / activeSources.length));
-    const text = activeSources
+    const perSource = Math.max(2500, Math.floor(maxTotalChars / usableSources.length));
+    const text = usableSources
       .map((s, idx) => {
         const cleanBody =
           s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
@@ -773,7 +862,7 @@ export function extractRelevantSourceExcerpts(params: {
       })
       .join('\n\n');
     const matchedImages = collectMatchedImages({
-      orderedSources: activeSources.map((source) => ({ source })),
+      orderedSources: usableSources.map((source) => ({ source })),
       keywords: allKeywords,
       maxImages,
     });

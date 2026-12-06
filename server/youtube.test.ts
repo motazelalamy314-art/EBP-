@@ -1,0 +1,466 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  GEMINI_API_BASE,
+  GEMINI_YOUTUBE_MODEL,
+  YOUTUBE_EXTRACT_PROMPT,
+  YOUTUBE_NO_CAPTIONS_MESSAGE,
+  YouTubeTranscriptError,
+  extractYouTubeFree,
+  extractYouTubeVideoId,
+  extractYouTubeVideoWithGemini,
+  extractYouTubeWithGeminiDirect,
+  fetchYouTubeTranscript,
+  parseYouTubeJinaReaderOutput,
+  parseYouTubeTranscriptPayload,
+  selectBestCaptionTrack,
+  validateCaptionTrackUrl,
+} from './youtube.ts';
+
+test('extractYouTubeVideoId supports standard, short, shorts, live, and embed URLs while rejecting non-YouTube domains', () => {
+  assert.deepEqual(extractYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), {
+    videoId: 'dQw4w9WgXcQ',
+    canonicalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+  });
+  assert.equal(extractYouTubeVideoId('https://youtu.be/abcDEF12345').videoId, 'abcDEF12345');
+  assert.equal(
+    extractYouTubeVideoId('https://m.youtube.com/shorts/xyz12345678?feature=share').videoId,
+    'xyz12345678'
+  );
+  assert.equal(
+    extractYouTubeVideoId('https://www.youtube.com/live/LiveId12345').videoId,
+    'LiveId12345'
+  );
+  assert.equal(
+    extractYouTubeVideoId('https://www.youtube-nocookie.com/embed/EmbId123456').videoId,
+    'EmbId123456'
+  );
+
+  assert.throws(
+    () => extractYouTubeVideoId('https://moe.gov.eg/watch?v=dQw4w9WgXcQ'),
+    YouTubeTranscriptError
+  );
+  assert.throws(
+    () => extractYouTubeVideoId('http://127.0.0.1/watch?v=dQw4w9WgXcQ'),
+    YouTubeTranscriptError
+  );
+});
+
+test('selectBestCaptionTrack prioritizes Arabic manual, then auto Arabic (a.ar), then English', () => {
+  const withAll = selectBestCaptionTrack([
+    { baseUrl: 'https://www.youtube.com/api/timedtext?lang=en', languageCode: 'en', vssId: '.en' },
+    { baseUrl: 'https://www.youtube.com/api/timedtext?lang=ar&kind=asr', languageCode: 'ar', kind: 'asr', vssId: 'a.ar' },
+    { baseUrl: 'https://www.youtube.com/api/timedtext?lang=ar', languageCode: 'ar', vssId: '.ar' },
+  ]);
+  assert.equal(withAll?.vssId, '.ar');
+
+  const withAutoArAndEn = selectBestCaptionTrack([
+    { baseUrl: 'https://www.youtube.com/api/timedtext?lang=en', languageCode: 'en', vssId: '.en' },
+    { baseUrl: 'https://www.youtube.com/api/timedtext?lang=ar&kind=asr', languageCode: 'ar', kind: 'asr', vssId: 'a.ar' },
+  ]);
+  assert.equal(withAutoArAndEn?.vssId, 'a.ar');
+
+  const withOnlyEn = selectBestCaptionTrack([
+    { baseUrl: 'https://www.youtube.com/api/timedtext?lang=fr', languageCode: 'fr', vssId: '.fr' },
+    { baseUrl: 'https://www.youtube.com/api/timedtext?lang=en', languageCode: 'en', vssId: '.en' },
+  ]);
+  assert.equal(withOnlyEn?.languageCode, 'en');
+});
+
+test('parseYouTubeTranscriptPayload parses XML and JSON3 captions and decodes HTML entities', () => {
+  const xml = `<?xml version="1.0" encoding="utf-8" ?><transcript><text start="0" dur="3">أهلاً بكم في درس &amp;quot;التمثيل الضوئي&amp;quot;</text><text start="3" dur="4">تحدث العملية داخل البلاستيدات الخضراء.</text></transcript>`;
+  const parsedXml = parseYouTubeTranscriptPayload(xml);
+  assert.ok(parsedXml.includes('أهلاً بكم في درس "التمثيل الضوئي"'));
+  assert.ok(parsedXml.includes('تحدث العملية داخل البلاستيدات الخضراء.'));
+
+  const json3 = JSON.stringify({
+    events: [
+      { segs: [{ utf8: 'الدرس الأول: ' }, { utf8: 'الأعداد المركبة' }] },
+      { segs: [{ utf8: 'تخيل معي أن ت تربيع تساوي سالب واحد.' }] },
+    ],
+  });
+  const parsedJson = parseYouTubeTranscriptPayload(json3);
+  assert.ok(parsedJson.includes('الدرس الأول: الأعداد المركبة'));
+  assert.ok(parsedJson.includes('تخيل معي أن ت تربيع تساوي سالب واحد.'));
+});
+
+test('validateCaptionTrackUrl blocks untrusted domains', () => {
+  assert.throws(
+    () => validateCaptionTrackUrl('https://127.0.0.1/api/timedtext'),
+    YouTubeTranscriptError
+  );
+  assert.throws(
+    () => validateCaptionTrackUrl('http://www.youtube.com/api/timedtext'),
+    YouTubeTranscriptError
+  );
+  assert.ok(
+    validateCaptionTrackUrl('https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=ar').startsWith(
+      'https://www.youtube.com/'
+    )
+  );
+});
+
+test('fetchYouTubeTranscript extracts title, description, and Arabic transcript from ytInitialPlayerResponse', async () => {
+  const playerResponse = {
+    videoDetails: {
+      title: 'شرح التمثيل الضوئي للصف الأول الثانوي',
+      shortDescription: 'ملخص شامل لمعادلة البناء الضوئي والتفاعلات الضوئية واللاضوئية.',
+    },
+    captions: {
+      playerCaptionsTracklistRenderer: {
+        captionTracks: [
+          {
+            baseUrl: 'https://www.youtube.com/api/timedtext?v=EduVid12345&lang=ar',
+            languageCode: 'ar',
+            vssId: '.ar',
+          },
+        ],
+      },
+    },
+  };
+
+  const mockHtml = `<html><head><title>شرح التمثيل الضوئي</title></head><body><script>var ytInitialPlayerResponse = ${JSON.stringify(
+    playerResponse
+  )};</script></body></html>`;
+
+  const mockFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('/watch?')) {
+      return new Response(mockHtml, { status: 200 });
+    }
+    if (u.includes('timedtext')) {
+      return new Response(
+        JSON.stringify({
+          events: [
+            { segs: [{ utf8: 'التمثيل الضوئي هو عملية حيوية تقوم بها النباتات الخضراء.' }] },
+            { segs: [{ utf8: 'يتم امتصاص الضوء بواسطة صبغة الكلوروفيل داخل البلاستيدات.' }] },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const result = await fetchYouTubeTranscript({
+    url: 'https://www.youtube.com/watch?v=EduVid12345',
+    fetchFn: mockFetch,
+  });
+
+  assert.equal(result.sourceType, 'youtube');
+  assert.equal(result.title, 'شرح التمثيل الضوئي للصف الأول الثانوي');
+  assert.equal(result.url, 'https://www.youtube.com/watch?v=EduVid12345');
+  assert.ok(result.content.includes('شرح التمثيل الضوئي للصف الأول الثانوي'));
+  assert.ok(result.content.includes('معادلة البناء الضوئي'));
+  assert.ok(result.content.includes('صبغة الكلوروفيل'));
+});
+
+test('fetchYouTubeTranscript throws Egyptian Arabic captions-disabled warning when video has no captions', async () => {
+  const playerResponse = {
+    videoDetails: {
+      title: 'فيديو بدون ترجمة',
+      shortDescription: 'وصف مختصر',
+    },
+  };
+
+  const mockFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('/watch?')) {
+      return new Response(
+        `<html><body><script>var ytInitialPlayerResponse = ${JSON.stringify(
+          playerResponse
+        )};</script></body></html>`,
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 200 });
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      fetchYouTubeTranscript({
+        url: 'https://youtu.be/NoCap123456',
+        fetchFn: mockFetch,
+      }),
+    (err: unknown) =>
+      err instanceof YouTubeTranscriptError &&
+      err.status === 422 &&
+      err.captionsDisabled === true &&
+      err.message === YOUTUBE_NO_CAPTIONS_MESSAGE
+  );
+});
+
+test('fetchYouTubeTranscript tries direct Innertube Android player even without watch HTML API key and supports Jina Reader fallback', async () => {
+  // Case 1: Direct Innertube Android player succeeds when /watch returns 401
+  const innertubeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('/watch?')) {
+      return new Response('', { status: 401 });
+    }
+    if (u === 'https://www.youtube.com/youtubei/v1/player') {
+      const body = JSON.parse(String(init?.body)) as {
+        context?: { client?: { clientName?: string } };
+      };
+      assert.equal(body.context?.client?.clientName, 'ANDROID');
+      return new Response(
+        JSON.stringify({
+          videoDetails: {
+            title: 'درس المصفوفات - الجبر',
+            shortDescription: 'شرح جمع وضرب المصفوفات للصف الأول الثانوي.',
+          },
+          captions: {
+            playerCaptionsTracklistRenderer: {
+              captionTracks: [
+                {
+                  baseUrl: 'https://www.youtube.com/api/timedtext?v=MatVid12345&lang=ar',
+                  languageCode: 'ar',
+                  vssId: '.ar',
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('timedtext')) {
+      return new Response(
+        JSON.stringify({
+          events: [
+            { segs: [{ utf8: 'المصفوفة هي ترتيب للأعداد في صفوف وأعمدة.' }] },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const innertubeRes = await fetchYouTubeTranscript({
+    url: 'https://www.youtube.com/watch?v=MatVid12345',
+    fetchFn: innertubeFetch,
+  });
+  assert.equal(innertubeRes.title, 'درس المصفوفات - الجبر');
+  assert.ok(innertubeRes.content.includes('ترتيب للأعداد في صفوف وأعمدة'));
+
+  // Case 2: Jina Reader ignores 401 Sign-in chrome and extracts genuine video description/transcript
+  const rejectedJina = parseYouTubeJinaReaderOutput(
+    'Title: Demo\nWarning: Target URL returned error 401: Unauthorized\nMarkdown Content:\nBack\nSign in'
+  );
+  assert.equal(rejectedJina.text, '');
+
+  const acceptedJina = parseYouTubeJinaReaderOutput(
+    [
+      'Title: شرح التفاعلات الكيميائية - YouTube',
+      'URL Source: https://www.youtube.com/watch?v=ChemVid1234',
+      'Markdown Content:',
+      'Skip navigation',
+      'Sign in',
+      'يتناول هذا الفيديو شرح التفاعلات الكيميائية وأنواع الروابط الأيونية والتساهمية بالتفصيل مع أمثلة تطبيقية مهمة للامتحان.',
+      'كما يوضح خطوات وزن المعادلات الكيميائية بطريقة مبسطة لطلاب الصف الأول الثانوي في المنهج المصري الحديث.',
+    ].join('\n')
+  );
+  assert.equal(acceptedJina.title, 'شرح التفاعلات الكيميائية');
+  assert.ok(acceptedJina.text.includes('التفاعلات الكيميائية'));
+});
+
+test('extractYouTubeFree falls back to direct Google Gemini API with file_data.file_uri when free transcripts fail', async () => {
+  let geminiEndpointCalled = '';
+  let geminiHeaders: Record<string, string> = {};
+  let geminiBody: Record<string, unknown> | null = null;
+  let openRouterCalled = false;
+
+  const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('openrouter.ai')) {
+      openRouterCalled = true;
+    }
+    if (u.includes('/oembed')) {
+      return new Response(JSON.stringify({ title: 'شرح الفيزياء - الكميات الفيزيائية' }), {
+        status: 200,
+      });
+    }
+    if (u.startsWith(GEMINI_API_BASE)) {
+      geminiEndpointCalled = u;
+      geminiHeaders = (init?.headers as Record<string, string>) || {};
+      geminiBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: '١. الكميات الفيزيائية الأساسية والمشتقة\n٢. وحدات القياس في النظام الدولي.',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 401 });
+  }) as typeof fetch;
+
+  const ytUrl = 'https://www.youtube.com/watch?v=PhysVid1234';
+  const result = await extractYouTubeFree({
+    url: ytUrl,
+    geminiApiKey: 'AIzaTestFreeGeminiKey',
+    fetchFn: mockFetch,
+  });
+
+  assert.equal(openRouterCalled, false);
+  assert.equal(
+    geminiEndpointCalled,
+    `${GEMINI_API_BASE}/${GEMINI_YOUTUBE_MODEL}:generateContent?key=AIzaTestFreeGeminiKey`
+  );
+  assert.equal(geminiHeaders['User-Agent'], 'aistudio-build');
+  assert.deepEqual(geminiBody, {
+    contents: [
+      {
+        parts: [
+          { file_data: { file_uri: ytUrl } },
+          { text: YOUTUBE_EXTRACT_PROMPT },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.3,
+      topP: 0.85,
+    },
+  });
+  assert.equal(result.provider, 'Google Gemini API');
+  assert.equal(result.model, 'gemini-2.5-flash');
+  assert.equal(result.title, 'شرح الفيزياء - الكميات الفيزيائية');
+  assert.ok(result.content.includes('الكميات الفيزيائية الأساسية'));
+
+  // Direct Stage 1 pipeline goes straight to Gemini API with exact verbatim prompt (no scraping/OpenRouter)
+  let directCalledWatch = false;
+  let directCalledOpenRouter = false;
+  let directEndpoint = '';
+  let directBody: Record<string, unknown> | null = null;
+
+  const directFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('youtube.com/watch') || u.includes('youtubei') || u.includes('r.jina.ai')) {
+      directCalledWatch = true;
+    }
+    if (u.includes('openrouter.ai')) {
+      directCalledOpenRouter = true;
+    }
+    if (u.includes('/oembed')) {
+      return new Response(JSON.stringify({ title: 'الدرس الأول - التفاضل' }), { status: 200 });
+    }
+    if (u.startsWith(GEMINI_API_BASE)) {
+      directEndpoint = u;
+      directBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: 'تفريغ كامل للدرس: القانون العام للمشتقة الأولى مع أمثلة محلولة.',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const directRes = await extractYouTubeWithGeminiDirect({
+    url: ytUrl,
+    geminiApiKey: 'AIzaDirectStage1Key',
+    fetchFn: directFetch,
+  });
+
+  assert.equal(directCalledWatch, false);
+  assert.equal(directCalledOpenRouter, false);
+  assert.equal(
+    directEndpoint,
+    `${GEMINI_API_BASE}/gemini-2.5-flash:generateContent?key=AIzaDirectStage1Key`
+  );
+  assert.equal(
+    YOUTUBE_EXTRACT_PROMPT,
+    'فرّغ كل محتوى الفيديو ده وشرحه والأمثلة والقوانين اللي فيه بدقة وأمانة باللغة العربية الواضحة بدون اختصار.'
+  );
+  assert.deepEqual(directBody, {
+    contents: [
+      {
+        parts: [
+          { file_data: { file_uri: ytUrl } },
+          { text: YOUTUBE_EXTRACT_PROMPT },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.3,
+      topP: 0.85,
+    },
+  });
+  assert.equal(directRes.title, 'الدرس الأول - التفاضل');
+  assert.ok(directRes.content.includes('تفريغ كامل للدرس'));
+
+  let fallbackAttempts = 0;
+  const fallbackModelFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('/oembed')) {
+      return new Response('', { status: 404 });
+    }
+    if (u.startsWith(GEMINI_API_BASE)) {
+      fallbackAttempts += 1;
+      if (fallbackAttempts === 1) {
+        assert.ok(u.includes('gemini-2.5-flash:generateContent'));
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: 'not available' } }),
+          { status: 404 }
+        );
+      }
+      assert.ok(u.includes('gemini-3.5-flash-lite:generateContent'));
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: 'تفريغ الفيديو عبر النموذج البديل بنجاح.' }],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const fallbackDirectRes = await extractYouTubeWithGeminiDirect({
+    url: ytUrl,
+    geminiApiKey: 'AIzaDirectFallbackKey',
+    fetchFn: fallbackModelFetch,
+  });
+  assert.equal(fallbackAttempts, 2);
+  assert.equal(fallbackDirectRes.model, 'gemini-3.5-flash-lite');
+  assert.ok(fallbackDirectRes.content.includes('تفريغ الفيديو عبر النموذج البديل'));
+
+  await assert.rejects(
+    () =>
+      extractYouTubeVideoWithGemini({
+        apiKey: '',
+        youtubeUrl: ytUrl,
+        fetchFn: mockFetch,
+      }),
+    (err: unknown) =>
+      err instanceof YouTubeTranscriptError &&
+      err.status === 503 &&
+      err.message.includes('GEMINI_API_KEY')
+  );
+});
+

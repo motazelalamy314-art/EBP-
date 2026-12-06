@@ -52,6 +52,12 @@ import {
   validateSourceSubmission,
   validateStudyRoomInput,
 } from './studyLogic';
+import {
+  YOUTUBE_NO_CAPTIONS_WARNING,
+  extractRelevantSourceExcerpts,
+  fetchYouTubeTranscriptFromApi,
+  isBareUrlOnlySourceContent,
+} from './sourceLookup.ts';
 
 test('zero-start state initializes with 9 official subjects and 0 metrics/branches/lessons', () => {
   const state = createInitialState();
@@ -1270,10 +1276,98 @@ test('SourceItem.images persist safely through validateAndParseBackup and attach
   assert.ok(quizPrompt.includes('1 صورة من المصادر'));
 });
 
+test('fetchYouTubeTranscriptFromApi extracts full transcript and surfaces Egyptian warning when captions disabled', async () => {
+  const successFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: true,
+        title: 'شرح التفاضل',
+        content: 'عنوان الفيديو: شرح التفاضل\n\nالنص الكامل لمحتوى الفيديو (العربية):\nالمشتقة الأولى للدالة تعبر عن ميل المماس.',
+        url: 'https://www.youtube.com/watch?v=EduVid12345',
+        sourceType: 'youtube',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
 
+  const okRes = await fetchYouTubeTranscriptFromApi(
+    'https://www.youtube.com/watch?v=EduVid12345',
+    successFetch
+  );
+  assert.equal(okRes.sourceType, 'youtube');
+  assert.equal(okRes.title, 'شرح التفاضل');
+  assert.ok(okRes.content.includes('ميل المماس'));
 
+  const disabledFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: false,
+        captionsDisabled: true,
+        error: YOUTUBE_NO_CAPTIONS_WARNING,
+      }),
+      { status: 422, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
 
+  await assert.rejects(
+    () =>
+      fetchYouTubeTranscriptFromApi(
+        'https://www.youtube.com/watch?v=NoCap123456',
+        disabledFetch
+      ),
+    (err: unknown) =>
+      err instanceof Error && err.message === YOUTUBE_NO_CAPTIONS_WARNING
+  );
+});
 
+test('sourceLookup skips bare URL-only video sources to prevent hallucination and uses full YouTube transcript content', () => {
+  assert.equal(isBareUrlOnlySourceContent('https://www.youtube.com/watch?v=abc123'), true);
+  assert.equal(isBareUrlOnlySourceContent('عنوان الفيديو: شرح الجبر\nالنص الكامل...'), false);
 
+  const bareVideoOnly = extractRelevantSourceExcerpts({
+    activeSources: [
+      {
+        id: 'yt_bare',
+        subjectId: 'math',
+        title: 'فيديو الأعداد المركبة',
+        type: 'video_link',
+        level: 'O-Level',
+        content: 'https://www.youtube.com/watch?v=abc123',
+        sourceUrl: 'https://www.youtube.com/watch?v=abc123',
+        charCount: 39,
+        active: true,
+        createdAt: '2026-12-05T00:00:00Z',
+      },
+    ],
+    lessonTitle: 'الأعداد المركبة',
+  });
+  assert.equal(bareVideoOnly.excerptsText, '');
 
+  const transcriptVideo = extractRelevantSourceExcerpts({
+    activeSources: [
+      {
+        id: 'yt_full',
+        subjectId: 'math',
+        title: 'فيديو الأعداد المركبة',
+        type: 'video_link',
+        level: 'O-Level',
+        content:
+          'عنوان الفيديو: فيديو الأعداد المركبة\n\nالنص الكامل لمحتوى الفيديو (العربية):\nالعدد التخيلي ت هو الجذر التربيعي للعدد سالب واحد وتُستخدم الأعداد المركبة لحل المعادلات.',
+        sourceUrl: 'https://www.youtube.com/watch?v=EduVid12345',
+        charCount: 160,
+        active: true,
+        createdAt: '2026-12-05T00:00:00Z',
+      },
+    ],
+    lessonTitle: 'الأعداد المركبة',
+  });
+  assert.ok(transcriptVideo.excerptsText.includes('العدد التخيلي ت هو الجذر التربيعي'));
+  assert.equal(transcriptVideo.matchedCount, 1);
+
+  const validTranscriptSubmit = validateSourceSubmission({
+    title: 'فيديو الأعداد المركبة',
+    type: 'video_link',
+    content: 'عنوان الفيديو: فيديو الأعداد المركبة\nالعدد التخيلي ت',
+    sourceUrl: 'https://www.youtube.com/watch?v=EduVid12345',
+  });
+  assert.equal(validTranscriptSubmit.ok, true);
+});
 

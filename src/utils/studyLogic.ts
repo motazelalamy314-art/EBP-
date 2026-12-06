@@ -347,12 +347,14 @@ export function validateSourceSubmission(params: {
   title: string;
   type: SourceType;
   content: string;
+  sourceUrl?: string;
   hasImages?: boolean;
 }):
   | { ok: true; cleanTitle: string; cleanContent: string }
   | { ok: false; field: 'title' | 'content'; message: string } {
   const cleanTitle = (params.title || '').trim();
   const cleanContent = (params.content || '').trim();
+  const cleanSourceUrl = (params.sourceUrl || '').trim();
 
   if (!cleanTitle) {
     return {
@@ -363,7 +365,12 @@ export function validateSourceSubmission(params: {
   }
 
   if (params.type === 'video_link') {
-    if (!cleanContent || !isValidHttpUrl(cleanContent)) {
+    const hasExtractedTranscript =
+      Boolean(cleanContent) &&
+      Boolean(cleanSourceUrl) &&
+      isValidHttpUrl(cleanSourceUrl);
+
+    if (!hasExtractedTranscript && (!cleanContent || !isValidHttpUrl(cleanContent))) {
       return {
         ok: false,
         field: 'content',

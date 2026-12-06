@@ -14,6 +14,10 @@ import {
   validateChatMessages,
 } from './server/openrouter.ts';
 import { ScrapeError, scrapeExternalSource } from './server/scraper.ts';
+import {
+  YouTubeTranscriptError,
+  extractYouTubeWithGeminiDirect,
+} from './server/youtube.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,6 +29,7 @@ export interface CreateAppOptions {
   isProduction?: boolean;
   includeFrontend?: boolean;
   openRouterApiKey?: string;
+  geminiApiKey?: string;
 }
 
 function resolveRequestAppUrl(req: Request): string | undefined {
@@ -76,6 +81,10 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
     options.openRouterApiKey !== undefined
       ? options.openRouterApiKey
       : process.env.OPENROUTER_API_KEY;
+  const resolveGeminiApiKey = () =>
+    options.geminiApiKey !== undefined
+      ? options.geminiApiKey
+      : process.env.GEMINI_API_KEY;
 
   targetApp.disable('x-powered-by');
 
@@ -263,6 +272,54 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
   apiRouter
     .route('/scrape-source')
     .post(handleScrapeSource)
+    .all((_req: Request, res: Response) => {
+      res.status(405).json({
+        ok: false,
+        error: 'طريقة الطلب غير مدعومة. استخدم POST.',
+      });
+    });
+
+  const handleYouTubeTranscript = async (req: Request, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        url?: unknown;
+      };
+      const result = await extractYouTubeWithGeminiDirect({
+        url: body.url,
+        geminiApiKey: resolveGeminiApiKey(),
+      });
+      res.json({
+        ok: true,
+        title: result.title,
+        content: result.content,
+        transcript: result.transcript,
+        description: result.description,
+        url: result.url,
+        videoId: result.videoId,
+        languageCode: result.languageCode,
+        model: result.model,
+        provider: result.provider,
+        sourceType: result.sourceType,
+      });
+    } catch (err) {
+      const status = err instanceof YouTubeTranscriptError ? err.status : 500;
+      const captionsDisabled =
+        err instanceof YouTubeTranscriptError ? err.captionsDisabled : false;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر استخراج شرح الفيديو. تأكد من أن الرابط عام وصالح أو ارفع ملف PDF / ملخص الدرس.';
+      res.status(status).json({
+        ok: false,
+        captionsDisabled,
+        error: message,
+      });
+    }
+  };
+
+  apiRouter
+    .route('/youtube-transcript')
+    .post(handleYouTubeTranscript)
     .all((_req: Request, res: Response) => {
       res.status(405).json({
         ok: false,

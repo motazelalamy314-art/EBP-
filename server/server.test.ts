@@ -13,6 +13,7 @@ async function withTestServer(
     isProduction: options?.isProduction ?? true,
     includeFrontend: options?.includeFrontend ?? true,
     openRouterApiKey: '',
+    geminiApiKey: '',
   });
   const server = await new Promise<http.Server>((resolve) => {
     const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
@@ -77,6 +78,32 @@ test('All /api/* routes return application/json before HTML fallback and unknown
     });
     assert.equal(scrapeBad.status, 400);
     assert.match(scrapeBad.headers.get('content-type') || '', /application\/json/i);
+
+    const ytBadUrl = await fetch(`${baseUrl}/api/youtube-transcript`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://moe.gov.eg/ar/lesson' }),
+    });
+    assert.equal(ytBadUrl.status, 400);
+    assert.match(ytBadUrl.headers.get('content-type') || '', /application\/json/i);
+
+    const ytMissingKey = await fetch(`${baseUrl}/api/youtube-transcript`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://youtu.be/M7lc1UVf-VE' }),
+    });
+    assert.notEqual(ytMissingKey.status, 402);
+    assert.match(ytMissingKey.headers.get('content-type') || '', /application\/json/i);
+    if (ytMissingKey.status !== 200) {
+      assert.equal(ytMissingKey.status, 503);
+      const ytMissingKeyJson = (await ytMissingKey.json()) as { ok?: boolean; error?: string };
+      assert.equal(ytMissingKeyJson.ok, false);
+      assert.ok(ytMissingKeyJson.error?.includes('GEMINI_API_KEY'));
+    }
+
+    const ytWrongMethod = await fetch(`${baseUrl}/api/youtube-transcript`);
+    assert.equal(ytWrongMethod.status, 405);
+    assert.match(ytWrongMethod.headers.get('content-type') || '', /application\/json/i);
 
     const malformedJson = await fetch(`${baseUrl}/api/ai/test`, {
       method: 'POST',

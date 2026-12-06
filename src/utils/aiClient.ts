@@ -2347,4 +2347,8 @@ export async function scrapeExternalSourceUrl(
   };
 }
 
+export {
+  fetchYouTubeTranscriptFromApi as fetchYouTubeTranscriptSource,
+  type YouTubeTranscriptLookupResult as YouTubeTranscriptSource,
+} from './sourceLookup';
 

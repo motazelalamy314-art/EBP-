@@ -57,7 +57,12 @@ import {
   renameLessonInBranchTree,
   validateSourceSubmission,
 } from '../utils/studyLogic';
-import { parseManualCurriculumOutline } from '../utils/sourceLookup';
+import {
+  YOUTUBE_EXTRACTION_ERROR,
+  fetchYouTubeTranscriptFromApi,
+  isBareUrlOnlySourceContent,
+  parseManualCurriculumOutline,
+} from '../utils/sourceLookup';
 import {
   compressOcrImageForStorage,
   extractTextFromPdfFile,
@@ -302,13 +307,32 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     }
 
     if (isYouTubeUrl(cleanUrl)) {
-      setSourceType('video_link');
-      setRawText(cleanUrl);
-      setScrapedSourceUrl(cleanUrl);
-      if (!title.trim()) {
-        setTitle('شرح فيديو يوتيوب');
+      setErrorMsg('');
+      setSourceContentError('');
+      setStatusMessage('');
+      setIsScrapingUrl(true);
+      try {
+        const yt = await fetchYouTubeTranscriptFromApi(cleanUrl);
+        setSourceType('video_link');
+        if (!title.trim()) {
+          setTitle(yt.title);
+        }
+        setRawText(yt.content);
+        setScrapedSourceUrl(yt.url);
+        setStatusMessage(
+          `تم تفريغ محتوى فيديو اليوتيوب ("${yt.title}") بنجاح بعدد ${yt.content.length.toLocaleString('en-US')} حرف. اضغط "حفظ المصدر وتفعيله" لحفظه وشرحه بالعامية المصرية عبر OpenRouter.`
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : YOUTUBE_EXTRACTION_ERROR;
+        setErrorMsg(msg);
+        setSourceContentError(msg);
+        setScrapedSourceUrl('');
+      } finally {
+        setIsScrapingUrl(false);
       }
-      setStatusMessage('تم التعرف على رابط فيديو يوتيوب. اضغط "حفظ المصدر وتفعيله" لإضافته للمادة.');
       return;
     }
 
@@ -579,9 +603,26 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       if (isValidHttpUrl(trimmedInput)) {
         const linkKind = detectLinkSourceKind(trimmedInput);
         if (linkKind === 'youtube') {
-          effectiveType = 'video_link';
-          effectiveContent = trimmedInput;
-          effectiveSourceUrl = trimmedInput;
+          setIsScrapingUrl(true);
+          try {
+            const yt = await fetchYouTubeTranscriptFromApi(trimmedInput);
+            effectiveType = 'video_link';
+            effectiveTitle = effectiveTitle || yt.title;
+            effectiveContent = yt.content;
+            effectiveSourceUrl = yt.url;
+            shouldAutoRunWebPipeline = true;
+          } catch (err) {
+            const msg =
+              err instanceof Error && err.message
+                ? err.message
+                : YOUTUBE_EXTRACTION_ERROR;
+            setSourceContentError(msg);
+            setErrorMsg(msg);
+            setIsScrapingUrl(false);
+            return;
+          } finally {
+            setIsScrapingUrl(false);
+          }
         } else if (linkKind === 'web_article') {
           setIsScrapingUrl(true);
           try {
@@ -602,6 +643,14 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             setIsScrapingUrl(false);
           }
         }
+      } else if (
+        effectiveType === 'video_link' &&
+        effectiveSourceUrl &&
+        isYouTubeUrl(effectiveSourceUrl) &&
+        effectiveContent &&
+        !isBareUrlOnlySourceContent(effectiveContent)
+      ) {
+        shouldAutoRunWebPipeline = true;
       } else if (sourceType === 'video_link') {
         const msg =
           'يرجى إدخال رابط فيديو صحيح أو رابط مقال خارجي في خانة محتوى المصدر (يبدأ بـ http:// أو https://)';
@@ -617,6 +666,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       title: effectiveTitle,
       type: effectiveType,
       content: effectiveContent,
+      sourceUrl: effectiveSourceUrl,
       hasImages: attachedImages.length > 0,
     });
     if (!validation.ok) {
@@ -915,6 +965,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 onChange={(e) => {
                   const val = e.target.value;
                   setExternalUrlInput(val);
+                  setScrapedSourceUrl('');
                   if (sourceContentError) setSourceContentError('');
                   if (isValidHttpUrl(val)) {
                     setSourceType(isYouTubeUrl(val) ? 'video_link' : 'web_article');
@@ -1205,7 +1256,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             {isScrapingUrl ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>جاري استخراج محتوى الموقع وحفظه...</span>
+                <span>جاري تحليل واستخراج المحتوى وحفظه...</span>
               </>
             ) : (
               <span>حفظ المصدر وتفعيله</span>
@@ -1513,7 +1564,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          {!isVideoLink && src.content.trim().length > 40 && (
+                          {!isBareUrlOnlySourceContent(src.content) && src.content.trim().length > 40 && (
                             <button
                               type="button"
                               disabled={isGeneratingNotes}
