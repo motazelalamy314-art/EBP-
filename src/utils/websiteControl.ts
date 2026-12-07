@@ -18,6 +18,7 @@ export const PAGE_LABELS_AR: Record<PageId, string> = {
   sources: 'مصادر المنهج',
   scheduler: 'الجدول الذكي',
   notes: 'مكتبة الملخصات',
+  'export-backup': 'تصدير الملخصات والنسخ الاحتياطي',
   settings: 'الإعدادات',
 };
 
@@ -85,6 +86,25 @@ const PAGE_ALIASES: Array<{ page: PageId; tokens: string[] }> = [
       'مكتبة الملخصات',
       'الملخصات',
       'ملخصات',
+    ],
+  },
+  {
+    page: 'export-backup',
+    tokens: [
+      'export-backup',
+      'export backup',
+      'export',
+      'backup',
+      'print',
+      'docx',
+      'pdf',
+      'تصدير الملخصات والنسخ الاحتياطي',
+      'تصدير الملخصات',
+      'تصدير',
+      'طباعة',
+      'نسخ احتياطي',
+      'نسخة احتياطية',
+      'النسخ الاحتياطي',
     ],
   },
   {
@@ -633,6 +653,9 @@ export function describeWebsiteCommandEgyptian(cmd: WebsiteControlCommand): stri
     if (resolvedPage === 'flashcards') {
       return 'تمام يا بطل! فتحتلك صفحة البطاقات التعليمية والمراجعة الذكية دلوقتي عشان تعمل بطاقات من مصادرك وتراجعها بالتكرار المتباعد.';
     }
+    if (resolvedPage === 'export-backup') {
+      return 'تمام يا بطل! فتحتلك صفحة تصدير الملخصات والنسخ الاحتياطي دلوقتي عشان تطبع أو تحول ملخصاتك إلى PDF وWord وصور أو تحفظ نسخة احتياطية كاملة.';
+    }
     return `تمام! نفذت طلبك وفتحتلك "${cmd.target}".`;
   }
 
@@ -672,6 +695,9 @@ export function describeWebsiteCommandStrictEgyptian(cmd: WebsiteControlCommand)
     }
     if (resolvedPage === 'flashcards') {
       return 'تمام يا بطل! فتحتلك صفحة البطاقات التعليمية والمراجعة الذكية دلوقتي عشان تراجع وتثبت حفظك بسهولة.';
+    }
+    if (resolvedPage === 'export-backup') {
+      return 'تمام يا بطل! فتحتلك صفحة تصدير الملخصات والنسخ الاحتياطي دلوقتي عشان تطبع ملخصاتك أو تحفظ نسخة احتياطية شاملة.';
     }
     return 'تمام! نفذت طلبك وفتحتلك القسم المطلوب دلوقتي.';
   }

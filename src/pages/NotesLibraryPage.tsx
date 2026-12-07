@@ -6,6 +6,7 @@ import {
   Download,
   Trash2,
   BookmarkCheck,
+  FileOutput,
 } from 'lucide-react';
 import type { AppState, SavedNote, StudyModeId, SubjectId } from '../types/study';
 import { STUDY_MODES, getSubjectDisplayName } from '../utils/studyLogic';
@@ -14,11 +15,13 @@ import { MarkdownRenderer } from '../components/MarkdownRenderer';
 interface NotesLibraryPageProps {
   state: AppState;
   onDeleteNote: (noteId: string) => void;
+  onExportNote?: (noteId: string) => void;
 }
 
 export const NotesLibraryPage: React.FC<NotesLibraryPageProps> = ({
   state,
   onDeleteNote,
+  onExportNote,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [subjectFilter, setSubjectFilter] = useState<SubjectId | 'all'>('all');
@@ -158,24 +161,40 @@ export const NotesLibraryPage: React.FC<NotesLibraryPageProps> = ({
             {filteredNotes.map((note) => {
               const isSelected = activeNote?.id === note.id;
               return (
-                <button
+                <div
                   key={note.id}
-                  type="button"
-                  onClick={() => setSelectedNoteId(note.id)}
-                  className={`interactive-card w-full text-right p-4 rounded-xl border transition-colors ${
+                  className={`interactive-card w-full p-4 rounded-xl border transition-colors ${
                     isSelected
                       ? 'bg-indigo-600/10 border-indigo-500 text-slate-900 dark:text-white'
                       : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:border-indigo-500/40'
                   }`}
                 >
-                  <div className="text-sm font-bold truncate">{note.title}</div>
-                  <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    {getSubjectName(note.subjectId)} · {getModeLabel(note.modeId)}
-                  </div>
-                  <div className="mt-1 text-xs text-slate-400 dark:text-slate-500 font-mono tabular-nums">
-                    {new Date(note.createdAt).toLocaleDateString('ar-EG')}
-                  </div>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNoteId(note.id)}
+                    className="w-full text-right focus:outline-none"
+                  >
+                    <div className="text-sm font-bold truncate">{note.title}</div>
+                    <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      {getSubjectName(note.subjectId)} · {getModeLabel(note.modeId)}
+                    </div>
+                    <div className="mt-1 text-xs text-slate-400 dark:text-slate-500 font-mono tabular-nums">
+                      {new Date(note.createdAt).toLocaleDateString('ar-EG')}
+                    </div>
+                  </button>
+                  {onExportNote && (
+                    <div className="mt-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => onExportNote(note.id)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600/10 transition-colors whitespace-nowrap"
+                      >
+                        <FileOutput className="w-3.5 h-3.5" />
+                        <span>تصدير وطباعة</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -208,10 +227,21 @@ export const NotesLibraryPage: React.FC<NotesLibraryPageProps> = ({
                     <span>{copiedId === activeNote.id ? 'تم النسخ' : 'نسخ'}</span>
                   </button>
 
+                  {onExportNote && (
+                    <button
+                      type="button"
+                      onClick={() => onExportNote(activeNote.id)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 transition-colors whitespace-nowrap"
+                    >
+                      <FileOutput className="w-4 h-4" />
+                      <span>تصدير للطباعة / ملف</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => handleDownloadMarkdown(activeNote)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors whitespace-nowrap"
                   >
                     <Download className="w-4 h-4" />
                     <span>تصدير Markdown</span>

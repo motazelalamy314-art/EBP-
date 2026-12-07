@@ -45,6 +45,7 @@ import { CalculatorPage } from './pages/CalculatorPage';
 import { SourcesHubPage } from './pages/SourcesHubPage';
 import { SchedulerPage } from './pages/SchedulerPage';
 import { NotesLibraryPage } from './pages/NotesLibraryPage';
+import { ExportBackupPage } from './pages/ExportBackupPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { attachInteractiveCards } from './utils/cardInteractivity.js';
 import {
@@ -77,11 +78,15 @@ export default function App() {
       if (path.includes('flashcards') || hash === '#flashcards') {
         return 'flashcards';
       }
+      if (path.includes('export-backup') || hash === '#export-backup') {
+        return 'export-backup';
+      }
     }
     return 'dashboard';
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [studyPrefill, setStudyPrefill] = useState<StudyContextPrefill | null>(null);
+  const [exportPrefillNoteId, setExportPrefillNoteId] = useState<string | null>(null);
   const [verificationTarget, setVerificationTarget] = useState<{
     subjectId: SubjectId;
     branchId: string;
@@ -688,7 +693,24 @@ export default function App() {
           )}
 
           {activePage === 'notes' && (
-            <NotesLibraryPage state={state} onDeleteNote={handleDeleteNote} />
+            <NotesLibraryPage
+              state={state}
+              onDeleteNote={handleDeleteNote}
+              onExportNote={(noteId) => {
+                setExportPrefillNoteId(noteId);
+                setActivePage('export-backup');
+              }}
+            />
+          )}
+
+          {activePage === 'export-backup' && (
+            <ExportBackupPage
+              state={state}
+              prefillNoteId={exportPrefillNoteId}
+              onClearPrefillNote={() => setExportPrefillNoteId(null)}
+              onImportBackup={handleImportBackup}
+              onNavigate={setActivePage}
+            />
           )}
 
           {activePage === 'settings' && (

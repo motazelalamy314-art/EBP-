@@ -168,7 +168,7 @@ export function appendUserEventsToSystemPrompt(
 }
 
 const WEBSITE_CONTROL_SYSTEM_RULE =
-  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
+  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, export-backup, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
 
 const WEBSITE_CONTROL_STRICT_ARABIC_RULE =
   'ملاحظة للنظام: لو الطالب طلب يفتح قسم جوا المنصة أو أداة مذاكرة أو يضيف مهمة مذاكرة، نفّذ الطلب وأكّدله ده بالعامية المصرية البسيطة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).';

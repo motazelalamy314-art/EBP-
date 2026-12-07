@@ -8,6 +8,7 @@ export type PageId =
   | 'sources'
   | 'scheduler'
   | 'notes'
+  | 'export-backup'
   | 'settings';
 
 export interface TeacherChatMessage {

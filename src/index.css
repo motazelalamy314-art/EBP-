@@ -169,3 +169,198 @@ html:not(.dark) .katex-display {
     transform: none;
   }
 }
+
+/* White-background A4 RTL Print Preview (#study-sheet-preview) */
+#study-sheet-preview {
+  background-color: #ffffff;
+  color: #0f172a;
+  font-family: "Cairo", "Tajawal", system-ui, -apple-system, sans-serif;
+}
+
+#study-sheet-preview .prose {
+  color: #1e293b;
+  --tw-prose-body: #1e293b;
+  --tw-prose-headings: #0f172a;
+  --tw-prose-bold: #0f172a;
+  --tw-prose-counters: #334155;
+  --tw-prose-bullets: #4338ca;
+  --tw-prose-quotes: #0f172a;
+  --tw-prose-quote-borders: #4338ca;
+  --tw-prose-hr: #cbd5e1;
+  --tw-prose-th-borders: #cbd5e1;
+  --tw-prose-td-borders: #e2e8f0;
+}
+
+#study-sheet-preview .prose h1,
+#study-sheet-preview .prose h2,
+#study-sheet-preview .prose h3,
+#study-sheet-preview .prose h4,
+#study-sheet-preview .prose strong {
+  color: #0f172a !important;
+}
+
+#study-sheet-preview .prose p,
+#study-sheet-preview .prose li,
+#study-sheet-preview .prose td,
+#study-sheet-preview .prose th {
+  color: #1e293b !important;
+}
+
+#study-sheet-preview .prose code {
+  background-color: #f1f5f9 !important;
+  color: #3730a3 !important;
+}
+
+#study-sheet-preview .prose pre {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+#study-sheet-preview .prose blockquote {
+  background-color: #f8fafc;
+  border-color: #4338ca;
+  color: #0f172a;
+}
+
+/* High-contrast ink-friendly styling for Mermaid / SVG / figure cards inside preview */
+#study-sheet-preview .prose > div,
+#study-sheet-preview figure {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+#study-sheet-preview .bg-slate-900,
+#study-sheet-preview .bg-slate-950,
+#study-sheet-preview .bg-slate-950\/90,
+#study-sheet-preview .bg-slate-900\/80,
+#study-sheet-preview .bg-slate-800 {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  box-shadow: none !important;
+}
+
+#study-sheet-preview .bg-slate-950\/90 {
+  background-color: #f8fafc !important;
+}
+
+#study-sheet-preview .border-slate-700\/80,
+#study-sheet-preview .border-slate-800 {
+  border-color: #cbd5e1 !important;
+}
+
+#study-sheet-preview .text-indigo-300,
+#study-sheet-preview .text-indigo-400,
+#study-sheet-preview .text-slate-100,
+#study-sheet-preview .text-slate-200,
+#study-sheet-preview .text-slate-300 {
+  color: #1e1b4b !important;
+}
+
+#study-sheet-preview button.bg-indigo-600,
+#study-sheet-preview button.bg-indigo-600 span,
+#study-sheet-preview button.bg-indigo-600 svg {
+  background-color: #4f46e5 !important;
+  color: #ffffff !important;
+}
+
+#study-sheet-preview button.bg-slate-800 {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+  border: 1px solid #cbd5e1 !important;
+}
+
+#study-sheet-preview svg .node rect,
+#study-sheet-preview svg .node polygon,
+#study-sheet-preview svg .node circle,
+#study-sheet-preview svg .node ellipse,
+#study-sheet-preview svg .cluster rect {
+  fill: #eef2ff !important;
+  stroke: #4338ca !important;
+}
+
+#study-sheet-preview svg .nodeLabel,
+#study-sheet-preview svg .nodeLabel p,
+#study-sheet-preview svg .nodeLabel span,
+#study-sheet-preview svg .label text,
+#study-sheet-preview svg text {
+  color: #0f172a !important;
+  fill: #0f172a !important;
+}
+
+#study-sheet-preview svg .edgePath path,
+#study-sheet-preview svg .flowchart-link {
+  stroke: #1e293b !important;
+}
+
+#study-sheet-preview svg .marker,
+#study-sheet-preview svg marker path {
+  fill: #1e293b !important;
+  stroke: #1e293b !important;
+}
+
+#study-sheet-preview svg .edgeLabel,
+#study-sheet-preview svg .edgeLabel span,
+#study-sheet-preview svg .edgeLabel rect {
+  background-color: #ffffff !important;
+  fill: #ffffff !important;
+  color: #0f172a !important;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  aside,
+  nav,
+  .print-hidden,
+  header:not(#study-sheet-preview header) {
+    display: none !important;
+  }
+
+  #study-sheet-preview header {
+    display: block !important;
+  }
+
+  #study-sheet-preview footer {
+    display: flex !important;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+
+  #study-sheet-preview {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+
+  #study-sheet-preview button {
+    display: none !important;
+  }
+
+  #study-sheet-preview figure,
+  #study-sheet-preview blockquote,
+  #study-sheet-preview pre,
+  #study-sheet-preview table,
+  #study-sheet-preview .prose > div {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
