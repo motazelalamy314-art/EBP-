@@ -40,6 +40,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { StudyRoomPage } from './pages/StudyRoomPage';
 import { TeacherChatPage } from './pages/TeacherChatPage';
 import { SnapSolvePage } from './pages/SnapSolvePage';
+import { FlashcardsPage } from './pages/FlashcardsPage';
 import { CalculatorPage } from './pages/CalculatorPage';
 import { SourcesHubPage } from './pages/SourcesHubPage';
 import { SchedulerPage } from './pages/SchedulerPage';
@@ -72,6 +73,9 @@ export default function App() {
       const hash = window.location.hash.toLowerCase();
       if (path.includes('calculator') || hash === '#calculator') {
         return 'calculator';
+      }
+      if (path.includes('flashcards') || hash === '#flashcards') {
+        return 'flashcards';
       }
     }
     return 'dashboard';
@@ -653,6 +657,10 @@ export default function App() {
 
           {activePage === 'snap-solve' && (
             <SnapSolvePage state={state} onNavigate={setActivePage} />
+          )}
+
+          {activePage === 'flashcards' && (
+            <FlashcardsPage state={state} onNavigate={setActivePage} />
           )}
 
           {activePage === 'calculator' && <CalculatorPage state={state} />}

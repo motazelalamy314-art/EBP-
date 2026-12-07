@@ -13,6 +13,7 @@ export const PAGE_LABELS_AR: Record<PageId, string> = {
   'study-room': 'غرفة المذاكرة بالـ 9 أوضاع',
   'teacher-chat': 'اتكلم مع المدرس',
   'snap-solve': 'حل المسائل بالصورة',
+  flashcards: 'البطاقات التعليمية والمراجعة الذكية',
   calculator: 'حاسبة المذاكرة',
   sources: 'مصادر المنهج',
   scheduler: 'الجدول الذكي',
@@ -102,6 +103,24 @@ const PAGE_ALIASES: Array<{ page: PageId; tokens: string[] }> = [
       'حل مساله',
       'حل واجب',
       'صورة مسألة',
+    ],
+  },
+  {
+    page: 'flashcards',
+    tokens: [
+      'flashcards',
+      'flash-cards',
+      'flash cards',
+      'flashcard',
+      'البطاقات التعليمية والمراجعة الذكية',
+      'البطاقات التعليمية',
+      'بطاقات تعليمية',
+      'بطاقات المراجعة',
+      'البطاقات',
+      'بطاقات',
+      'فلاش كاردز',
+      'فلاش كارد',
+      'مراجعة ذكية',
     ],
   },
   {
@@ -611,6 +630,9 @@ export function describeWebsiteCommandEgyptian(cmd: WebsiteControlCommand): stri
     if (resolvedPage === 'snap-solve') {
       return 'تمام يا بطل! فتحتلك صفحة حل المسائل بالصورة والصوت دلوقتي عشان ترفع أو تصوّر مسألتك وتحلها خطوة بخطوة.';
     }
+    if (resolvedPage === 'flashcards') {
+      return 'تمام يا بطل! فتحتلك صفحة البطاقات التعليمية والمراجعة الذكية دلوقتي عشان تعمل بطاقات من مصادرك وتراجعها بالتكرار المتباعد.';
+    }
     return `تمام! نفذت طلبك وفتحتلك "${cmd.target}".`;
   }
 
@@ -647,6 +669,9 @@ export function describeWebsiteCommandStrictEgyptian(cmd: WebsiteControlCommand)
     }
     if (resolvedPage === 'snap-solve') {
       return 'تمام يا بطل! فتحتلك صفحة حل المسائل بالصورة والصوت دلوقتي عشان ترفع أو تصوّر مسألتك.';
+    }
+    if (resolvedPage === 'flashcards') {
+      return 'تمام يا بطل! فتحتلك صفحة البطاقات التعليمية والمراجعة الذكية دلوقتي عشان تراجع وتثبت حفظك بسهولة.';
     }
     return 'تمام! نفذت طلبك وفتحتلك القسم المطلوب دلوقتي.';
   }

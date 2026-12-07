@@ -64,6 +64,13 @@ import {
   type SnapSolveMessage,
   type SnapSolveMode,
 } from './snapSolveLogic';
+import {
+  FLASHCARDS_MAX_SOURCE_CHARS,
+  buildFlashcardsGenerationPrompt,
+  extractFlashcardsFromResponse,
+  type FlashcardCountOption,
+  type FlashcardItem,
+} from './flashcardsLogic';
 
 export {
   extractWebsiteCommandsFromText,
@@ -161,7 +168,7 @@ export function appendUserEventsToSystemPrompt(
 }
 
 const WEBSITE_CONTROL_SYSTEM_RULE =
-  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, snap-solve, calculator, sources, scheduler, notes, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
+  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
 
 const WEBSITE_CONTROL_STRICT_ARABIC_RULE =
   'ملاحظة للنظام: لو الطالب طلب يفتح قسم جوا المنصة أو أداة مذاكرة أو يضيف مهمة مذاكرة، نفّذ الطلب وأكّدله ده بالعامية المصرية البسيطة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).';
@@ -172,6 +179,17 @@ function enforceEgyptianDialectSystemPrompt(
 ): string {
   let clean = (systemInstruction || '').trim();
   const strictArabic = isStrictArabicPrompt(clean);
+  const isJsonFlashcards = clean.includes('أنت مولد بطاقات تعليمية');
+
+  if (isJsonFlashcards) {
+    if (strictArabic) {
+      clean = clean.split(EGYPTIAN_ARABIC_SYSTEM_RULE).join('').replace(/\n{3,}/g, '\n\n').trim();
+      if (!clean.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION)) {
+        clean = `${clean}\n\n${STRICT_ARABIC_SYSTEM_INSTRUCTION}`;
+      }
+    }
+    return clean;
+  }
 
   if (strictArabic) {
     clean = clean.split(EGYPTIAN_ARABIC_SYSTEM_RULE).join('').replace(/\n{3,}/g, '\n\n').trim();
@@ -335,7 +353,9 @@ async function callBackendOpenRouterWithTools(params: {
   model?: string;
   temperature?: number;
   top_p?: number;
+  maxTokens?: number;
   jsonMode?: boolean;
+  response_format?: { type: 'json_object' };
   enableWebsiteControl?: boolean;
 }): Promise<{
   text: string;
@@ -431,7 +451,9 @@ async function callBackendOpenRouter(params: {
   model?: string;
   temperature?: number;
   top_p?: number;
+  maxTokens?: number;
   jsonMode?: boolean;
+  response_format?: { type: 'json_object' };
 }): Promise<string> {
   const res = await callBackendOpenRouterWithTools({
     ...params,
@@ -2751,6 +2773,125 @@ export async function solveHomeworkMultimodal(params: {
     text: reply,
     usedSourcesCount: promptPlan.usedSourcesCount,
     matchedExcerptsCount: promptPlan.matchedExcerptsCount,
+  };
+}
+
+export async function generateFlashcardsDeck(params: {
+  settings: AppSettings;
+  subjectId: SubjectId;
+  subjectNameAr: string;
+  selectedSources: SourceItem[];
+  topicName?: string;
+  cardCount: FlashcardCountOption;
+  systemPromptOverride?: string;
+  sourceCharLimit?: number;
+}): Promise<{
+  cards: FlashcardItem[];
+  usedSourcesCount: number;
+  matchedExcerptsCount: number;
+  strictArabic: boolean;
+}> {
+  const {
+    settings,
+    subjectId,
+    subjectNameAr,
+    selectedSources,
+    topicName,
+    cardCount,
+    systemPromptOverride,
+    sourceCharLimit = FLASHCARDS_MAX_SOURCE_CHARS,
+  } = params;
+  const languageSchoolMode = settings.languageSchoolMode ?? true;
+  const plan = buildFlashcardsGenerationPrompt({
+    subjectId,
+    subjectNameAr,
+    languageSchoolMode,
+    selectedSources,
+    topicName,
+    cardCount,
+    systemPromptOverride,
+    sourceCharLimit,
+  });
+
+  const fallbackTag =
+    (topicName || '').trim() ||
+    selectedSources[0]?.title?.trim() ||
+    subjectNameAr;
+
+  let rawResponse = '';
+
+  if (settings.provider === 'ollama') {
+    rawResponse = await callOllamaChat(
+      settings,
+      plan.systemInstruction,
+      plan.userPrompt,
+      true,
+      undefined,
+      DEFAULT_CHAT_TEMPERATURE
+    );
+  } else if (settings.provider === 'openai_compatible') {
+    rawResponse = await callOpenAiCompatible({
+      baseUrl: settings.openAiBaseUrl || '',
+      apiKey: settings.openAiApiKey || '',
+      model: resolveEffectiveModel(settings),
+      systemInstruction: plan.systemInstruction,
+      userContent: plan.userPrompt,
+      jsonMode: true,
+      temperature: DEFAULT_CHAT_TEMPERATURE,
+      top_p: DEFAULT_CHAT_TOP_P,
+    });
+  } else if (shouldUseBackendOpenRouter(settings)) {
+    rawResponse = await callBackendOpenRouter({
+      model: resolveBackendModel(settings),
+      temperature: DEFAULT_CHAT_TEMPERATURE,
+      top_p: DEFAULT_CHAT_TOP_P,
+      maxTokens: 4096,
+      jsonMode: true,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: plan.systemInstruction },
+        { role: 'user', content: plan.userPrompt },
+      ],
+    });
+  } else {
+    const apiKey = getRequiredGeminiKey(settings);
+    const { result } = await callGeminiWithDirectFallback({
+      primaryModel: resolveEffectiveModel(settings),
+      fallbackModel: DEFAULT_GEMINI_MODEL,
+      maxAttempts: 2,
+      timeoutMs: 30000,
+      operation: (activeModel) =>
+        callGeminiDirect({
+          apiKey,
+          model: activeModel,
+          systemInstruction: plan.systemInstruction,
+          parts: [{ text: plan.userPrompt }],
+          responseMimeType: 'application/json',
+          thinkingLevel:
+            activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
+              ? 'LOW'
+              : undefined,
+        }),
+    });
+    rawResponse = result;
+  }
+
+  const cards = extractFlashcardsFromResponse(rawResponse, {
+    strictArabic: plan.strictArabic,
+    fallbackTag,
+    maxCount: cardCount,
+  });
+
+  if (cards.length === 0) {
+    console.error('[Flashcards] AI response could not be parsed into cards:', rawResponse);
+    throw new Error('تعذر استخراج بطاقات صالحة من رد الذكاء الاصطناعي. حاول مرة أخرى أو حدد مصدراً آخر.');
+  }
+
+  return {
+    cards,
+    usedSourcesCount: plan.usedSourcesCount,
+    matchedExcerptsCount: plan.matchedExcerptsCount,
+    strictArabic: plan.strictArabic,
   };
 }
 

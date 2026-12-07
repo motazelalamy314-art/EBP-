@@ -54,7 +54,7 @@ export const CONTROL_WEBSITE_TOOL_DEFINITION = {
   function: {
     name: 'control_website',
     description:
-      'Controls the MERIDIAN educational platform UI in real time: navigate between pages/tabs, open a study tool (calculator, scheduler, study-room, sources, notes, settings), or create/pre-fill a study task.',
+      'Controls the MERIDIAN educational platform UI in real time: navigate between pages/tabs, open a study tool (calculator, scheduler, study-room, flashcards, snap-solve, sources, notes, settings), or create/pre-fill a study task.',
     parameters: {
       type: 'object',
       properties: {
@@ -62,12 +62,12 @@ export const CONTROL_WEBSITE_TOOL_DEFINITION = {
           type: 'string',
           enum: ['navigate', 'open_tool', 'create_task'],
           description:
-            'Use "navigate" to switch pages/tabs, "open_tool" to open a platform tool (calculator, scheduler, study-room, sources, notes, settings), or "create_task" to add or pre-fill a study task.',
+            'Use "navigate" to switch pages/tabs, "open_tool" to open a platform tool (calculator, scheduler, study-room, flashcards, snap-solve, sources, notes, settings), or "create_task" to add or pre-fill a study task.',
         },
         target: {
           type: 'string',
           description:
-            'Page or tool identifier/name (dashboard, study-room, teacher-chat, snap-solve, calculator, sources, scheduler, notes, settings) or target subject/tool for create_task.',
+            'Page or tool identifier/name (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, settings) or target subject/tool for create_task.',
         },
         value: {
           type: 'string',

@@ -3,6 +3,7 @@ export type PageId =
   | 'study-room'
   | 'teacher-chat'
   | 'snap-solve'
+  | 'flashcards'
   | 'calculator'
   | 'sources'
   | 'scheduler'
