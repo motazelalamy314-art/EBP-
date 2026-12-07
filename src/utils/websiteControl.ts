@@ -12,6 +12,7 @@ export const PAGE_LABELS_AR: Record<PageId, string> = {
   dashboard: 'لوحة التحكم',
   'study-room': 'غرفة المذاكرة بالـ 9 أوضاع',
   'teacher-chat': 'اتكلم مع المدرس',
+  'snap-solve': 'حل المسائل بالصورة',
   calculator: 'حاسبة المذاكرة',
   sources: 'مصادر المنهج',
   scheduler: 'الجدول الذكي',
@@ -83,6 +84,24 @@ const PAGE_ALIASES: Array<{ page: PageId; tokens: string[] }> = [
       'مكتبة الملخصات',
       'الملخصات',
       'ملخصات',
+    ],
+  },
+  {
+    page: 'snap-solve',
+    tokens: [
+      'snap-solve',
+      'snap solve',
+      'snap',
+      'photo-solve',
+      'camera-solve',
+      'homework',
+      'حل المسائل بالصورة والصوت',
+      'حل المسائل بالصورة',
+      'حل المسائل',
+      'حل مسألة',
+      'حل مساله',
+      'حل واجب',
+      'صورة مسألة',
     ],
   },
   {
@@ -589,6 +608,9 @@ export function describeWebsiteCommandEgyptian(cmd: WebsiteControlCommand): stri
     if (resolvedPage === 'teacher-chat') {
       return 'أهلاً بيك في صفحة اتكلم مع المدرس! جاهز نذاكر سوا.';
     }
+    if (resolvedPage === 'snap-solve') {
+      return 'تمام يا بطل! فتحتلك صفحة حل المسائل بالصورة والصوت دلوقتي عشان ترفع أو تصوّر مسألتك وتحلها خطوة بخطوة.';
+    }
     return `تمام! نفذت طلبك وفتحتلك "${cmd.target}".`;
   }
 
@@ -622,6 +644,9 @@ export function describeWebsiteCommandStrictEgyptian(cmd: WebsiteControlCommand)
     }
     if (resolvedPage === 'teacher-chat') {
       return 'أهلاً بيك في صفحة اتكلم مع المدرس! جاهز نذاكر سوا بالعامية المصرية.';
+    }
+    if (resolvedPage === 'snap-solve') {
+      return 'تمام يا بطل! فتحتلك صفحة حل المسائل بالصورة والصوت دلوقتي عشان ترفع أو تصوّر مسألتك.';
     }
     return 'تمام! نفذت طلبك وفتحتلك القسم المطلوب دلوقتي.';
   }

@@ -396,7 +396,7 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
   );
   assert.equal(
     YOUTUBE_EXTRACT_PROMPT,
-    'فرّغ كل محتوى الفيديو ده وشرحه والأمثلة والقوانين اللي فيه بدقة وأمانة باللغة العربية الواضحة بدون اختصار.'
+    'قم بتفريغ الكلام المنطوق والنص الظاهر على السبورة/الشاشة في الفيديو حرفياً كما ورد بالضبط بدون تلخيص أو تقسيم إلى دروس أو فروع أو إضافة أي معلومات من خارج الفيديو.'
   );
   assert.deepEqual(directBody, {
     contents: [

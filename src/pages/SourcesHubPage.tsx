@@ -62,6 +62,7 @@ import {
 } from '../utils/studyLogic';
 import {
   YOUTUBE_EXTRACTION_ERROR,
+  buildYouTubeSearchSelectionDraft,
   fetchYouTubePlaylistFromApi,
   fetchYouTubeTranscriptFromApi,
   isBareUrlOnlySourceContent,
@@ -142,7 +143,8 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const [youtubeSearchResults, setYoutubeSearchResults] = useState<YouTubeVideoListItem[]>([]);
   const [hasSearchedYoutube, setHasSearchedYoutube] = useState<boolean>(false);
   const [extractingSearchVideoId, setExtractingSearchVideoId] = useState<string | null>(null);
-  const [addedSearchVideoIds, setAddedSearchVideoIds] = useState<string[]>([]);
+  const [extractedSearchVideoIds, setExtractedSearchVideoIds] = useState<string[]>([]);
+  const [isSearchVideoDraft, setIsSearchVideoDraft] = useState<boolean>(false);
 
   // PDF progress & warnings
   const [pdfProgress, setPdfProgress] = useState<PdfExtractionProgress | null>(null);
@@ -561,44 +563,33 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const handleExtractSearchVideo = async (video: YouTubeVideoListItem) => {
     if (extractingSearchVideoId) return;
 
+    const initialDraft = buildYouTubeSearchSelectionDraft(video);
     setErrorMsg('');
     setSourceContentError('');
     setStatusMessage('');
+    setSourceType(initialDraft.sourceType);
+    setExternalUrlInput(initialDraft.externalUrlInput);
+    setTitle(initialDraft.title);
+    setScrapedSourceUrl('');
+    setIsSearchVideoDraft(true);
     setExtractingSearchVideoId(video.videoId);
     try {
       const yt = await fetchYouTubeTranscriptFromApi(video.url, fetch, {
         timeoutMs: 90_000,
       });
-      const nextId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const finalTitle = (yt.title || '').trim() || video.title;
-      const draft: Omit<SourceItem, 'id' | 'createdAt'> & { id?: string } = {
-        id: nextId,
-        subjectId: selectedSubjectId,
-        title: finalTitle,
-        type: 'video_link',
-        level: sourceLevel,
-        content: yt.content,
-        sourceUrl: yt.url || video.url,
-        charCount: yt.content.length,
-        active: true,
-      };
-
-      onAddSource(draft);
-      setAddedSearchVideoIds((prev) =>
+      const populatedDraft = buildYouTubeSearchSelectionDraft(video, yt);
+      setSourceType(populatedDraft.sourceType);
+      setExternalUrlInput(populatedDraft.externalUrlInput);
+      setTitle(populatedDraft.title);
+      setRawText(populatedDraft.rawText);
+      setScrapedSourceUrl(populatedDraft.scrapedSourceUrl);
+      setIsSearchVideoDraft(true);
+      setExtractedSearchVideoIds((prev) =>
         prev.includes(video.videoId) ? prev : [...prev, video.videoId]
       );
       setStatusMessage(
-        `تم استخراج شرح "${finalTitle}" (${yt.content.length.toLocaleString('en-US')} حرف) وإضافته للمنهج في مادة ${currentSubjectDisplay}.`
+        `تم تفريغ النص الحرفي لفيديو "${populatedDraft.title}" (${populatedDraft.rawText.length.toLocaleString('en-US')} حرف) داخل خانة محتوى المصدر. راجعه أو عدّله واختر المادة/الدرس ثم اضغط "حفظ المصدر وتفعيله".`
       );
-
-      if (state.settings.autoSyncSources) {
-        const syntheticSource: SourceItem = {
-          ...draft,
-          id: nextId,
-          createdAt: new Date().toISOString(),
-        };
-        await runCurriculumAnalysis([...activeSubjectSources, syntheticSource]);
-      }
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -755,6 +746,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setScannedWarning(false);
     setPageCount(undefined);
     setLastPdfFile(null);
+    setIsSearchVideoDraft(false);
 
     const imageExts = ['png', 'jpg', 'jpeg', 'webp'];
     const allImages = files.every((f) => {
@@ -909,7 +901,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         effectiveContent &&
         !isBareUrlOnlySourceContent(effectiveContent)
       ) {
-        shouldAutoRunWebPipeline = true;
+        shouldAutoRunWebPipeline = !isSearchVideoDraft;
       } else if (sourceType === 'video_link') {
         const msg =
           'يرجى إدخال رابط فيديو صحيح أو رابط مقال خارجي في خانة محتوى المصدر (يبدأ بـ http:// أو https://)';
@@ -976,6 +968,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setPdfProgress(null);
     setScannedWarning(false);
     setLastPdfFile(null);
+    setIsSearchVideoDraft(false);
     setStatusMessage(
       savedPdfBlob
         ? `تمت إضافة "${cleanTitle}" (${sourceLevel}) وحفظ صفحات الـ PDF لعرضها تفاعلياً مع الشرح لمادة ${currentSubjectDisplay}.`
@@ -1056,7 +1049,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 setPlaylistFailedNotes([]);
                 setYoutubeSearchResults([]);
                 setHasSearchedYoutube(false);
-                setAddedSearchVideoIds([]);
+                setExtractedSearchVideoIds([]);
               }}
               className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition-colors whitespace-nowrap ${
                 active
@@ -1261,6 +1254,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                   const val = e.target.value;
                   setExternalUrlInput(val);
                   setScrapedSourceUrl('');
+                  setIsSearchVideoDraft(false);
                   if (sourceContentError) setSourceContentError('');
                   if (isValidHttpUrl(val)) {
                     if (hasYouTubePlaylistParam(val)) {
@@ -1380,7 +1374,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                   <div className="max-h-80 overflow-y-auto space-y-2 pr-0.5">
                     {youtubeSearchResults.map((video) => {
                       const isExtractingThis = extractingSearchVideoId === video.videoId;
-                      const isAdded = addedSearchVideoIds.includes(video.videoId);
+                      const isExtracted = extractedSearchVideoIds.includes(video.videoId);
                       return (
                         <div
                           key={video.videoId}
@@ -1413,7 +1407,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                             disabled={Boolean(extractingSearchVideoId)}
                             onClick={() => handleExtractSearchVideo(video)}
                             className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shrink-0 ${
-                              isAdded
+                              isExtracted
                                 ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/25'
                                 : 'bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50'
                             }`}
@@ -1421,17 +1415,17 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                             {isExtractingThis ? (
                               <>
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>جاري الاستخراج...</span>
+                                <span>جاري التفريغ الحرفي...</span>
                               </>
-                            ) : isAdded ? (
+                            ) : isExtracted ? (
                               <>
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>تمت الإضافة (إعادة)</span>
+                                <span>تم التفريغ للمراجعة</span>
                               </>
                             ) : (
                               <>
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>استخراج وإضافة للمنهج</span>
+                                <FileText className="w-3.5 h-3.5" />
+                                <span>تفريغ النص للمراجعة</span>
                               </>
                             )}
                           </button>
@@ -1773,10 +1767,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             <textarea
               id="source-content"
               rows={
-                sourceType === 'video_link' ||
-                (sourceType === 'web_article' && isValidHttpUrl(rawText))
+                (sourceType === 'video_link' || sourceType === 'web_article') &&
+                (!rawText.trim() || isValidHttpUrl(rawText))
                   ? 3
-                  : 6
+                  : 7
               }
               value={rawText}
               onChange={(e) => {
@@ -1804,9 +1798,15 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                     : 'border-slate-200 dark:border-slate-800 focus:ring-indigo-500'
               }`}
             />
-            {(sourceType === 'video_link' ||
-              sourceType === 'web_article' ||
-              isValidHttpUrl(rawText)) &&
+            {isSearchVideoDraft && rawText.trim() && !isValidHttpUrl(rawText) && !sourceContentError && (
+              <p className="mt-1.5 text-xs text-emerald-700 dark:text-emerald-300">
+                النص المفرّغ جاهز للمراجعة والتعديل اليدوي. اختر المادة المناسبة بالأعلى ثم اضغط «حفظ المصدر وتفعيله» دون تقسيم تلقائي للفروع أو الدروس.
+              </p>
+            )}
+            {!isSearchVideoDraft &&
+              (sourceType === 'video_link' ||
+                sourceType === 'web_article' ||
+                isValidHttpUrl(rawText)) &&
               !sourceContentError && (
                 <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
                   عند إدخال رابط يبدأ بـ <span dir="ltr" className="font-mono">http://</span> أو{' '}

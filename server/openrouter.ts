@@ -67,7 +67,7 @@ export const CONTROL_WEBSITE_TOOL_DEFINITION = {
         target: {
           type: 'string',
           description:
-            'Page or tool identifier/name (dashboard, study-room, teacher-chat, calculator, sources, scheduler, notes, settings) or target subject/tool for create_task.',
+            'Page or tool identifier/name (dashboard, study-room, teacher-chat, snap-solve, calculator, sources, scheduler, notes, settings) or target subject/tool for create_task.',
         },
         value: {
           type: 'string',
@@ -541,6 +541,9 @@ function describeToolCallFallbackEgyptian(call: WebsiteControlToolCall): string 
   if (t.includes('note') || t.includes('ملخص')) {
     return 'تمام! فتحتلك مكتبة الملخصات.';
   }
+  if (t.includes('snap') || t.includes('solve') || t.includes('حل المسائل') || t.includes('حل مسأل')) {
+    return 'تمام يا بطل! فتحتلك صفحة حل المسائل بالصورة والصوت دلوقتي.';
+  }
   return `تمام! نفذت طلبك وفتحتلك "${call.target}".`;
 }
 
@@ -563,6 +566,9 @@ function describeToolCallFallbackStrictEgyptian(call: WebsiteControlToolCall): s
   }
   if (t.includes('note') || t.includes('ملخص')) {
     return 'تمام! فتحتلك مكتبة الملخصات دلوقتي.';
+  }
+  if (t.includes('snap') || t.includes('solve') || t.includes('حل المسائل') || t.includes('حل مسأل')) {
+    return 'تمام يا بطل! فتحتلك صفحة حل المسائل بالصورة والصوت دلوقتي.';
   }
   return 'تمام! نفذت طلبك وفتحتلك القسم المطلوب دلوقتي.';
 }

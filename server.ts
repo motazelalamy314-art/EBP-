@@ -15,6 +15,7 @@ import {
 } from './server/openrouter.ts';
 import { ScrapeError, scrapeExternalSource } from './server/scraper.ts';
 import {
+  YOUTUBE_EXTRACT_PROMPT,
   YouTubeTranscriptError,
   extractYouTubeWithGeminiDirect,
   fetchYouTubePlaylist,
@@ -290,6 +291,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       const result = await extractYouTubeWithGeminiDirect({
         url: body.url,
         geminiApiKey: resolveGeminiApiKey(),
+        prompt: YOUTUBE_EXTRACT_PROMPT,
       });
       res.json({
         ok: true,

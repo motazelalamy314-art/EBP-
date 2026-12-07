@@ -58,6 +58,12 @@ import {
   parseUpstreamAiError,
   withRetryBackoff,
 } from './aiResilience';
+import {
+  buildSnapSolveSystemPrompt,
+  isValidSnapImageDataUrl,
+  type SnapSolveMessage,
+  type SnapSolveMode,
+} from './snapSolveLogic';
 
 export {
   extractWebsiteCommandsFromText,
@@ -155,7 +161,7 @@ export function appendUserEventsToSystemPrompt(
 }
 
 const WEBSITE_CONTROL_SYSTEM_RULE =
-  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, calculator, sources, scheduler, notes, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
+  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, snap-solve, calculator, sources, scheduler, notes, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
 
 const WEBSITE_CONTROL_STRICT_ARABIC_RULE =
   'ملاحظة للنظام: لو الطالب طلب يفتح قسم جوا المنصة أو أداة مذاكرة أو يضيف مهمة مذاكرة، نفّذ الطلب وأكّدله ده بالعامية المصرية البسيطة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).';
@@ -2496,6 +2502,255 @@ export async function scrapeExternalSourceUrl(
     content,
     url: (data?.url || url).trim(),
     sourceType: 'web_article',
+  };
+}
+
+export interface SnapSolveTurnResult {
+  text: string;
+  usedSourcesCount: number;
+  matchedExcerptsCount: number;
+}
+
+export async function solveHomeworkMultimodal(params: {
+  settings: AppSettings;
+  subjectId: SubjectId;
+  subjectNameAr: string;
+  languageSchoolMode?: boolean;
+  solveMode: SnapSolveMode;
+  activeSources: SourceItem[];
+  messages: SnapSolveMessage[];
+}): Promise<SnapSolveTurnResult> {
+  const {
+    settings,
+    subjectId,
+    subjectNameAr,
+    languageSchoolMode = true,
+    solveMode,
+    activeSources,
+    messages,
+  } = params;
+
+  const validMessages = messages.filter(
+    (m) => m && (m.role === 'user' || m.role === 'model') && (m.content.trim() || m.imageDataUrl)
+  );
+  if (validMessages.length === 0) {
+    throw new Error('من فضلك أرفق صورة المسألة أو اكتب سؤالك أولاً.');
+  }
+
+  const latestUserQuestion =
+    [...validMessages]
+      .reverse()
+      .find((m) => m.role === 'user')
+      ?.content?.trim() || '';
+
+  const promptPlan = buildSnapSolveSystemPrompt({
+    basePersona: settings.systemInstruction,
+    subjectId,
+    subjectNameAr,
+    languageSchoolMode,
+    solveMode,
+    activeSources,
+    userQuestion: latestUserQuestion,
+  });
+
+  const citationBlock = buildVisualAndCitationInstructions({
+    activeSources,
+    strictArabic: promptPlan.strictArabic,
+    subjectId,
+    subjectNameAr,
+    includeDiagrams: false,
+    includeWebImages: false,
+    isTeacherChat: false,
+  });
+
+  const effectiveSystemInstruction = citationBlock
+    ? `${promptPlan.systemInstruction}\n\n${citationBlock}`
+    : promptPlan.systemInstruction;
+
+  const finalizeSnapText = (raw: string): string => {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    return promptPlan.strictArabic
+      ? sanitizeStrictArabicOutput(clean)
+      : sanitizeForeignTokenizerGlitches(clean);
+  };
+
+  const toOpenAiParts = (msg: SnapSolveMessage): string | Array<Record<string, unknown>> => {
+    const textBody =
+      msg.content.trim() ||
+      (msg.imageDataUrl
+        ? solveMode === 'socratic'
+          ? 'اقرأ المسألة اللي في الصورة دي وساعدني أحلها خطوة بخطوة بتلميح واحد فقط.'
+          : 'اقرأ المسألة اللي في الصورة دي وحلها لي بالتفصيل خطوة بخطوة.'
+        : '');
+
+    if (msg.role === 'user' && msg.imageDataUrl && isValidSnapImageDataUrl(msg.imageDataUrl)) {
+      return [
+        { type: 'text', text: textBody },
+        { type: 'image_url', image_url: { url: msg.imageDataUrl.trim() } },
+      ];
+    }
+    return textBody;
+  };
+
+  if (settings.provider === 'ollama') {
+    const base = (settings.ollamaBaseUrl || 'http://localhost:11434').replace(/\/+$/, '');
+    const model = settings.customModelId.trim() || settings.modelId || 'llama3.2';
+    const resp = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        stream: false,
+        options: {
+          temperature: DEFAULT_CHAT_TEMPERATURE,
+          top_p: DEFAULT_CHAT_TOP_P,
+        },
+        messages: [
+          { role: 'system', content: effectiveSystemInstruction },
+          ...validMessages.map((msg) => {
+            const parsedImg =
+              msg.role === 'user' && msg.imageDataUrl
+                ? parseDataUrlBase64(msg.imageDataUrl)
+                : null;
+            return {
+              role: msg.role === 'model' ? 'assistant' : 'user',
+              content:
+                msg.content.trim() ||
+                'اقرأ المسألة اللي في الصورة دي واشرحها حسب الوضع المختار.',
+              ...(parsedImg ? { images: [parsedImg.data] } : {}),
+            };
+          }),
+        ],
+      }),
+    });
+    const data = await parseSafeJsonResponse<{ message?: { content?: string } }>(
+      resp,
+      'تعذر الاتصال بـ Ollama. تأكد من تشغيل Ollama محلياً وتفعيل CORS'
+    );
+    const reply = finalizeSnapText(data?.message?.content || '');
+    if (!reply) throw new Error('لم يُرجع النموذج أي حل للمسألة.');
+    return {
+      text: reply,
+      usedSourcesCount: promptPlan.usedSourcesCount,
+      matchedExcerptsCount: promptPlan.matchedExcerptsCount,
+    };
+  }
+
+  const model = resolveEffectiveModel(settings);
+
+  if (settings.provider === 'openai_compatible') {
+    const cleanUrl = validateExternalOpenAiUrl(settings.openAiBaseUrl || '');
+    const key = (settings.openAiApiKey || '').trim();
+    if (!key) {
+      throw new Error('يرجى إدخال مفتاح الـ API الخاص بالمزود في صفحة الإعدادات.');
+    }
+    const resp = await fetch(`${cleanUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: DEFAULT_CHAT_TEMPERATURE,
+        top_p: DEFAULT_CHAT_TOP_P,
+        messages: [
+          { role: 'system', content: effectiveSystemInstruction },
+          ...validMessages.map((msg) => ({
+            role: msg.role === 'model' ? 'assistant' : 'user',
+            content: toOpenAiParts(msg),
+          })),
+        ],
+      }),
+    });
+    const data = await parseSafeJsonResponse<{
+      choices?: Array<{ message?: { content?: string } }>;
+    }>(resp, 'خطأ في قراءة استجابة المزود الخارجي');
+    const reply = finalizeSnapText(data?.choices?.[0]?.message?.content || '');
+    if (!reply) throw new Error('لم يُرجع المزود أي حل للمسألة.');
+    return {
+      text: reply,
+      usedSourcesCount: promptPlan.usedSourcesCount,
+      matchedExcerptsCount: promptPlan.matchedExcerptsCount,
+    };
+  }
+
+  if (shouldUseBackendOpenRouter(settings)) {
+    const backendResult = await callBackendOpenRouterWithTools({
+      model: resolveBackendModel(settings),
+      temperature: DEFAULT_CHAT_TEMPERATURE,
+      top_p: DEFAULT_CHAT_TOP_P,
+      enableWebsiteControl: false,
+      messages: [
+        { role: 'system', content: effectiveSystemInstruction },
+        ...validMessages.map((msg) => ({
+          role: (msg.role === 'model' ? 'assistant' : 'user') as 'assistant' | 'user',
+          content: toOpenAiParts(msg),
+        })),
+      ],
+    });
+    const reply = finalizeSnapText(backendResult.text);
+    if (!reply) throw new Error('لم يُرجع خادم OpenRouter أي حل للمسألة.');
+    return {
+      text: reply,
+      usedSourcesCount: promptPlan.usedSourcesCount,
+      matchedExcerptsCount: promptPlan.matchedExcerptsCount,
+    };
+  }
+
+  const apiKey = getRequiredGeminiKey(settings);
+  const contents = validMessages.map((msg) => {
+    const parts: GeminiPart[] = [];
+    if (msg.role === 'user' && msg.imageDataUrl) {
+      const parsedImg = parseDataUrlBase64(msg.imageDataUrl);
+      if (parsedImg) {
+        parts.push({ inlineData: parsedImg });
+      }
+    }
+    const textBody =
+      msg.content.trim() ||
+      (msg.imageDataUrl
+        ? solveMode === 'socratic'
+          ? 'اقرأ المسألة اللي في الصورة دي وساعدني أحلها خطوة بخطوة بتلميح واحد فقط.'
+          : 'اقرأ المسألة اللي في الصورة دي وحلها لي بالتفصيل خطوة بخطوة.'
+        : '');
+    if (textBody) {
+      parts.push({ text: textBody });
+    }
+    return {
+      role: msg.role,
+      parts,
+    };
+  });
+
+  const { result } = await callGeminiWithDirectFallback({
+    primaryModel: model,
+    fallbackModel: DEFAULT_GEMINI_MODEL,
+    maxAttempts: 2,
+    timeoutMs: 35000,
+    operation: (activeModel) =>
+      callGeminiDirect({
+        apiKey,
+        model: activeModel,
+        systemInstruction: effectiveSystemInstruction,
+        contents,
+        thinkingLevel:
+          activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
+            ? 'LOW'
+            : undefined,
+      }),
+  });
+
+  const reply = finalizeSnapText(result);
+  if (!reply) {
+    throw new Error('لم يتمكن الذكاء الاصطناعي من حل المسألة. حاول مرة أخرى.');
+  }
+
+  return {
+    text: reply,
+    usedSourcesCount: promptPlan.usedSourcesCount,
+    matchedExcerptsCount: promptPlan.matchedExcerptsCount,
   };
 }
 

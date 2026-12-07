@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SourceItem } from '../types/study.ts';
 import {
+  buildYouTubeSearchSelectionDraft,
   extractRelevantSourceExcerpts,
   parseManualCurriculumOutline,
 } from './sourceLookup.ts';
@@ -202,5 +203,33 @@ test('extractRelevantSourceExcerpts ranks matchedImages by matched pageNumber an
   assert.equal(result.matchedImages[0].dataUrl, safeImg2);
 });
 
+test('buildYouTubeSearchSelectionDraft populates exact title, URL, and verbatim text without auto-save or branch splitting', () => {
+  const video = {
+    title: 'الموقف الفلسفي للصف الثاني الثانوي - شرح كامل',
+    url: 'https://www.youtube.com/watch?v=abc123XYZ89',
+  };
 
+  const pendingDraft = buildYouTubeSearchSelectionDraft(video);
+  assert.equal(pendingDraft.sourceType, 'video_link');
+  assert.equal(pendingDraft.externalUrlInput, video.url);
+  assert.equal(pendingDraft.title, video.title);
+  assert.equal(pendingDraft.rawText, '');
+  assert.equal(pendingDraft.autoSaved, false);
+  assert.equal(pendingDraft.autoSplitBranches, false);
+
+  const extractedDraft = buildYouTubeSearchSelectionDraft(video, {
+    url: video.url,
+    content: 'أهلاً بكم طلاب الصف الثاني الثانوي، النهارده هنتكلم عن الموقف الفلسفي كما ورد على السبورة.',
+  });
+  assert.equal(extractedDraft.sourceType, 'video_link');
+  assert.equal(extractedDraft.externalUrlInput, video.url);
+  assert.equal(extractedDraft.scrapedSourceUrl, video.url);
+  assert.equal(extractedDraft.title, video.title);
+  assert.equal(
+    extractedDraft.rawText,
+    'أهلاً بكم طلاب الصف الثاني الثانوي، النهارده هنتكلم عن الموقف الفلسفي كما ورد على السبورة.'
+  );
+  assert.equal(extractedDraft.autoSaved, false);
+  assert.equal(extractedDraft.autoSplitBranches, false);
+});
 

@@ -800,7 +800,7 @@ export async function fetchYouTubeOEmbedTitle(params: {
 }
 
 export const YOUTUBE_EXTRACT_PROMPT =
-  'فرّغ كل محتوى الفيديو ده وشرحه والأمثلة والقوانين اللي فيه بدقة وأمانة باللغة العربية الواضحة بدون اختصار.';
+  'قم بتفريغ الكلام المنطوق والنص الظاهر على السبورة/الشاشة في الفيديو حرفياً كما ورد بالضبط بدون تلخيص أو تقسيم إلى دروس أو فروع أو إضافة أي معلومات من خارج الفيديو.';
 
 export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const GEMINI_YOUTUBE_MODEL = 'gemini-2.5-flash';
@@ -867,6 +867,7 @@ export async function extractYouTubeVideoWithGemini(params: {
   youtubeUrl: string;
   title?: string;
   videoId?: string;
+  prompt?: string;
   fetchFn?: typeof fetch;
 }): Promise<
   YouTubeTranscriptResult & {
@@ -912,7 +913,7 @@ export async function extractYouTubeVideoWithGemini(params: {
                     },
                   },
                   {
-                    text: YOUTUBE_EXTRACT_PROMPT,
+                    text: params.prompt?.trim() || YOUTUBE_EXTRACT_PROMPT,
                   },
                 ],
               },
@@ -1017,6 +1018,7 @@ export async function extractYouTubeVideoWithGemini(params: {
 export async function extractYouTubeWithGeminiDirect(params: {
   url: unknown;
   geminiApiKey?: string;
+  prompt?: string;
   fetchFn?: typeof fetch;
 }): Promise<
   YouTubeTranscriptResult & {
@@ -1037,6 +1039,7 @@ export async function extractYouTubeWithGeminiDirect(params: {
     youtubeUrl: canonicalUrl,
     title: oembedTitle || undefined,
     videoId,
+    prompt: params.prompt,
     fetchFn: fetchImpl,
   });
 }

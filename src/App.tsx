@@ -39,6 +39,7 @@ import { LessonVerificationModal } from './components/LessonVerificationModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { StudyRoomPage } from './pages/StudyRoomPage';
 import { TeacherChatPage } from './pages/TeacherChatPage';
+import { SnapSolvePage } from './pages/SnapSolvePage';
 import { CalculatorPage } from './pages/CalculatorPage';
 import { SourcesHubPage } from './pages/SourcesHubPage';
 import { SchedulerPage } from './pages/SchedulerPage';
@@ -648,6 +649,10 @@ export default function App() {
               onChangeLessonTitle={setTeacherChatLessonTitle}
               onExecuteWebsiteControl={handleExecuteWebsiteControl}
             />
+          )}
+
+          {activePage === 'snap-solve' && (
+            <SnapSolvePage state={state} onNavigate={setActivePage} />
           )}
 
           {activePage === 'calculator' && <CalculatorPage state={state} />}

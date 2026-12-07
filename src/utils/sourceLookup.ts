@@ -164,6 +164,36 @@ export async function fetchYouTubeTranscriptFromApi(
   };
 }
 
+export interface YouTubeSearchSelectionDraft {
+  sourceType: 'video_link';
+  externalUrlInput: string;
+  scrapedSourceUrl: string;
+  title: string;
+  rawText: string;
+  autoSaved: false;
+  autoSplitBranches: false;
+}
+
+export function buildYouTubeSearchSelectionDraft(
+  video: Pick<YouTubeVideoListItem, 'title' | 'url'>,
+  transcriptResult?: Pick<YouTubeTranscriptLookupResult, 'content' | 'url'> | null
+): YouTubeSearchSelectionDraft {
+  const cleanVideoTitle = (video.title || '').trim();
+  const cleanVideoUrl = (video.url || '').trim();
+  const resolvedUrl = (transcriptResult?.url || cleanVideoUrl).trim();
+  const verbatimContent = (transcriptResult?.content || '').trim();
+
+  return {
+    sourceType: 'video_link',
+    externalUrlInput: cleanVideoUrl,
+    scrapedSourceUrl: transcriptResult ? resolvedUrl : '',
+    title: cleanVideoTitle,
+    rawText: verbatimContent,
+    autoSaved: false,
+    autoSplitBranches: false,
+  };
+}
+
 export async function searchYouTubeVideosFromApi(
   query: string,
   fetchFn: typeof fetch = fetch
