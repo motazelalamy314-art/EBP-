@@ -1288,6 +1288,7 @@ test('fetchYouTubeTranscriptFromApi extracts full transcript and surfaces Egypti
         title: 'شرح التفاضل',
         content: 'عنوان الفيديو: شرح التفاضل\n\nالنص الكامل لمحتوى الفيديو (العربية):\nالمشتقة الأولى للدالة تعبر عن ميل المماس.',
         url: 'https://www.youtube.com/watch?v=EduVid12345',
+        source: 'youtube-captions',
         sourceType: 'youtube',
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -1298,8 +1299,25 @@ test('fetchYouTubeTranscriptFromApi extracts full transcript and surfaces Egypti
     successFetch
   );
   assert.equal(okRes.sourceType, 'youtube');
+  assert.equal(okRes.source, 'youtube-captions');
   assert.equal(okRes.title, 'شرح التفاضل');
   assert.ok(okRes.content.includes('ميل المماس'));
+
+  const abortFetch = (async () => {
+    const abortErr = new Error('The operation was aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      fetchYouTubeTranscriptFromApi(
+        'https://www.youtube.com/watch?v=SlowVid1234',
+        abortFetch
+      ),
+    (err: unknown) =>
+      err instanceof Error && err.message === 'انتهت مهلة استخراج شرح الفيديو (180 ثانية).'
+  );
 
   const disabledFetch = (async () =>
     new Response(

@@ -27,6 +27,7 @@ export interface YouTubeTranscriptLookupResult {
   languageCode?: string;
   model?: string;
   provider?: string;
+  source?: string;
   sourceType: 'youtube';
 }
 
@@ -50,7 +51,7 @@ export interface YouTubePlaylistLookupResult {
   videos: YouTubeVideoListItem[];
 }
 
-const DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS = 90_000;
+const DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS = 180_000;
 
 function normalizeSafeYouTubeItem(raw: unknown): YouTubeVideoListItem | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -122,7 +123,7 @@ export async function fetchYouTubeTranscriptFromApi(
       err instanceof Error &&
       (err.name === 'AbortError' || /abort/i.test(err.message))
     ) {
-      throw new Error('انتهت مهلة استخراج شرح الفيديو (90 ثانية).');
+      throw new Error('انتهت مهلة استخراج شرح الفيديو (180 ثانية).');
     }
     throw err;
   } finally {
@@ -160,6 +161,7 @@ export async function fetchYouTubeTranscriptFromApi(
     languageCode: data?.languageCode,
     model: data?.model,
     provider: data?.provider,
+    source: data?.source,
     sourceType: 'youtube',
   };
 }

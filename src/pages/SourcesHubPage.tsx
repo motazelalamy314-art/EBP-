@@ -380,7 +380,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       setIsScrapingUrl(true);
       try {
         const yt = await fetchYouTubeTranscriptFromApi(cleanUrl, fetch, {
-          timeoutMs: 90_000,
+          timeoutMs: 180_000,
         });
         setSourceType('video_link');
         if (!title.trim()) {
@@ -479,7 +479,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
         try {
           const yt = await fetchYouTubeTranscriptFromApi(video.url, fetch, {
-            timeoutMs: 90_000,
+            timeoutMs: 180_000,
           });
           const nextId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           const finalTitle = (yt.title || '').trim() || video.title;
@@ -575,7 +575,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setExtractingSearchVideoId(video.videoId);
     try {
       const yt = await fetchYouTubeTranscriptFromApi(video.url, fetch, {
-        timeoutMs: 90_000,
+        timeoutMs: 180_000,
       });
       const populatedDraft = buildYouTubeSearchSelectionDraft(video, yt);
       setSourceType(populatedDraft.sourceType);
@@ -854,9 +854,12 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       if (isValidHttpUrl(trimmedInput)) {
         const linkKind = detectLinkSourceKind(trimmedInput);
         if (linkKind === 'youtube') {
+          setStatusMessage('');
           setIsScrapingUrl(true);
           try {
-            const yt = await fetchYouTubeTranscriptFromApi(trimmedInput);
+            const yt = await fetchYouTubeTranscriptFromApi(trimmedInput, fetch, {
+              timeoutMs: 180_000,
+            });
             effectiveType = 'video_link';
             effectiveTitle = effectiveTitle || yt.title;
             effectiveContent = yt.content;
@@ -1244,7 +1247,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
               )}
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-2">
+            <div className="flex flex-wrap gap-2">
               <input
                 id="source-url-input"
                 type="url"
@@ -1279,7 +1282,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                     ? 'https://www.youtube.com/playlist?list=...'
                     : 'https://moe.gov.eg/... أو https://www.youtube.com/watch?v=...'
                 }
-                className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="min-w-[200px] flex-1 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               <button
                 type="button"
@@ -1290,7 +1293,11 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                 {isScrapingUrl ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>{isPlaylistMode ? 'جاري جلب القائمة...' : 'جاري الجلب...'}</span>
+                    <span>
+                      {isPlaylistMode
+                        ? 'جاري جلب القائمة...'
+                        : 'جاري الجلب...'}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -1415,7 +1422,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                             {isExtractingThis ? (
                               <>
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>جاري التفريغ الحرفي...</span>
+                                <span>جاري جلب النص المفرغ من الفيديو...</span>
                               </>
                             ) : isExtracted ? (
                               <>
@@ -1579,6 +1586,18 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                     </>
                   )}
                 </button>
+              </div>
+            )}
+
+            {((isScrapingUrl && isYouTubeUrl(externalUrlInput) && !isPlaylistMode) ||
+              Boolean(extractingSearchVideoId)) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/30 text-xs font-semibold text-indigo-700 dark:text-indigo-300 flex items-center gap-2"
+              >
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>جاري جلب النص المفرغ من الفيديو...</span>
               </div>
             )}
 
@@ -1850,7 +1869,11 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             {isScrapingUrl || isExtractingPlaylist ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>جاري تحليل واستخراج المحتوى وحفظه...</span>
+                <span>
+                  {isScrapingUrl && (isYouTubeUrl(externalUrlInput) || isYouTubeUrl(rawText)) && !isPlaylistMode
+                    ? 'جاري جلب النص المفرغ من الفيديو...'
+                    : 'جاري تحليل واستخراج المحتوى وحفظه...'}
+                </span>
               </>
             ) : (
               <span>حفظ المصدر وتفعيله</span>

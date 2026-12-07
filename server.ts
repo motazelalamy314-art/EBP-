@@ -17,7 +17,7 @@ import { ScrapeError, scrapeExternalSource } from './server/scraper.ts';
 import {
   YOUTUBE_EXTRACT_PROMPT,
   YouTubeTranscriptError,
-  extractYouTubeWithGeminiDirect,
+  extractYouTubeTranscriptTwoTier,
   fetchYouTubePlaylist,
   searchYouTubeVideos,
 } from './server/youtube.ts';
@@ -288,7 +288,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
         url?: unknown;
       };
-      const result = await extractYouTubeWithGeminiDirect({
+      const result = await extractYouTubeTranscriptTwoTier({
         url: body.url,
         geminiApiKey: resolveGeminiApiKey(),
         prompt: YOUTUBE_EXTRACT_PROMPT,
@@ -304,6 +304,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         languageCode: result.languageCode,
         model: result.model,
         provider: result.provider,
+        source: result.source,
         sourceType: result.sourceType,
       });
     } catch (err) {

@@ -348,7 +348,7 @@ function extractHtmlMetaTitleAndDescription(html: string): {
   return { title: cleanTitle, description: cleanDesc };
 }
 
-const GEMINI_VIDEO_TIMEOUT_MS = 55_000;
+const GEMINI_VIDEO_TIMEOUT_MS = 160_000;
 
 async function fetchWithTimeout(
   url: string,
@@ -873,6 +873,7 @@ export async function extractYouTubeVideoWithGemini(params: {
   YouTubeTranscriptResult & {
     model: string;
     provider: string;
+    source: 'gemini-video';
   }
 > {
   const apiKey = (params.apiKey || '').trim();
@@ -921,6 +922,7 @@ export async function extractYouTubeVideoWithGemini(params: {
             generationConfig: {
               temperature: 0.3,
               topP: 0.85,
+              mediaResolution: 'MEDIA_RESOLUTION_LOW',
             },
           }),
         },
@@ -976,6 +978,7 @@ export async function extractYouTubeVideoWithGemini(params: {
       languageCode: 'ar',
       model: modelName,
       provider: 'Google Gemini API',
+      source: 'gemini-video' as const,
       sourceType: 'youtube' as const,
     };
   };
@@ -1024,6 +1027,7 @@ export async function extractYouTubeWithGeminiDirect(params: {
   YouTubeTranscriptResult & {
     model: string;
     provider: string;
+    source: 'gemini-video';
   }
 > {
   const fetchImpl = params.fetchFn || fetch;
@@ -1039,6 +1043,267 @@ export async function extractYouTubeWithGeminiDirect(params: {
     youtubeUrl: canonicalUrl,
     title: oembedTitle || undefined,
     videoId,
+    prompt: params.prompt,
+    fetchFn: fetchImpl,
+  });
+}
+
+export interface TwoTierYouTubeTranscriptResult extends YouTubeTranscriptResult {
+  model: string;
+  provider: string;
+  source: 'youtube-captions' | 'gemini-video';
+}
+
+export async function fetchYouTubeInstantCaptions(params: {
+  url: unknown;
+  fetchFn?: typeof fetch;
+}): Promise<TwoTierYouTubeTranscriptResult | null> {
+  const fetchImpl = params.fetchFn || fetch;
+  const { videoId, canonicalUrl } = extractYouTubeVideoId(params.url);
+
+  let title = '';
+  let description = '';
+  let captionTracks: YouTubeCaptionTrack[] = [];
+
+  // Tier 1A: Fast YouTube Innertube ANDROID player metadata (hl=ar, gl=EG)
+  try {
+    const androidResp = await fetchWithTimeout(
+      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': BROWSER_USER_AGENT,
+          'Accept-Language': 'ar,en;q=0.9',
+        },
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'ANDROID',
+              clientVersion: '20.10.38',
+              hl: 'ar',
+              gl: 'EG',
+            },
+          },
+          videoId,
+        }),
+      },
+      fetchImpl,
+      10_000
+    );
+
+    if (androidResp.ok) {
+      const data = (await androidResp.json()) as {
+        videoDetails?: { title?: string; shortDescription?: string };
+        captions?: {
+          playerCaptionsTracklistRenderer?: {
+            captionTracks?: YouTubeCaptionTrack[];
+          };
+        };
+      };
+      if (typeof data?.videoDetails?.title === 'string' && data.videoDetails.title.trim()) {
+        title = data.videoDetails.title.trim();
+      }
+      if (
+        typeof data?.videoDetails?.shortDescription === 'string' &&
+        data.videoDetails.shortDescription.trim()
+      ) {
+        description = data.videoDetails.shortDescription.trim();
+      }
+      const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+      if (Array.isArray(tracks) && tracks.length > 0) {
+        captionTracks = tracks;
+      }
+    }
+  } catch {
+    // Continue to watch page ytInitialPlayerResponse fallback
+  }
+
+  // Tier 1B: Watch page ytInitialPlayerResponse fallback if ANDROID returned no captionTracks
+  if (captionTracks.length === 0) {
+    try {
+      const watchResp = await fetchWithTimeout(
+        `${canonicalUrl}&hl=ar&bpctr=9999999999`,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            'Accept-Language': 'ar,en;q=0.9',
+            Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+999',
+          },
+        },
+        fetchImpl,
+        10_000
+      );
+
+      if (watchResp.ok) {
+        const html = await watchResp.text();
+        const metaFallback = extractHtmlMetaTitleAndDescription(html);
+        if (!title && metaFallback.title) title = metaFallback.title;
+        if (!description && metaFallback.description) description = metaFallback.description;
+
+        const playerResp = extractBalancedJsonAfterMarker(html, [
+          'var ytInitialPlayerResponse =',
+          'window["ytInitialPlayerResponse"] =',
+          'ytInitialPlayerResponse =',
+        ]);
+
+        if (playerResp) {
+          const videoDetails = playerResp.videoDetails as
+            | { title?: string; shortDescription?: string }
+            | undefined;
+          if (!title && typeof videoDetails?.title === 'string' && videoDetails.title.trim()) {
+            title = videoDetails.title.trim();
+          }
+          if (
+            !description &&
+            typeof videoDetails?.shortDescription === 'string' &&
+            videoDetails.shortDescription.trim()
+          ) {
+            description = videoDetails.shortDescription.trim();
+          }
+          const captionsObj = playerResp.captions as
+            | {
+                playerCaptionsTracklistRenderer?: {
+                  captionTracks?: YouTubeCaptionTrack[];
+                };
+              }
+            | undefined;
+          const rawTracks = captionsObj?.playerCaptionsTracklistRenderer?.captionTracks;
+          if (Array.isArray(rawTracks) && rawTracks.length > 0) {
+            captionTracks = rawTracks;
+          }
+        }
+      }
+    } catch {
+      // Fall through cleanly so Tier 2 Gemini can run
+    }
+  }
+
+  const chosenTrack = selectBestCaptionTrack(captionTracks);
+  if (!chosenTrack?.baseUrl) {
+    return null;
+  }
+
+  let safeTrackUrl = '';
+  try {
+    safeTrackUrl = validateCaptionTrackUrl(chosenTrack.baseUrl);
+  } catch {
+    return null;
+  }
+
+  let transcript = '';
+  const jsonUrl = safeTrackUrl.includes('fmt=')
+    ? safeTrackUrl
+    : `${safeTrackUrl}&fmt=json3`;
+
+  try {
+    const capResp = await fetchWithTimeout(
+      jsonUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          'Accept-Language': 'ar,en;q=0.9',
+        },
+      },
+      fetchImpl,
+      10_000
+    );
+    if (capResp.ok) {
+      const capBody = await capResp.text();
+      transcript = parseYouTubeTranscriptPayload(capBody);
+    }
+  } catch {
+    // Try raw XML baseUrl below
+  }
+
+  if (!transcript) {
+    try {
+      const xmlResp = await fetchWithTimeout(
+        safeTrackUrl,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            'Accept-Language': 'ar,en;q=0.9',
+          },
+        },
+        fetchImpl,
+        10_000
+      );
+      if (xmlResp.ok) {
+        const xmlBody = await xmlResp.text();
+        transcript = parseYouTubeTranscriptPayload(xmlBody);
+      }
+    } catch {
+      // Handled below
+    }
+  }
+
+  if (!transcript || transcript.replace(/\s+/g, '').length < 10) {
+    return null;
+  }
+
+  if (!title) {
+    title = await fetchYouTubeOEmbedTitle({ url: canonicalUrl, fetchFn: fetchImpl });
+  }
+
+  const finalTitle = title || 'شرح فيديو يوتيوب';
+  const cleanDescription = description.slice(0, 2000).trim();
+  const languageCode = (chosenTrack.languageCode || 'ar').trim();
+  const langLabel = languageCode.startsWith('ar')
+    ? 'العربية'
+    : languageCode.startsWith('en')
+    ? 'الإنجليزية'
+    : languageCode;
+
+  const sections = [
+    `عنوان الفيديو: ${finalTitle}`,
+    cleanDescription ? `وصف الفيديو:\n${cleanDescription}` : '',
+    `النص الكامل لمحتوى الفيديو (${langLabel}):\n${transcript}`,
+  ].filter(Boolean);
+
+  const content = sections.join('\n\n').slice(0, MAX_YOUTUBE_TRANSCRIPT_CHARS);
+
+  return {
+    title: finalTitle,
+    description: cleanDescription,
+    transcript,
+    content,
+    url: canonicalUrl,
+    videoId,
+    languageCode,
+    model: 'youtube-captions',
+    provider: 'YouTube Captions',
+    source: 'youtube-captions',
+    sourceType: 'youtube',
+  };
+}
+
+export async function extractYouTubeTranscriptTwoTier(params: {
+  url: unknown;
+  geminiApiKey?: string;
+  prompt?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TwoTierYouTubeTranscriptResult> {
+  const fetchImpl = params.fetchFn || fetch;
+  // Validate YouTube URL once up front
+  extractYouTubeVideoId(params.url);
+
+  // Tier 1: Instant caption track extraction (1-3 seconds, zero Gemini latency)
+  const instantCaptions = await fetchYouTubeInstantCaptions({
+    url: params.url,
+    fetchFn: fetchImpl,
+  });
+  if (instantCaptions) {
+    return instantCaptions;
+  }
+
+  // Tier 2: Fast low-resolution Gemini fallback ONLY when captionTracks are empty/unavailable
+  return extractYouTubeWithGeminiDirect({
+    url: params.url,
+    geminiApiKey: params.geminiApiKey,
     prompt: params.prompt,
     fetchFn: fetchImpl,
   });

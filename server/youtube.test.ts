@@ -8,6 +8,7 @@ import {
   YouTubeTranscriptError,
   extractYouTubeFree,
   extractYouTubePlaylistId,
+  extractYouTubeTranscriptTwoTier,
   extractYouTubeVideoId,
   extractYouTubeVideoWithGemini,
   extractYouTubeWithGeminiDirect,
@@ -335,6 +336,7 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
     generationConfig: {
       temperature: 0.3,
       topP: 0.85,
+      mediaResolution: 'MEDIA_RESOLUTION_LOW',
     },
   });
   assert.equal(result.provider, 'Google Gemini API');
@@ -410,6 +412,7 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
     generationConfig: {
       temperature: 0.3,
       topP: 0.85,
+      mediaResolution: 'MEDIA_RESOLUTION_LOW',
     },
   });
   assert.equal(directRes.title, 'الدرس الأول - التفاضل');
@@ -721,6 +724,118 @@ test('fetchYouTubePlaylist uses official XML feed primary, merges >15 videos via
       err.message.includes('403')
   );
 });
+test('extractYouTubeTranscriptTwoTier prioritizes instant Tier 1 captions and falls back to Tier 2 low-res Gemini only when captions are empty', async () => {
+  // Tier 1: ANDROID Innertube player with prettyPrint=false + gl=EG returns Arabic + English tracks
+  let tier1GeminiCalled = false;
+  const tier1Fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.startsWith(GEMINI_API_BASE)) {
+      tier1GeminiCalled = true;
+    }
+    if (u === 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false') {
+      const payload = JSON.parse(String(init?.body)) as {
+        videoId?: string;
+        context?: { client?: { clientName?: string; clientVersion?: string; hl?: string; gl?: string } };
+      };
+      assert.equal(payload.videoId, 'CapVid12345');
+      assert.equal(payload.context?.client?.clientName, 'ANDROID');
+      assert.equal(payload.context?.client?.clientVersion, '20.10.38');
+      assert.equal(payload.context?.client?.hl, 'ar');
+      assert.equal(payload.context?.client?.gl, 'EG');
+      return new Response(
+        JSON.stringify({
+          videoDetails: {
+            title: 'شرح قانون أوم - فيزياء ٣ ثانوي',
+            shortDescription: 'الدرس الأول',
+          },
+          captions: {
+            playerCaptionsTracklistRenderer: {
+              captionTracks: [
+                {
+                  baseUrl: 'https://www.youtube.com/api/timedtext?v=CapVid12345&lang=en',
+                  languageCode: 'en',
+                  vssId: '.en',
+                },
+                {
+                  baseUrl: 'https://www.youtube.com/api/timedtext?v=CapVid12345&lang=ar',
+                  languageCode: 'ar',
+                  vssId: '.ar',
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('lang=ar&fmt=json3')) {
+      return new Response('', { status: 404 });
+    }
+    if (u === 'https://www.youtube.com/api/timedtext?v=CapVid12345&lang=ar') {
+      return new Response(
+        '<transcript><text>فرق الجهد بين طرفي &quot;موصل&quot; يتناسب طردياً مع شدة التيار المار فيه &#39;ثابت&#39;.</text></transcript>',
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
 
+  const tier1Res = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=CapVid12345',
+    geminiApiKey: 'AIzaShouldNotBeCalled',
+    fetchFn: tier1Fetch,
+  });
+  assert.equal(tier1GeminiCalled, false);
+  assert.equal(tier1Res.source, 'youtube-captions');
+  assert.equal(tier1Res.languageCode, 'ar');
+  assert.ok(tier1Res.transcript.includes('فرق الجهد بين طرفي "موصل"'));
+  assert.ok(tier1Res.transcript.includes("'ثابت'"));
 
+  // Tier 2: When captionTracks is empty in both Innertube & watch HTML, falls back to Gemini with MEDIA_RESOLUTION_LOW
+  let tier2MediaResolution = '';
+  const tier2Fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(JSON.stringify({ captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } } }), {
+        status: 200,
+      });
+    }
+    if (u.includes('/watch?')) {
+      return new Response('<html><script>var ytInitialPlayerResponse = {"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[]}}};</script></html>', {
+        status: 200,
+      });
+    }
+    if (u.includes('/oembed')) {
+      return new Response(JSON.stringify({ title: 'مسائل الكيمياء العضوية' }), { status: 200 });
+    }
+    if (u.startsWith(GEMINI_API_BASE)) {
+      const parsedBody = JSON.parse(String(init?.body)) as {
+        generationConfig?: { mediaResolution?: string };
+      };
+      tier2MediaResolution = parsedBody?.generationConfig?.mediaResolution || '';
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: 'تفريغ كامل للمسائل المعروضة على السبورة.' }],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
 
+  const tier2Res = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=NoCap987654',
+    geminiApiKey: 'AIzaTier2GeminiKey',
+    fetchFn: tier2Fetch,
+  });
+  assert.equal(tier2Res.source, 'gemini-video');
+  assert.equal(tier2Res.model, 'gemini-2.5-flash');
+  assert.equal(tier2MediaResolution, 'MEDIA_RESOLUTION_LOW');
+  assert.ok(tier2Res.content.includes('تفريغ كامل للمسائل'));
+});
