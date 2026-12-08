@@ -1032,7 +1032,11 @@ function parseLegacyArrowDiagram(rawCode: string): VisualDiagramData | null {
       return;
     }
 
-    if (parsedLabel?.title && (existing.title === existing.id || parsedLabel.title.length >= existing.title.length)) {
+    if (
+      parsedLabel?.title &&
+      (existing.title === existing.id ||
+        parsedLabel.title.length >= existing.title.length)
+    ) {
       existing.title = parsedLabel.title;
       if (parsedLabel.subtitle) {
         existing.subtitle = parsedLabel.subtitle;
@@ -1046,59 +1050,96 @@ function parseLegacyArrowDiagram(rawCode: string): VisualDiagramData | null {
     }
   };
 
-  for (const line of lines) {
-    if (
-      /^(?:flowchart|graph|direction|subgraph|end|classDef|class\b|style\b|linkStyle)\b/i.test(
-        line
-      )
-    ) {
-      continue;
-    }
+  // Pass 1: Extract every node definition globally (supports multiline labels & any brackets)
+  const quotedBracketRegex =
+    /\b([A-Za-z0-9_-]+)\s*(?:\[\[|\[\(|\[\s*\/|\[\s*\\|\[|\(\(|\(|\{)\s*"([^"]+)"\s*(?:\]\]|\)\]|\s*\/\]|\s*\\\]|\]|\)\)|\)|\})/g;
+  let qm: RegExpExecArray | null;
+  while ((qm = quotedBracketRegex.exec(normalized)) !== null) {
+    upsertNode(qm[1], qm[2]);
+  }
 
-    // Match arrow expressions: LEFT -->|optional label| RIGHT, LEFT -- label --> RIGHT, LEFT --> RIGHT, LEFT --- RIGHT
-    const arrowMatch = line.match(
-      /^(.+?)\s*(?:--+>\s*(?:\|([^|]+)\|)?|==+>\s*(?:\|([^|]+)\|)?|-\.+->\s*(?:\|([^|]+)\|)?|--\s+([^-\n]+?)\s+-->|---)\s*(.+)$/
+  const unquotedBracketRegex =
+    /\b([A-Za-z0-9_-]+)\s*(?:\[\[|\[\(|\[|\(\(|\(|\{)\s*([^"\]\)\}\n]+?)\s*(?:\]\]|\)\]|\]|\)\)|\)|\})/g;
+  let um: RegExpExecArray | null;
+  while ((um = unquotedBracketRegex.exec(normalized)) !== null) {
+    if (!nodeMap.has(um[1])) {
+      upsertNode(um[1], um[2]);
+    }
+  }
+
+  // Strip node shape payloads on non-directive lines so edges reduce cleanly to `A --> B`
+  const edgeScanBody = normalized
+    .split('\n')
+    .filter(
+      (l) =>
+        !/^\s*(?:%%|flowchart\b|graph\b|direction\b|subgraph\b|end\b|classDef\b|class\b|style\b|linkStyle\b)/i.test(
+          l
+        )
+    )
+    .join('\n')
+    .replace(quotedBracketRegex, '$1')
+    .replace(unquotedBracketRegex, '$1');
+
+  // Pass 2: Extract every edge `A --> B`, `A -->|label| B`, `A -- label --> B`, `A ==> B`, `A --- B`
+  const edgeRegex =
+    /\b([A-Za-z0-9_-]+)\s*(?:--+>\s*(?:\|([^|\n]+)\|)?|==+>\s*(?:\|([^|\n]+)\|)?|-\.+->\s*(?:\|([^|\n]+)\|)?|--\s+([^-\n]+?)\s+-->|---)\s*([A-Za-z0-9_-]+)\b/g;
+  let em: RegExpExecArray | null;
+  while ((em = edgeRegex.exec(edgeScanBody)) !== null) {
+    const srcId = em[1];
+    const targetId = em[6];
+    const edgeLabel = normalizeDiagramTextField(
+      em[2] || em[3] || em[4] || em[5] || ''
     );
-    if (arrowMatch) {
-      const leftToken = parseNodeToken(arrowMatch[1]);
-      const edgeLabel = normalizeDiagramTextField(
-        arrowMatch[2] || arrowMatch[3] || arrowMatch[4] || arrowMatch[5] || ''
-      );
-      // Handle chained arrows like A --> B --> C by splitting right side if needed
-      const rightRaw = arrowMatch[6];
-      const subParts = rightRaw.split(/\s*(?:--+>|==+>|-\.+->|---)\s*/);
-      let prevId = leftToken?.id || '';
-      if (leftToken) {
-        upsertNode(leftToken.id, leftToken.rawLabel);
-      }
+    upsertNode(srcId);
+    upsertNode(
+      targetId,
+      undefined,
+      srcId !== targetId ? srcId : null,
+      edgeLabel || undefined
+    );
+  }
 
-      for (let i = 0; i < subParts.length; i += 1) {
-        let part = subParts[i].trim();
-        let partEdgeLabel = i === 0 ? edgeLabel : '';
-        const pipeLead = part.match(/^\|([^|]+)\|\s*(.+)$/);
-        if (pipeLead) {
-          partEdgeLabel = normalizeDiagramTextField(pipeLead[1]);
-          part = pipeLead[2].trim();
-        }
-        const rightToken = parseNodeToken(part);
-        if (rightToken) {
-          upsertNode(
-            rightToken.id,
-            rightToken.rawLabel,
-            prevId && prevId !== rightToken.id ? prevId : null,
-            partEdgeLabel || undefined
-          );
-          prevId = rightToken.id;
-        }
+  // Pass 3: Fallback line-by-line parse for complex chained expressions
+  if (nodeOrder.length === 0) {
+    for (const line of lines) {
+      if (
+        /^(?:flowchart|graph|direction|subgraph|end|classDef|class\b|style\b|linkStyle)\b/i.test(
+          line
+        )
+      ) {
+        continue;
       }
-      continue;
+      const standalone = parseNodeToken(line);
+      if (standalone && standalone.rawLabel) {
+        upsertNode(standalone.id, standalone.rawLabel);
+      }
     }
+  }
 
-    // Standalone node declaration: A["..."]
-    const standalone = parseNodeToken(line);
-    if (standalone && standalone.rawLabel) {
-      upsertNode(standalone.id, standalone.rawLabel);
-    }
+  // Pass 4: Fallback for any non-empty legacy/prose diagram block so raw syntax is never shown
+  if (nodeOrder.length === 0) {
+    const cleanLines = lines
+      .filter(
+        (l) =>
+          !/^(?:flowchart\b|graph\b|mindmap\b|timeline\b|direction\b|subgraph\b|end\b|classDef\b|style\b|linkStyle\b|```)/i.test(
+            l
+          )
+      )
+      .map((l) =>
+        l
+          .replace(/^[-*•\d.)]+\s*/, '')
+          .replace(/^["'\[\(\{]+|["'\]\)\}]+$/g, '')
+          .trim()
+      )
+      .filter(Boolean);
+
+    if (cleanLines.length === 0) return null;
+
+    cleanLines.forEach((lineText, idx) => {
+      const { title, subtitle } = splitLabelIntoTitleAndSubtitle(lineText);
+      const id = String(idx + 1);
+      upsertNode(id, title ? (subtitle ? `${title}\n${subtitle}` : title) : lineText, idx === 0 ? null : '1');
+    });
   }
 
   if (nodeOrder.length === 0) return null;
@@ -1116,14 +1157,16 @@ function parseLegacyArrowDiagram(rawCode: string): VisualDiagramData | null {
 }
 
 /**
- * Parses either structured ```diagram JSON blocks or legacy arrow/mermaid syntax (`A["..."] --> B["..."]`)
- * into normalized RTL diagram data ready for native React rendering.
+ * Universal Diagram Parser: supports structured ```diagram JSON blocks AND legacy
+ * ```mermaid / flowchart TD / arrow syntax (`A["..."] --> B["..."]`).
  */
-export function parseVisualDiagramSpec(rawCode: string): VisualDiagramData | null {
-  const fromJson = tryParseDiagramJson(rawCode);
+export function parseDiagramBlock(code: string): VisualDiagramData | null {
+  const fromJson = tryParseDiagramJson(code);
   if (fromJson) return fromJson;
-  return parseLegacyArrowDiagram(rawCode);
+  return parseLegacyArrowDiagram(code);
 }
+
+export const parseVisualDiagramSpec = parseDiagramBlock;
 
 /**
  * Cleans all human-readable Arabic fields inside a structured diagram while keeping
@@ -1133,7 +1176,7 @@ export function sanitizeDiagramJsonStrictArabic(
   rawDiagramBody: string,
   cleanTextFn: (input: string) => string
 ): string {
-  const parsed = parseVisualDiagramSpec(rawDiagramBody);
+  const parsed = parseDiagramBlock(rawDiagramBody);
   if (!parsed) return '';
 
   const cleanPreservingLines = (text: string | undefined): string => {

@@ -5,7 +5,6 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { toPng } from 'html-to-image';
 import {
-  AlertTriangle,
   BookOpen,
   Download,
   Expand,
@@ -28,8 +27,8 @@ import {
   extractReferencedSourceIdsFromMarkdown,
   isWebImageForbiddenSubject,
   normalizeSvgCodeBlocksInMarkdown,
+  parseDiagramBlock,
   parseSvgDimensions,
-  parseVisualDiagramSpec,
   sanitizeSvgMarkup,
   splitMarkdownWithVisualMarkers,
   stripWebImageDirectives,
@@ -38,6 +37,7 @@ import {
   type VisualDiagramNode,
   type WebImageDirective,
 } from '../utils/visualMarkers';
+export { parseDiagramBlock };
 import { isSafeSourceImageDataUrl, normalizeSearchText } from '../utils/sourceLookup';
 import { STORAGE_KEY } from '../utils/studyLogic';
 
@@ -936,7 +936,7 @@ export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
 
-  const diagramData = useMemo(() => parseVisualDiagramSpec(rawCode), [rawCode]);
+  const diagramData = useMemo(() => parseDiagramBlock(rawCode), [rawCode]);
 
   const handleDownloadPng = useCallback(async () => {
     const el = captureRef.current;
@@ -962,23 +962,7 @@ export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
   }, []);
 
   if (!diagramData) {
-    return (
-      <div
-        dir="rtl"
-        className="my-4 rounded-2xl border border-amber-500/30 bg-slate-900 text-slate-100 overflow-hidden"
-      >
-        <div className="flex items-center gap-2 px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/20 text-xs font-semibold text-amber-300">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>تعذر عرض المخطط بالصيغة المرئية، إليك نص المخطط المنظّم:</span>
-        </div>
-        <pre
-          dir="auto"
-          className="p-4 text-xs sm:text-sm font-mono text-slate-200 overflow-x-auto leading-relaxed whitespace-pre-wrap"
-        >
-          <code>{rawCode}</code>
-        </pre>
-      </div>
-    );
+    return null;
   }
 
   return (

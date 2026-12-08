@@ -73,6 +73,7 @@ import {
 } from './aiClient.ts';
 import {
   extractReferencedSourceIdsFromMarkdown,
+  parseDiagramBlock,
   parseVisualDiagramSpec,
 } from './visualMarkers.ts';
 
@@ -1714,6 +1715,35 @@ test('sanitizeStrictArabicOutput protects ```diagram JSON structure while stripp
   assert.equal(parsedAfterClean.nodes[0].subtitle, 'يرفع نائب فاعل مرفوع');
   assert.equal(parsedAfterClean.nodes[0].badge, 'قاعدة');
 });
+
+test('parseDiagramBlock handles separate flowchart node+edge declarations, numeric IDs, multiline labels, and line fallbacks', () => {
+  const separateDeclarations = parseDiagramBlock([
+    'flowchart TD',
+    '  n1["الجذر الرئيسي<br/>مفهوم أول<br/>تفصيل إضافي"]',
+    '  n2["الفرع الأول<br/>شرح فرعي"]',
+    '  n3["الفرع الثاني<br/>مثال عملي"]',
+    '  n1 --> n2',
+    '  n1 --> n3',
+  ].join('\n'));
+  assert.ok(separateDeclarations);
+  assert.equal(separateDeclarations.title, 'الجذر الرئيسي');
+  assert.equal(separateDeclarations.nodes.length, 3);
+  assert.equal(separateDeclarations.nodes[0].parentId, null);
+  assert.equal(separateDeclarations.nodes[0].subtitle, 'مفهوم أول\nتفصيل إضافي');
+  assert.equal(separateDeclarations.nodes[1].parentId, 'n1');
+  assert.equal(separateDeclarations.nodes[2].parentId, 'n1');
+
+  const bulletFallback = parseDiagramBlock([
+    'flowchart TD',
+    '- الفكرة الأساسية للدرس',
+    '- النقطة الفرعية الأولى',
+    '- النقطة الفرعية الثانية',
+  ].join('\n'));
+  assert.ok(bulletFallback);
+  assert.equal(bulletFallback.nodes.length, 3);
+  assert.equal(bulletFallback.title, 'الفكرة الأساسية للدرس');
+});
+
 
 
 
