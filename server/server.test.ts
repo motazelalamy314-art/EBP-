@@ -127,6 +127,12 @@ test('All /api/* routes return application/json before HTML fallback and unknown
     assert.equal(imgSearchBadMethod.status, 405);
     assert.match(imgSearchBadMethod.headers.get('content-type') || '', /application\/json/i);
 
+    const wikiImageMissingQ = await fetch(`${baseUrl}/api/wiki-image`);
+    assert.equal(wikiImageMissingQ.status, 400);
+    assert.match(wikiImageMissingQ.headers.get('content-type') || '', /application\/json/i);
+    const wikiImageMissingQJson = (await wikiImageMissingQ.json()) as { ok?: boolean };
+    assert.equal(wikiImageMissingQJson.ok, false);
+
     const unknownGet = await fetch(`${baseUrl}/api/unknown-endpoint`);
     assert.equal(unknownGet.status, 404);
     assert.match(unknownGet.headers.get('content-type') || '', /application\/json/i);

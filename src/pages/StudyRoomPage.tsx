@@ -78,6 +78,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const [lessonWarning, setLessonWarning] = useState<string>('');
   const [specificPartWarning, setSpecificPartWarning] = useState<string>('');
   const [responseText, setResponseText] = useState<string>('');
+  const [responseSubject, setResponseSubject] = useState<{
+    id: SubjectId;
+    nameAr: string;
+  } | null>(null);
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
   const branchSelectRef = useRef<HTMLSelectElement | null>(null);
   const lessonSelectRef = useRef<HTMLSelectElement | null>(null);
@@ -293,6 +297,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
     setIsLoading(true);
     setResponseText('');
+    setResponseSubject(null);
     setQuizQuestions([]);
     setUserAnswers({});
     setQuizSubmitted(false);
@@ -360,8 +365,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           throw new Error('لم يتم استلام أسئلة من الذكاء الاصطناعي. حاول مرة أخرى.');
         }
         setQuizQuestions(qs);
+        setResponseSubject({ id: selectedSubjectId, nameAr: currentSubjectDisplay });
         setResponseText(formatQuizBankToMarkdown(currentSubjectDisplay, topicDisplay, qs));
       } else {
+        setResponseSubject({ id: selectedSubjectId, nameAr: currentSubjectDisplay });
         setResponseText(result.text);
       }
     } catch (err) {
@@ -1015,8 +1022,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             <MarkdownRenderer
               content={responseText}
               sources={state.sources}
-              subjectId={selectedSubjectId}
-              subjectNameAr={currentSubjectDisplay}
+              subjectId={responseSubject?.id ?? selectedSubjectId}
+              subjectNameAr={responseSubject?.nameAr ?? currentSubjectDisplay}
             />
           )}
 
@@ -1074,8 +1081,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 <MarkdownRenderer
                   content={responseText}
                   sources={state.sources}
-                  subjectId={selectedSubjectId}
-                  subjectNameAr={currentSubjectDisplay}
+                  subjectId={responseSubject?.id ?? selectedSubjectId}
+                  subjectNameAr={responseSubject?.nameAr ?? currentSubjectDisplay}
                 />
               ) : (
                 <div className="space-y-4">

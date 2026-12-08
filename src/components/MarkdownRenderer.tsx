@@ -629,7 +629,7 @@ const WebImageVisualCard: React.FC<{ directive: WebImageDirective }> = ({ direct
 
     const fetchImage = async () => {
       try {
-        const resp = await fetch(`/api/search-images?q=${encodeURIComponent(cleanQuery)}`);
+        const resp = await fetch(`/api/wiki-image?q=${encodeURIComponent(cleanQuery)}`);
         if (!resp.ok) {
           throw new Error(`HTTP ${resp.status}`);
         }

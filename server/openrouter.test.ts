@@ -595,7 +595,10 @@ test('buildOpenRouterPayload injects structured ```diagram JSON rules (banning m
   assert.ok(sysStrict.includes('```diagram'));
   assert.ok(sysStrict.includes('"parentId": null'));
   assert.ok(sysStrict.includes('يُمنع تماماً استخدام صيغة mermaid'));
+  assert.ok(sysStrict.includes('Muhammad Ali of Egypt'));
+  assert.ok(sysStrict.includes('Battle of Ain Jalut'));
   assert.ok(sysStrict.includes('Rosetta Stone'));
+  assert.ok(sysStrict.includes('Suez Canal'));
   assert.ok(sysStrict.includes('علاقات المجاز المرسل وأمثلتها'));
   assert.equal(sysStrict.includes('Averroes'), false);
 
@@ -615,8 +618,10 @@ test('buildOpenRouterPayload injects structured ```diagram JSON rules (banning m
 });
 
 test('buildOpenRouterPayload excludes exam, quiz, Q&A, and script prompts from mandatory visual aids rule', () => {
-  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('مخططين (2) تفصيليين على الأقل'));
+  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('1–2 مخطط تفصيلي على الأقل'));
   assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('[[WEB_IMAGE:'));
+  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('Muhammad Ali of Egypt'));
+  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('Suez Canal'));
 
   for (const modeMarker of [
     'وضع الشرح: "امتحان"',
@@ -633,7 +638,7 @@ test('buildOpenRouterPayload excludes exam, quiz, Q&A, and script prompts from m
     });
     const sys = String(payload.messages[0].content);
     assert.equal(sys.includes(VISUAL_DIAGRAM_SYSTEM_RULE), false);
-    assert.equal(sys.includes('مخططين (2) تفصيليين على الأقل'), false);
+    assert.equal(sys.includes('1–2 مخطط تفصيلي على الأقل'), false);
   }
 });
 

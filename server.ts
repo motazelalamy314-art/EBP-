@@ -433,6 +433,17 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       });
     });
 
+  apiRouter
+    .route('/wiki-image')
+    .get(handleSearchImages)
+    .post(handleSearchImages)
+    .all((_req: Request, res: Response) => {
+      res.status(405).json({
+        ok: false,
+        error: 'طريقة الطلب غير مدعومة. استخدم GET أو POST.',
+      });
+    });
+
   // Fallback 404 JSON handler for any unmatched /api/* route
   apiRouter.use((_req: Request, res: Response) => {
     res.status(404).json({ ok: false, error: 'نقطة نهاية API غير موجودة.' });

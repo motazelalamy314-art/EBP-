@@ -16,6 +16,7 @@ export interface TeacherChatMessage {
   role: 'user' | 'model';
   content: string;
   createdAt: string;
+  subjectId?: SubjectId | 'general';
   subjectLabel?: string;
   lessonLabel?: string;
   executedTools?: Array<{

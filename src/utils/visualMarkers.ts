@@ -749,9 +749,13 @@ export function isWebImageForbiddenSubject(
     .replace(/[أإآ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
     .toLowerCase();
   if (!normalized) return false;
-  return /عربي|نحو|بلاغه|ادب|نصوص|فلسف|منطق|تربيه دينيه|دين|قران|حديث|arabic|philosophy|logic|relig/.test(
+  if (/^(?:ال)?دين(?:\s+(?:الاسلامي|المسيحي))?$/.test(normalized)) {
+    return true;
+  }
+  return /(?:^|[\s،.\-_/()«»])(?:و)?(?:ال)?(?:لغه\s+عربيه|عربي|نحو|بلاغه|ادب|نصوص|فلسف|منطق|تربيه\s+(?:ال)?دينيه|دين\s+(?:الاسلامي|المسيحي)|قران|حديث|arabic|philosophy|logic|relig)/.test(
     normalized
   );
 }

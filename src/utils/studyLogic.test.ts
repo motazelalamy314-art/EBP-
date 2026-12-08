@@ -1598,13 +1598,16 @@ test('extractSourcePageTextExcerpt & buildPdfTitleKey handle --- [صفحة N] --
   );
 });
 
-test('[[WEB_IMAGE]] is strictly banned in Arabic, Philosophy & Logic, and Religion while allowed in Science and History', () => {
+test('[[WEB_IMAGE]] is strictly banned in Arabic, Philosophy & Logic, and Religion while enabled in History, Science, and Teacher Chat', () => {
   assert.equal(isWebImageForbiddenSubject('اللغة العربية', 'arabic'), true);
   assert.equal(isWebImageForbiddenSubject('الفلسفة والمنطق', 'philosophy'), true);
   assert.equal(isWebImageForbiddenSubject('التربية الدينية', 'religion'), true);
   assert.equal(isWebImageForbiddenSubject('البلاغة والنحو', 'general'), true);
 
   assert.equal(isWebImageForbiddenSubject('التاريخ', 'history'), false);
+  assert.equal(isWebImageForbiddenSubject('تاريخ صلاح الدين الأيوبي', 'general'), false);
+  assert.equal(isWebImageForbiddenSubject('الديناميكا', 'general'), false);
+  assert.equal(isWebImageForbiddenSubject('المدينة المنورة', 'general'), false);
   assert.equal(isWebImageForbiddenSubject('العلوم المتكاملة', 'science'), false);
 
   const arabicPrompt = buildVisualAndCitationInstructions({
@@ -1615,6 +1618,7 @@ test('[[WEB_IMAGE]] is strictly banned in Arabic, Philosophy & Logic, and Religi
     includeWebImages: true,
   });
   assert.ok(arabicPrompt.includes('```diagram'));
+  assert.ok(arabicPrompt.includes('1–2 مخطط تفصيلي'));
   assert.ok(arabicPrompt.includes('"parentId": null'));
   assert.ok(arabicPrompt.includes('علاقات المجاز المرسل وأمثلتها'));
   assert.ok(arabicPrompt.includes('الفرق بين المجاز المرسل والاستعارة'));
@@ -1628,8 +1632,25 @@ test('[[WEB_IMAGE]] is strictly banned in Arabic, Philosophy & Logic, and Religi
     subjectNameAr: 'التاريخ',
     includeDiagrams: true,
     includeWebImages: true,
+    isTeacherChat: true,
   });
+  assert.ok(historyPrompt.includes('1–2 مخطط تفصيلي'));
+  assert.ok(historyPrompt.includes('[[WEB_IMAGE: Muhammad Ali of Egypt | محمد علي باشا]]'));
+  assert.ok(historyPrompt.includes('[[WEB_IMAGE: Battle of Ain Jalut | معركة عين جالوت]]'));
   assert.ok(historyPrompt.includes('[[WEB_IMAGE: Rosetta Stone | حجر رشيد]]'));
+  assert.ok(historyPrompt.includes('[[WEB_IMAGE: Suez Canal | قناة السويس]]'));
+
+  const philosophyChatPrompt = buildVisualAndCitationInstructions({
+    strictArabic: true,
+    subjectId: 'philosophy',
+    subjectNameAr: 'الفلسفة والمنطق',
+    includeDiagrams: true,
+    includeWebImages: true,
+    isTeacherChat: true,
+  });
+  assert.ok(philosophyChatPrompt.includes('1–2 مخطط تفصيلي'));
+  assert.ok(philosophyChatPrompt.includes('حظر تام على الصور الخارجية'));
+  assert.equal(philosophyChatPrompt.includes('Muhammad Ali of Egypt'), false);
 
   const stripped = stripWebImageDirectives(
     'شرح المجاز المرسل:\n[[WEB_IMAGE: Eye | العين]]\nأرسل القائد عينه.\n[[SOURCE_PAGE: src_1 | 14 | جدول العلاقات]]'

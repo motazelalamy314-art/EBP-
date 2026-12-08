@@ -207,6 +207,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
       role: 'user',
       content: cleanText,
       createdAt: new Date().toISOString(),
+      subjectId: selectedSubjectId,
       subjectLabel: selectedSubjectDisplay,
       lessonLabel: selectedLessonTitle || selectedBranchTitle || undefined,
     };
@@ -271,6 +272,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         role: 'model',
         content: replyText,
         createdAt: new Date().toISOString(),
+        subjectId: selectedSubjectId,
         subjectLabel: selectedSubjectDisplay,
         lessonLabel: selectedLessonTitle || selectedBranchTitle || undefined,
         executedTools: executedTools.length > 0 ? executedTools : undefined,
@@ -603,8 +605,10 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
                         <MarkdownRenderer
                           content={msg.content}
                           sources={state.sources}
-                          subjectId={selectedSubjectId}
-                          subjectNameAr={selectedSubjectDisplay}
+                          subjectId={
+                            msg.subjectId ?? (msg.subjectLabel ? undefined : selectedSubjectId)
+                          }
+                          subjectNameAr={msg.subjectLabel || selectedSubjectDisplay}
                         />
                       </div>
                     )}
