@@ -36,7 +36,12 @@ import {
   isSafeSourceImageDataUrl,
   type MatchedSourceImage,
 } from './sourceLookup';
-import { extractPdfPageNumbersFromContent } from './visualMarkers';
+import {
+  extractPdfPageNumbersFromContent,
+  isWebImageForbiddenSubject,
+  stripWebImageDirectives,
+} from './visualMarkers';
+export { isWebImageForbiddenSubject, stripWebImageDirectives };
 import {
   USER_EVENTS_PROMPT_HEADER,
   formatUserEventsForPrompt,
@@ -227,38 +232,26 @@ function enforceEgyptianDialectSystemPrompt(
   return appendUserEventsToSystemPrompt(clean, false);
 }
 
-const WEB_IMAGE_FORBIDDEN_SUBJECT_IDS = new Set<SubjectId>([
-  'arabic',
-  'philosophy',
-  'religion',
-]);
+export const ARABIC_GRAMMAR_ACCURACY_RULE = [
+  '### قواعد الدقة الصارمة في اللغة العربية والنحو والالتزام بمصادر الطالب:',
+  '- استند في جميع التعريفات النحوية، وشروط الإعمال، والأمثلة، والإعراب حصرياً على مصادر الطالب المرفوعة والنشطة متى توفرت، وممنوع تماماً اختراع أمثلة ركيكة أو غير صحيحة نحوياً.',
+  '- راجع الصيغ الصرفية للمشتقات والوظيفة الإعرابية للمعمول مرتين قبل الكتابة:',
+  '  * **اسم الفاعل**: يُشتق من الفعل المبني للمعلوم (ثلاثي على وزن «فاعل» أو غير ثلاثي بميم مضمومة وكسر ما قبل الآخر) ويرفع **فاعلاً** (وقد ينصب مفعولاً به إذا كان فعله متعدياً).',
+  '  * **اسم المفعول**: يُشتق من الفعل **المبني للمجهول** (ثلاثي على وزن «مفعول» أو غير ثلاثي بميم مضمومة وفتح ما قبل الآخر) ويرفع **نائب فاعل مرفوع** دائماً (ولا يرفع فاعلاً!).',
+  '  * تحقق بدقة من **شروط الإعمال** (المقترن بـ «ال» يعمل مطلقاً بلا شروط، والمجرد من «ال» يعمل بشرطين: أن يدل على الحال أو الاستقبال، وأن يعتمد على نفي أو استفهام أو مبتدأ أو موصوف أو نداء).',
+].join('\n');
 
-export function isWebImageForbiddenSubject(
+export function isArabicSubjectContext(
   subjectNameAr?: string,
-  subjectId?: SubjectId | 'general'
+  subjectId?: SubjectId | 'general',
+  ...hints: Array<string | undefined>
 ): boolean {
-  if (subjectId && subjectId !== 'general') {
-    return WEB_IMAGE_FORBIDDEN_SUBJECT_IDS.has(subjectId);
-  }
-  const normalized = (subjectNameAr || '')
-    .trim()
-    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
-    .replace(/[أإآ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .toLowerCase();
-  if (!normalized) return false;
-  return /عربي|نحو|بلاغه|ادب|نصوص|فلسف|منطق|تربيه دينيه|دين|قران|حديث|arabic|philosophy|logic|relig/.test(
-    normalized
+  if (subjectId === 'arabic') return true;
+  if (subjectId && subjectId !== 'general') return false;
+  const joined = [subjectNameAr || '', ...hints].join(' ');
+  return /اللغة العربية|لغة عربية|النحو|البلاغة|الأدب|النصوص|اسم الفاعل|اسم المفعول|صيغ المبالغة|المجاز المرسل/i.test(
+    joined
   );
-}
-
-export function stripWebImageDirectives(rawText: string): string {
-  if (!rawText || typeof rawText !== 'string') return '';
-  return rawText
-    .replace(/\[\[?\s*WEB_IMAGE\s*:[^\]\n]+\]\]?/gi, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
 }
 
 export function buildVisualAndCitationInstructions(params: {
@@ -1177,6 +1170,13 @@ export async function generateStudyContent(params: {
     .filter((d): d is string => Boolean(d));
 
   const webImageForbidden = isWebImageForbiddenSubject(subjectNameAr, subjectId);
+  const arabicSubjectActive = isArabicSubjectContext(
+    subjectNameAr,
+    subjectId,
+    branchTitle,
+    lessonTitle,
+    userQuery
+  );
   const useVisualExplanationAids = isVisualExplanationMode(modeId);
   const visualCitationBlock = useVisualExplanationAids
     ? buildVisualAndCitationInstructions({
@@ -1189,9 +1189,17 @@ export async function generateStudyContent(params: {
         isTeacherChat: false,
       })
     : '';
-  const augmentedSystemInstruction = visualCitationBlock
-    ? `${systemInstruction.trim()}\n\n${visualCitationBlock}`
-    : systemInstruction;
+  const systemParts = [systemInstruction.trim()];
+  if (
+    arabicSubjectActive &&
+    !systemInstruction.includes(ARABIC_GRAMMAR_ACCURACY_RULE)
+  ) {
+    systemParts.push(ARABIC_GRAMMAR_ACCURACY_RULE);
+  }
+  if (visualCitationBlock) {
+    systemParts.push(visualCitationBlock);
+  }
+  const augmentedSystemInstruction = systemParts.filter(Boolean).join('\n\n');
 
   const finalizeStudyText = (raw: string): string => {
     const scripted = modeId === 'script' ? sanitizeSpokenScript(raw) : raw;
@@ -2347,6 +2355,12 @@ export async function sendTeacherChatTurn(params: {
     isStrictArabicSubject(subjectNameAr, subjectId) ||
     isStrictArabicPrompt(baseSystemInstruction);
   const webImageForbidden = isWebImageForbiddenSubject(subjectNameAr, subjectId);
+  const arabicSubjectActive = isArabicSubjectContext(
+    subjectNameAr,
+    subjectId,
+    branchTitle,
+    lessonTitle
+  );
   const visualCitationBlock = buildVisualAndCitationInstructions({
     activeSources,
     strictArabic,
@@ -2356,9 +2370,17 @@ export async function sendTeacherChatTurn(params: {
     includeWebImages: !webImageForbidden,
     isTeacherChat: true,
   });
-  const effectiveSystemInstruction = visualCitationBlock
-    ? `${baseSystemInstruction}\n\n${visualCitationBlock}`
-    : baseSystemInstruction;
+  const teacherSysParts = [baseSystemInstruction];
+  if (
+    arabicSubjectActive &&
+    !baseSystemInstruction.includes(ARABIC_GRAMMAR_ACCURACY_RULE)
+  ) {
+    teacherSysParts.push(ARABIC_GRAMMAR_ACCURACY_RULE);
+  }
+  if (visualCitationBlock) {
+    teacherSysParts.push(visualCitationBlock);
+  }
+  const effectiveSystemInstruction = teacherSysParts.filter(Boolean).join('\n\n');
 
   const lastUserIdx = turns.reduce(
     (acc, t, idx) => (t.role === 'user' ? idx : acc),
@@ -2643,16 +2665,32 @@ export async function solveHomeworkMultimodal(params: {
     isTeacherChat: false,
   });
 
-  const effectiveSystemInstruction = citationBlock
-    ? `${promptPlan.systemInstruction}\n\n${citationBlock}`
-    : promptPlan.systemInstruction;
+  const snapWebImageForbidden = isWebImageForbiddenSubject(subjectNameAr, subjectId);
+  const snapArabicActive = isArabicSubjectContext(
+    subjectNameAr,
+    subjectId,
+    latestUserQuestion
+  );
+
+  const snapSysParts = [promptPlan.systemInstruction];
+  if (
+    snapArabicActive &&
+    !promptPlan.systemInstruction.includes(ARABIC_GRAMMAR_ACCURACY_RULE)
+  ) {
+    snapSysParts.push(ARABIC_GRAMMAR_ACCURACY_RULE);
+  }
+  if (citationBlock) {
+    snapSysParts.push(citationBlock);
+  }
+  const effectiveSystemInstruction = snapSysParts.filter(Boolean).join('\n\n');
 
   const finalizeSnapText = (raw: string): string => {
     const clean = (raw || '').trim();
     if (!clean) return '';
-    return promptPlan.strictArabic
+    const sanitized = promptPlan.strictArabic
       ? sanitizeStrictArabicOutput(clean)
       : sanitizeForeignTokenizerGlitches(clean);
+    return snapWebImageForbidden ? stripWebImageDirectives(sanitized) : sanitized;
   };
 
   const toOpenAiParts = (msg: SnapSolveMessage): string | Array<Record<string, unknown>> => {

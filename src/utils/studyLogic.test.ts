@@ -65,10 +65,13 @@ import {
   searchYouTubeVideosFromApi,
 } from './sourceLookup.ts';
 import {
+  ARABIC_GRAMMAR_ACCURACY_RULE,
   buildVisualAndCitationInstructions,
+  isArabicSubjectContext,
   isWebImageForbiddenSubject,
   stripWebImageDirectives,
 } from './aiClient.ts';
+import { extractReferencedSourceIdsFromMarkdown } from './visualMarkers.ts';
 
 test('zero-start state initializes with 9 official subjects and 0 metrics/branches/lessons', () => {
   const state = createInitialState();
@@ -1629,6 +1632,24 @@ test('[[WEB_IMAGE]] is strictly banned in Arabic, Philosophy & Logic, and Religi
   assert.ok(stripped.includes('أرسل القائد عينه.'));
   assert.ok(stripped.includes('[[SOURCE_PAGE: src_1 | 14 | جدول العلاقات]]'));
 });
+
+test('Arabic grammar accuracy rule and visual source extraction work accurately', () => {
+  assert.equal(isArabicSubjectContext('اللغة العربية', 'arabic'), true);
+  assert.equal(isArabicSubjectContext('النحو', 'general', 'إعمال اسم المفعول'), true);
+  assert.equal(isArabicSubjectContext('التاريخ', 'history'), false);
+
+  assert.ok(ARABIC_GRAMMAR_ACCURACY_RULE.includes('اسم الفاعل'));
+  assert.ok(ARABIC_GRAMMAR_ACCURACY_RULE.includes('اسم المفعول'));
+  assert.ok(ARABIC_GRAMMAR_ACCURACY_RULE.includes('المبني للمجهول'));
+  assert.ok(ARABIC_GRAMMAR_ACCURACY_RULE.includes('نائب فاعل مرفوع'));
+  assert.ok(ARABIC_GRAMMAR_ACCURACY_RULE.includes('شروط الإعمال'));
+
+  const ids = extractReferencedSourceIdsFromMarkdown(
+    'راجع صفحة الكتاب:\n[[SOURCE_PAGE: src_ar_1 | 5 | جدول المشتقات]]\n[[WEB_IMAGE: Averroes | ابن رشد]]'
+  );
+  assert.deepEqual(ids, ['src_ar_1']);
+});
+
 
 
 

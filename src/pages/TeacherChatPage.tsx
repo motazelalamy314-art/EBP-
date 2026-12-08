@@ -600,7 +600,12 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
                             ))}
                           </div>
                         )}
-                        <MarkdownRenderer content={msg.content} sources={state.sources} />
+                        <MarkdownRenderer
+                          content={msg.content}
+                          sources={state.sources}
+                          subjectId={selectedSubjectId}
+                          subjectNameAr={selectedSubjectDisplay}
+                        />
                       </div>
                     )}
                   </div>

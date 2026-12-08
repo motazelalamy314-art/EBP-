@@ -10,6 +10,12 @@ export const OPENROUTER_DEFAULT_MODELS = [
   'google/gemma-3-27b-it',
 ] as const;
 
+export const OPENROUTER_ARABIC_PRIORITY_MODELS = [
+  'google/gemini-2.5-flash',
+  'qwen/qwen-2.5-72b-instruct',
+  'google/gemma-3-27b-it',
+] as const;
+
 export const OPENROUTER_VISION_MODELS = [
   'google/gemini-2.5-flash',
   'mistralai/mistral-small-2603',
@@ -30,6 +36,9 @@ export const EGYPTIAN_ARABIC_SYSTEM_RULE =
 
 export const STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE =
   'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام اللغة العربية الفصحى، وممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية أو صينية أو روسية أو أي رموز أجنبية حتى عند الاقتباس من المصادر أو المواقع أو الصور المرفقة.';
+
+export const ARABIC_NAHW_ACCURACY_SYSTEM_RULE =
+  'قواعد الدقة الصارمة في اللغة العربية والنحو والالتزام بمصادر الطالب: (1) استند في جميع التعريفات، وشروط الإعمال، والأمثلة، والإعراب حصرياً على مصادر الطالب المرفوعة والنشطة متى توفرت، وممنوع تماماً اختراع أمثلة ركيكة أو غير صحيحة نحوياً. (2) راجع الصيغة الصرفية للمشتقات والوظيفة الإعرابية للمعمول مرتين قبل الكتابة: فرّق بدقة بين اسم الفاعل (المشتق من الفعل المبني للمعلوم والذي يرفع فاعلاً وقد ينصب مفعولاً به) وبين اسم المفعول (المشتق من الفعل المبني للمجهول والذي يرفع نائب فاعل مرفوع دائماً)، وتحقق من شروط الإعمال (المقترن بـ «ال» يعمل مطلقاً بلا شروط، والمجرد من «ال» يعمل بشرط الدلالة على الحال أو الاستقبال والاعتماد على نفي أو استفهام أو مبتدأ أو موصوف أو نداء).';
 
 export const MERMAID_DIAGRAM_SYSTEM_RULE = "عند شرح أي درس أو مفهوم تعليمي (باستثناء أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة)، يجب أن يتضمن الشرح وسيلتين بصريتين على الأقل: في مواد اللغة العربية (النحو، البلاغة، الأدب، النصوص) والفلسفة والمنطق والتربية الدينية التزم حصرياً بـ مخططين (2) تفصيليين بصيغة ```mermaid (flowchart TD أو flowchart LR، مثل «علاقات المجاز المرسل وأمثلتها» و«الفرق بين المجاز المرسل والاستعارة»)، ويُمنع منعاً باتاً ونهائياً استخدام [[WEB_IMAGE: ...]] أو صور ويكيبيديا في هذه المواد الثلاث حتى مع الألفاظ الحسية أو المجازية مثل «العين»؛ أما في العلوم المتكاملة والتاريخ والجغرافيا فقط فيمكن استخدام مخططين ```mermaid أو مخطط ```mermaid + صورة موثقة عبر [[WEB_IMAGE: Exact Wikipedia Entity | وصف الصورة بالعربية]] أو صورتين للكيانات المادية الملموسة فقط (مثل [[WEB_IMAGE: Caridea | الجمبري]] أو [[WEB_IMAGE: Rosetta Stone | حجر رشيد]]). عند إنشاء أي مخطط، استخدم حصرياً كتلة ```mermaid بصيغة flowchart TD أو flowchart LR فقط، ويُمنع تماماً استخدام صيغة mindmap أو كتابة كود <svg> خام. يجب أن يحتوي كل مربع على تفاصيل الدرس الكاملة في أسطر منفصلة باستخدام <br/> (مثال: A[\"الموقف الفلسفي<br/>النظرة العامة للشخص تجاه ما يثير تفكيره\"] --> B[\"العصر اليوناني<br/>سقراط: مبدأ اعرف نفسك\"]). ويُمنع تماماً استخدام [[WEB_IMAGE: ...]] للمفاهيم المجردة أو المجموعات العامة (مثل \"people thinking\" أو \"philosophy\").";
 
@@ -319,6 +328,26 @@ export function applyEgyptianArabicSystemRule(
   });
 }
 
+export function isArabicLanguageSubjectRequest(
+  messages: OpenRouterMessage[]
+): boolean {
+  const combined = messages
+    .map((m) => {
+      if (typeof m.content === 'string') return m.content;
+      if (Array.isArray(m.content)) {
+        return m.content
+          .map((p) => (p && p.type === 'text' ? p.text : ''))
+          .join(' ');
+      }
+      return '';
+    })
+    .join('\n');
+
+  return /اللغة العربية|المادة المختارة:\s*اللغة العربية|المادة:\s*اللغة العربية|فرع:\s*النحو|درس:\s*النحو|مادة اللغة العربية|\bالنحو\b|اسم الفاعل|اسم المفعول|صيغ المبالغة|المجاز المرسل|شروط الإعمال|نائب فاعل/i.test(
+    combined
+  );
+}
+
 export function buildOpenRouterPayload(params: {
   messages: OpenRouterMessage[];
   model?: string;
@@ -335,15 +364,6 @@ export function buildOpenRouterPayload(params: {
     rawRequested.length > 120
       ? ''
       : rawRequested;
-  const baseModels =
-    params.modelsOverride && params.modelsOverride.length > 0
-      ? [...params.modelsOverride]
-      : [...OPENROUTER_DEFAULT_MODELS];
-
-  const mergedModels = cleanRequested
-    ? [cleanRequested, ...baseModels.filter((m) => m !== cleanRequested)]
-    : baseModels;
-  const models = mergedModels.slice(0, OPENROUTER_MAX_MODELS);
 
   const temperature =
     typeof params.temperature === 'number' && Number.isFinite(params.temperature)
@@ -364,11 +384,39 @@ export function buildOpenRouterPayload(params: {
       typeof m.content === 'string' &&
       (m.content.includes('محرك OCR') || m.content.includes('محرك القراءة الضوئية'))
   );
+  const isArabicRequest =
+    !isOcrRequest &&
+    !isTinyCompletion &&
+    isArabicLanguageSubjectRequest(normalizedMessages);
+
+  const baseModels =
+    params.modelsOverride && params.modelsOverride.length > 0
+      ? [...params.modelsOverride]
+      : isArabicRequest
+        ? [...OPENROUTER_ARABIC_PRIORITY_MODELS]
+        : [...OPENROUTER_DEFAULT_MODELS];
+
+  const isSmallerFallbackModel =
+    cleanRequested === 'mistralai/mistral-small-2603' ||
+    cleanRequested === 'google/gemma-3-27b-it';
+
+  const mergedModels =
+    cleanRequested && !(isArabicRequest && isSmallerFallbackModel)
+      ? [cleanRequested, ...baseModels.filter((m) => m !== cleanRequested)]
+      : baseModels;
+  const models = mergedModels.slice(0, OPENROUTER_MAX_MODELS);
+
   const alreadyHasMermaidRule = normalizedMessages.some(
     (m) =>
       m.role === 'system' &&
       typeof m.content === 'string' &&
       m.content.includes('```mermaid')
+  );
+  const alreadyHasNahwRule = normalizedMessages.some(
+    (m) =>
+      m.role === 'system' &&
+      typeof m.content === 'string' &&
+      m.content.includes('نائب فاعل مرفوع')
   );
   const isExamQuizQaOrScript = normalizedMessages.some(
     (m) =>
@@ -378,26 +426,37 @@ export function buildOpenRouterPayload(params: {
   );
   const strictArabicActive = hasStrictArabicSystemDirective(normalizedMessages);
 
-  const finalMessages =
-    hasExplicitSystem &&
-    !params.jsonMode &&
-    !isTinyCompletion &&
-    !isOcrRequest &&
-    !isExamQuizQaOrScript &&
-    !alreadyHasMermaidRule
-      ? normalizedMessages.map((m, idx) =>
-          idx === 0 && m.role === 'system' && typeof m.content === 'string'
-            ? {
-                ...m,
-                content: `${m.content}\n\n${
-                  strictArabicActive
-                    ? MERMAID_STRICT_ARABIC_DIAGRAM_RULE
-                    : MERMAID_DIAGRAM_SYSTEM_RULE
-                }`,
-              }
-            : m
-        )
-      : normalizedMessages;
+  const finalMessages = normalizedMessages.map((m, idx) => {
+    if (idx !== 0 || m.role !== 'system' || typeof m.content !== 'string') {
+      return m;
+    }
+    let nextContent = m.content;
+    if (
+      hasExplicitSystem &&
+      isArabicRequest &&
+      !params.jsonMode &&
+      !isTinyCompletion &&
+      !isOcrRequest &&
+      !alreadyHasNahwRule
+    ) {
+      nextContent = `${nextContent}\n\n${ARABIC_NAHW_ACCURACY_SYSTEM_RULE}`;
+    }
+    if (
+      hasExplicitSystem &&
+      !params.jsonMode &&
+      !isTinyCompletion &&
+      !isOcrRequest &&
+      !isExamQuizQaOrScript &&
+      !alreadyHasMermaidRule
+    ) {
+      nextContent = `${nextContent}\n\n${
+        strictArabicActive
+          ? MERMAID_STRICT_ARABIC_DIAGRAM_RULE
+          : MERMAID_DIAGRAM_SYSTEM_RULE
+      }`;
+    }
+    return nextContent === m.content ? m : { ...m, content: nextContent };
+  });
 
   const payload: OpenRouterRequestPayload = {
     model: models[0],

@@ -18,17 +18,20 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { SourceItem } from '../types/study';
+import type { SourceItem, SubjectId } from '../types/study';
 import {
   extractSourcePageTextExcerpt,
   renderPdfPageAsImage,
 } from '../utils/pdfExtractor';
 import {
+  extractReferencedSourceIdsFromMarkdown,
+  isWebImageForbiddenSubject,
   normalizeMermaidSyntax,
   normalizeSvgCodeBlocksInMarkdown,
   parseSvgDimensions,
   sanitizeSvgMarkup,
   splitMarkdownWithVisualMarkers,
+  stripWebImageDirectives,
   type SourcePageCitation,
   type WebImageDirective,
 } from '../utils/visualMarkers';
@@ -39,6 +42,8 @@ interface MarkdownRendererProps {
   content: string;
   className?: string;
   sources?: SourceItem[];
+  subjectId?: SubjectId | 'general';
+  subjectNameAr?: string;
 }
 
 let mermaidInitialized = false;
@@ -46,6 +51,7 @@ function ensureMermaidInitialized() {
   if (mermaidInitialized) return;
   mermaid.initialize({
     startOnLoad: false,
+    suppressErrorRendering: true,
     theme: 'base',
     securityLevel: 'loose',
     themeVariables: {
@@ -62,6 +68,22 @@ function ensureMermaidInitialized() {
     },
   });
   mermaidInitialized = true;
+}
+
+function cleanupMermaidArtifacts(diagramId?: string) {
+  if (typeof document === 'undefined') return;
+  if (diagramId) {
+    document.getElementById(`d${diagramId}`)?.remove();
+    const strayEl = document.getElementById(diagramId);
+    if (strayEl && strayEl.parentElement === document.body) {
+      strayEl.remove();
+    }
+  }
+  document
+    .querySelectorAll(
+      'body > svg[id^="dmermaid"], body > svg[id^="dmeridian_mmd_"], body > div[id^="dmermaid"], body > div[id^="dmeridian_mmd_"], body > svg[aria-roledescription="error"]'
+    )
+    .forEach((el) => el.remove());
 }
 
 const SVG_ATTR_TO_REACT_PROP: Record<string, string> = {
@@ -901,13 +923,23 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
         return;
       }
 
+      mermaidRenderCounter += 1;
+      const safeId = `meridian_mmd_${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}_${mermaidRenderCounter}`;
+
       try {
         ensureMermaidInitialized();
-        mermaidRenderCounter += 1;
-        const safeId = `meridian_mmd_${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}_${mermaidRenderCounter}`;
         const { svg, bindFunctions } = await mermaid.render(safeId, normalizedCode);
 
         if (cancelled) return;
+
+        if (
+          !svg ||
+          /aria-roledescription\s*=\s*["']error["']/i.test(svg) ||
+          /Syntax error in text/i.test(svg) ||
+          /class\s*=\s*["'][^"']*error-icon/i.test(svg)
+        ) {
+          throw new Error('تعذر رسم المخطط التوضيحي تلقائياً.');
+        }
 
         const parser = new DOMParser();
         const doc = parser.parseFromString(svg, 'image/svg+xml');
@@ -935,12 +967,15 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
         setRenderedSvgEl(imported);
         setIsRendering(false);
       } catch (err) {
+        cleanupMermaidArtifacts(safeId);
         if (!cancelled) {
           setRenderError(
             err instanceof Error ? err.message : 'تعذر رسم المخطط التوضيحي تلقائياً.'
           );
           setIsRendering(false);
         }
+      } finally {
+        cleanupMermaidArtifacts(safeId);
       }
     };
 
@@ -1192,11 +1227,34 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content,
   className = '',
   sources = [],
+  subjectId,
+  subjectNameAr,
 }) => {
+  const isWebImagesBlocked = useMemo(() => {
+    if (subjectId || subjectNameAr) {
+      return isWebImageForbiddenSubject(subjectNameAr, subjectId);
+    }
+    const referencedIds = extractReferencedSourceIdsFromMarkdown(content || '');
+    if (referencedIds.length === 0) return false;
+    const allSources =
+      sources.length > 0 ? sources : readSourcesFromLocalStorage();
+    const matchedSubjects = referencedIds
+      .map((id) => allSources.find((s) => s.id === id)?.subjectId)
+      .filter((sId): sId is SubjectId => Boolean(sId));
+    if (matchedSubjects.length === 0) return false;
+    return matchedSubjects.every((sId) => isWebImageForbiddenSubject(undefined, sId));
+  }, [subjectId, subjectNameAr, content, sources]);
+
   const segments = useMemo(() => {
-    const normalized = normalizeSvgCodeBlocksInMarkdown(content || '');
-    return splitMarkdownWithVisualMarkers(normalized);
-  }, [content]);
+    const cleanInput = isWebImagesBlocked
+      ? stripWebImageDirectives(content || '')
+      : content || '';
+    const normalized = normalizeSvgCodeBlocksInMarkdown(cleanInput);
+    const split = splitMarkdownWithVisualMarkers(normalized);
+    return isWebImagesBlocked
+      ? split.filter((seg) => seg.type !== 'web_image')
+      : split;
+  }, [content, isWebImagesBlocked]);
 
   const markdownComponents = useMemo(
     () => ({

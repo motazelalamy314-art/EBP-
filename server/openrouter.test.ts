@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ARABIC_NAHW_ACCURACY_SYSTEM_RULE,
   CONTROL_WEBSITE_TOOL_DEFINITION,
   EGYPTIAN_ARABIC_SYSTEM_RULE,
   MERMAID_DIAGRAM_SYSTEM_RULE,
   MERMAID_STRICT_ARABIC_DIAGRAM_RULE,
+  OPENROUTER_ARABIC_PRIORITY_MODELS,
   OPENROUTER_DEFAULT_MODELS,
   OPENROUTER_DEFAULT_TEMPERATURE,
   OPENROUTER_DEFAULT_TOP_P,
@@ -628,6 +630,36 @@ test('buildOpenRouterPayload excludes exam, quiz, Q&A, and script prompts from m
     assert.equal(sys.includes('وسيلتين بصريتين على الأقل'), false);
   }
 });
+
+test('buildOpenRouterPayload prioritizes Gemini 2.5 Flash + Qwen 2.5 72B and injects strict Arabic Nahw rules for اللغة العربية', () => {
+  const payload = buildOpenRouterPayload({
+    model: 'google/gemma-3-27b-it',
+    messages: [
+      {
+        role: 'system',
+        content: `المادة المختارة: اللغة العربية · الفرع: النحو · الدرس: اسم المفعول\n${STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE}`,
+      },
+      {
+        role: 'user',
+        content: 'اشرح إعمال اسم المفعول والفرق بينه وبين اسم الفاعل مع الإعراب.',
+      },
+    ],
+  });
+
+  assert.equal(payload.model, 'google/gemini-2.5-flash');
+  assert.deepEqual(payload.models, [...OPENROUTER_ARABIC_PRIORITY_MODELS]);
+  assert.equal(payload.models[0], 'google/gemini-2.5-flash');
+  assert.equal(payload.models[1], 'qwen/qwen-2.5-72b-instruct');
+
+  const sys = String(payload.messages[0].content);
+  assert.ok(sys.includes(ARABIC_NAHW_ACCURACY_SYSTEM_RULE));
+  assert.ok(sys.includes('اسم الفاعل'));
+  assert.ok(sys.includes('اسم المفعول'));
+  assert.ok(sys.includes('نائب فاعل مرفوع'));
+  assert.ok(sys.includes('شروط الإعمال'));
+  assert.equal(sys.includes('Averroes'), false);
+});
+
 
 
 

@@ -730,3 +730,49 @@ export function sanitizeMermaidLabels(
   return cleanedLines.filter((l, idx, arr) => l !== '' || (idx > 0 && arr[idx - 1] !== '')).join('\n').trim();
 }
 
+const WEB_IMAGE_FORBIDDEN_SUBJECT_IDS = new Set<string>([
+  'arabic',
+  'philosophy',
+  'religion',
+]);
+
+export function isWebImageForbiddenSubject(
+  subjectNameAr?: string,
+  subjectId?: string
+): boolean {
+  if (subjectId && subjectId !== 'general') {
+    return WEB_IMAGE_FORBIDDEN_SUBJECT_IDS.has(subjectId);
+  }
+  const normalized = (subjectNameAr || '')
+    .trim()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .toLowerCase();
+  if (!normalized) return false;
+  return /عربي|نحو|بلاغه|ادب|نصوص|فلسف|منطق|تربيه دينيه|دين|قران|حديث|arabic|philosophy|logic|relig/.test(
+    normalized
+  );
+}
+
+export function stripWebImageDirectives(rawText: string): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+  return rawText
+    .replace(/\[\[?\s*WEB_IMAGE\s*:[^\]\n]+\]\]?/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function extractReferencedSourceIdsFromMarkdown(markdown: string): string[] {
+  const segments = splitMarkdownWithVisualMarkers(markdown || '');
+  const ids: string[] = [];
+  for (const seg of segments) {
+    if (seg.type === 'source_page' && seg.citation.sourceId) {
+      ids.push(seg.citation.sourceId);
+    }
+  }
+  return ids;
+}
+
+

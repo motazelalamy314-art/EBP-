@@ -258,7 +258,12 @@ export const NotesLibraryPage: React.FC<NotesLibraryPageProps> = ({
                 </div>
               </div>
 
-              <MarkdownRenderer content={activeNote.content} sources={state.sources} />
+              <MarkdownRenderer
+                content={activeNote.content}
+                sources={state.sources}
+                subjectId={activeNote.subjectId}
+                subjectNameAr={getSubjectName(activeNote.subjectId)}
+              />
             </article>
           )}
         </div>

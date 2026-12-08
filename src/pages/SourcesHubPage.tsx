@@ -2018,6 +2018,8 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                     <MarkdownRenderer
                       content={egyptianStudyNotes.content}
                       sources={state.sources}
+                      subjectId={selectedSubjectId}
+                      subjectNameAr={currentSubjectDisplay}
                     />
                   </div>
                 )}
