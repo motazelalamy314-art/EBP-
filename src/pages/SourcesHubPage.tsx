@@ -151,6 +151,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const [isExtractingPdf, setIsExtractingPdf] = useState<boolean>(false);
   const [scannedWarning, setScannedWarning] = useState<boolean>(false);
   const [lastPdfFile, setLastPdfFile] = useState<File | null>(null);
+  const [lastPdfArrayBuffer, setLastPdfArrayBuffer] = useState<ArrayBuffer | null>(null);
   const [ocrStartPage, setOcrStartPage] = useState<number>(1);
   const [ocrEndPage, setOcrEndPage] = useState<number>(10);
 
@@ -746,6 +747,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setScannedWarning(false);
     setPageCount(undefined);
     setLastPdfFile(null);
+    setLastPdfArrayBuffer(null);
     setIsSearchVideoDraft(false);
 
     const imageExts = ['png', 'jpg', 'jpeg', 'webp'];
@@ -777,12 +779,14 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       setIsExtractingPdf(true);
       setPdfProgress({ currentPage: 0, totalPages: 0, charCount: 0 });
       try {
+        const rawPdfBytes = await file.slice().arrayBuffer();
         const result = await extractTextFromPdfFile(file, (progress) => {
           setPdfProgress(progress);
         });
         setRawText(result.text);
         setPageCount(result.pageCount);
         setLastPdfFile(file);
+        setLastPdfArrayBuffer(rawPdfBytes);
         setOcrStartPage(1);
         setOcrEndPage(Math.min(result.pageCount, 15));
         if (result.isLikelyScanned) {
@@ -932,13 +936,14 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     }
 
     const { cleanTitle, cleanContent } = validation;
-    const pdfFileToPersist = lastPdfFile;
+    const pdfPayloadToPersist: Blob | ArrayBuffer | null =
+      lastPdfArrayBuffer || lastPdfFile;
     const nextSourceId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
     let savedPdfBlob = false;
-    if (pdfFileToPersist) {
+    if (pdfPayloadToPersist) {
       try {
-        await savePdfBlobForSource(nextSourceId, pdfFileToPersist);
+        await savePdfBlobForSource(nextSourceId, pdfPayloadToPersist, cleanTitle);
         savedPdfBlob = true;
       } catch {
         savedPdfBlob = false;
@@ -960,7 +965,17 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       active: true,
     };
 
-    onAddSource(newSourceDraft);
+    const createdSource = onAddSource(newSourceDraft);
+    const finalSourceId = createdSource?.id || nextSourceId;
+    if (pdfPayloadToPersist && finalSourceId !== nextSourceId) {
+      try {
+        await savePdfBlobForSource(finalSourceId, pdfPayloadToPersist, cleanTitle);
+        savedPdfBlob = true;
+      } catch {
+        // Already saved under nextSourceId / cleanTitle fallback if initial save succeeded
+      }
+    }
+
     setTitle('');
     setRawText('');
     setExternalUrlInput('');
@@ -971,6 +986,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setPdfProgress(null);
     setScannedWarning(false);
     setLastPdfFile(null);
+    setLastPdfArrayBuffer(null);
     setIsSearchVideoDraft(false);
     setStatusMessage(
       savedPdfBlob
@@ -980,8 +996,8 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
     const syntheticNewSource: SourceItem = {
       ...newSourceDraft,
-      id: nextSourceId,
-      createdAt: new Date().toISOString(),
+      id: finalSourceId,
+      createdAt: createdSource?.createdAt || new Date().toISOString(),
     };
 
     if (shouldAutoRunWebPipeline || state.settings.autoSyncSources) {

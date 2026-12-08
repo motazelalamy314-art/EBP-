@@ -227,6 +227,40 @@ function enforceEgyptianDialectSystemPrompt(
   return appendUserEventsToSystemPrompt(clean, false);
 }
 
+const WEB_IMAGE_FORBIDDEN_SUBJECT_IDS = new Set<SubjectId>([
+  'arabic',
+  'philosophy',
+  'religion',
+]);
+
+export function isWebImageForbiddenSubject(
+  subjectNameAr?: string,
+  subjectId?: SubjectId | 'general'
+): boolean {
+  if (subjectId && subjectId !== 'general') {
+    return WEB_IMAGE_FORBIDDEN_SUBJECT_IDS.has(subjectId);
+  }
+  const normalized = (subjectNameAr || '')
+    .trim()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .toLowerCase();
+  if (!normalized) return false;
+  return /عربي|نحو|بلاغه|ادب|نصوص|فلسف|منطق|تربيه دينيه|دين|قران|حديث|arabic|philosophy|logic|relig/.test(
+    normalized
+  );
+}
+
+export function stripWebImageDirectives(rawText: string): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+  return rawText
+    .replace(/\[\[?\s*WEB_IMAGE\s*:[^\]\n]+\]\]?/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function buildVisualAndCitationInstructions(params: {
   activeSources?: SourceItem[];
   strictArabic: boolean;
@@ -246,9 +280,8 @@ export function buildVisualAndCitationInstructions(params: {
     isTeacherChat = false,
   } = params;
   const sections: string[] = [];
-  const isPhilosophySubject =
-    subjectId === 'philosophy' ||
-    /فلسف|منطق|philosophy|logic/i.test(subjectNameAr);
+  const webImageForbidden = isWebImageForbiddenSubject(subjectNameAr, subjectId);
+  const allowWebImages = includeWebImages && !webImageForbidden;
 
   const pdfSourcesCatalog = activeSources
     .filter((src) => src && src.active !== false)
@@ -296,25 +329,39 @@ export function buildVisualAndCitationInstructions(params: {
       ? '### قاعدة إلزامية للوسائل البصرية أثناء شرح الدروس والمفاهيم (2 وسيلتين بصريتين على الأقل):'
       : '### قاعدة إلزامية للوسائل البصرية في كل شرح درس (2 وسيلتين بصريتين على الأقل):';
 
-    const minimumVisualsRules = [
-      minimumVisualsHeader,
-      isTeacherChat
-        ? 'كلما كنت تشرح درساً أو مفهوماً تعليمياً للطالب في المحادثة، يجب أن يتضمن ردك **ما لا يقل عن وسيلتين (2) بصريتين واضحتين** (تُستثنى من ذلك الرسائل التي تكون مجرد أسئلة اختبار أو تصحيح إجابة أو سؤال وجواب سريع):'
-        : 'في كل شرح درس، يجب أن يتضمن ردك **ما لا يقل عن وسيلتين (2) بصريتين واضحتين** لمساعدة الطالب على الفهم البصري (هذه القاعدة مخصصة لأوضاع الشرح والمراجعة فقط وتُستثنى منها أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة والاسكريبت):',
-      '- إما **مخططين (2) تفصيليين بصيغة ```mermaid (`flowchart TD` أو `flowchart LR`)** (مثل مخطط مراحل + مخطط مقارنة أو شجرة خصائص)،',
-      '- أو **مخطط واحد (1) بصيغة ```mermaid (`flowchart TD` أو `flowchart LR`) + صورة موثقة عبر `[[WEB_IMAGE: ...]]` لكيان مادي محدد وملموس فقط**،',
-      '- أو **صورتين موثقتين عبر `[[WEB_IMAGE: ...]]` في المواد العلمية أو التاريخية أو الجغرافية الملموسة**.',
-    ];
+    const minimumVisualsRules = allowWebImages
+      ? [
+          minimumVisualsHeader,
+          isTeacherChat
+            ? 'كلما كنت تشرح درساً أو مفهوماً تعليمياً للطالب في المحادثة، يجب أن يتضمن ردك **ما لا يقل عن وسيلتين (2) بصريتين واضحتين** (تُستثنى من ذلك الرسائل التي تكون مجرد أسئلة اختبار أو تصحيح إجابة أو سؤال وجواب سريع):'
+            : 'في كل شرح درس، يجب أن يتضمن ردك **ما لا يقل عن وسيلتين (2) بصريتين واضحتين** لمساعدة الطالب على الفهم البصري (هذه القاعدة مخصصة لأوضاع الشرح والمراجعة فقط وتُستثنى منها أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة والاسكريبت):',
+          '- إما **مخططين (2) تفصيليين بصيغة ```mermaid (`flowchart TD` أو `flowchart LR`)** (مثل مخطط مراحل + مخطط مقارنة أو شجرة خصائص)،',
+          '- أو **مخطط واحد (1) بصيغة ```mermaid (`flowchart TD` أو `flowchart LR`) + صورة موثقة عبر `[[WEB_IMAGE: ...]]` لكيان مادي ملموس في العلوم المتكاملة أو التاريخ أو الجغرافيا فقط**،',
+          '- أو **صورتين موثقتين عبر `[[WEB_IMAGE: ...]]` للكيانات المادية في العلوم المتكاملة أو التاريخ أو الجغرافيا فقط**.',
+        ]
+      : [
+          minimumVisualsHeader,
+          isTeacherChat
+            ? 'كلما كنت تشرح درساً أو مفهوماً تعليمياً للطالب في المحادثة، يجب أن يتضمن ردك **مخططين (2) تفصيليين على الأقل بصيغة ```mermaid (`flowchart TD` أو `flowchart LR`)** (تُستثنى من ذلك الرسائل التي تكون مجرد أسئلة اختبار أو تصحيح إجابة أو سؤال وجواب سريع):'
+            : 'في كل شرح درس لمواد اللغة العربية والفلسفة والمنطق والتربية الدينية، يجب أن يتضمن ردك **مخططين (2) تفصيليين على الأقل بصيغة ```mermaid (`flowchart TD` أو `flowchart LR`)** حصرياً (وتُستثنى أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة والاسكريبت):',
+          '- المخطط الأول: مخطط تفصيلي لأنواع أو علاقات أو مراحل الدرس (مثل: «علاقات المجاز المرسل وأمثلتها» أو «مراحل تطور الموقف الفلسفي»).',
+          '- المخطط الثاني: مخطط مقارنة أو تفريق واضح (مثل: «الفرق بين المجاز المرسل والاستعارة» أو «الفرق بين الفلسفة والعلم»).',
+          '- **حظر تام على `[[WEB_IMAGE: ...]]`:** يُمنع منعاً باتاً ونهائياً استخدام `[[WEB_IMAGE: ...]]` أو أي صور ويكيبيديا في اللغة العربية (النحو، البلاغة، الأدب، النصوص) والفلسفة والمنطق والتربية الدينية حتى لو وردت ألفاظ حسية أو مجازية مثل «العين» في المجاز المرسل.',
+        ];
 
     const mermaidRules = [
       '### تعليمات المخططات الغنية والتفصيلية (Mermaid.js — flowchart TD / flowchart LR فقط):',
       '- استخدم حصرياً كتلة ```mermaid بصيغة `flowchart TD` أو `flowchart LR` فقط في كل المخططات والتلخيصات والشبكات المفاهيمية.',
       '- **يُمنع تماماً** استخدام صيغة `mindmap` (لأنها تفتقر للتفاصيل وتضعف التباين البصري)، كما يُمنع تماماً كتابة كود `<svg>` خام أو إحداثيات بكسل يدوياً (`<rect>`, `<circle>`, `viewBox`).',
-      '- **قاعدة المحتوى الغني داخل المربعات:** لا تكتفِ بعناوين فارغة أو كلمة واحدة؛ يجب أن يحتوي كل مربع على تفاصيل المذاكرة الكاملة على أسطر منفصلة باستخدام `<br/>` (مثل العصر، اسم الفيلسوف، المبدأ الأساسي، القانون، أو نتيجة المقارنة):',
+      '- **قاعدة المحتوى الغني داخل المربعات:** لا تكتفِ بعناوين فارغة أو كلمة واحدة؛ يجب أن يحتوي كل مربع على تفاصيل المذاكرة الكاملة على أسطر منفصلة باستخدام `<br/>` (مثل العصر، اسم الفيلسوف، المبدأ الأساسي، العلاقة البلاغية والمثال، أو نتيجة المقارنة):',
       '```mermaid',
       'flowchart TD',
-      '  A["الموقف الفلسفي<br/>النظرة العامة للشخص تجاه ما يثير تفكيره"] --> B["العصر اليوناني<br/>سقراط: مبدأ اعرف نفسك"]',
-      '  A --> C["العصر الوسيط<br/>التوفيق بين الفلسفة والدين"]',
+      webImageForbidden
+        ? '  A["علاقات المجاز المرسل وأمثلتها<br/>استعمال اللفظ في غير معناه الأصلي لعلاقة غير المشابهة"] --> B["العلاقة الجزئية<br/>مثال: أرسل القائد عينه — ذكر العين وأراد الجاسوس"]'
+        : '  A["الموقف الفلسفي<br/>النظرة العامة للشخص تجاه ما يثير تفكيره"] --> B["العصر اليوناني<br/>سقراط: مبدأ اعرف نفسك"]',
+      webImageForbidden
+        ? '  A --> C["الفرق بين المجاز المرسل والاستعارة<br/>المجاز علاقته غير المشابهة أما الاستعارة فعلاقتها المشابهة"]'
+        : '  A --> C["العصر الوسيط<br/>التوفيق بين الفلسفة والدين"]',
       '```',
       '- استخدم معرّفات عقد قصيرة (`A`, `B`, `C`) وضع التسميات والتفاصيل داخل `["..."]` مع `<br/>` بين الأسطر لضمان وضوح القراءة والصناديق والأسهم.',
       strictArabic
@@ -325,21 +372,25 @@ export function buildVisualAndCitationInstructions(params: {
     sections.push([...minimumVisualsRules, '', ...mermaidRules].join('\n'));
   }
 
-  if (includeWebImages) {
+  if (allowWebImages) {
     const webImageLines = [
-      '### تعليمات الصور التوضيحية الموثقة من ويكيبيديا (للكيانات المادية الملموسة فقط):',
-      '- تُستخدم `[[WEB_IMAGE: Exact Wikipedia Article Title | وصف الصورة بالعربية]]` **حصرياً** للكيانات الفيزيائية والمادية الملموسة في العلوم أو التاريخ أو الجغرافيا (كائنات حية، آثار ومعالم جغرافية، أجهزة علمية، أو شخصية تاريخية/فيلسوف محدد بالاسم).',
-      '- **حظر تام على الصور المجردة:** يُمنع منعاً باتاً استخدام `[[WEB_IMAGE: ...]]` للمفاهيم المجردة أو التعميمات أو المجموعات البشرية العامة (ممنوع تماماً البحث بعبارات مثل `"Muslim scholars studying books"` أو `"people thinking"` أو `"philosophy"` أو `"logic"` أو `"ethics"`).',
-      isPhilosophySubject
-        ? '- **قاعدة خاصة لمادة الفلسفة والمنطق:** اعتمد في الفلسفة والمنطق على مخططات ```mermaid (`flowchart TD`) التفصيلية بدلاً من الصور التوضيحية، ولا تستخدم `[[WEB_IMAGE: ...]]` نهائياً إلا إذا كنت تشرح عن فيلسوف واحد مشهور بعينه (مثل: `[[WEB_IMAGE: Averroes | ابن رشد]]`).'
-        : '- **تنبيه لمادة الفلسفة والمنطق والمفاهيم النظرية:** استخدم مخططات ```mermaid (`flowchart TD`) بدلاً من الصور التوضيحية في الفلسفة والمنطق إلا عند ذكر اسم فيلسوف واحد مشهور بعينه.',
-      'أمثلة صحيحة مقبولة فقط:',
+      '### تعليمات الصور التوضيحية الموثقة من ويكيبيديا (للعلوم المتكاملة والتاريخ والجغرافيا فقط):',
+      '- تُستخدم `[[WEB_IMAGE: Exact Wikipedia Article Title | وصف الصورة بالعربية]]` **حصرياً** للكيانات الفيزيائية والمادية الملموسة في **العلوم المتكاملة أو التاريخ أو الجغرافيا** (كائنات حية، آثار ومعالم جغرافية، أجهزة علمية، أو شخصية تاريخية محددة بالاسم).',
+      '- **حظر تام في المواد الأدبية والشرعية والفلسفية:** يُمنع منعاً باتاً استخدام `[[WEB_IMAGE: ...]]` في **اللغة العربية** (النحو، البلاغة، الأدب، النصوص) و**الفلسفة والمنطق** و**التربية الدينية** (استبدلها بمخططين `flowchart TD` في Mermaid)، كما يُمنع استخدامها للمفاهيم المجردة أو المجموعات العامة (مثل `"people thinking"` أو `"philosophy"` أو `"logic"`).',
+      'أمثلة صحيحة مقبولة فقط (للعلوم والتاريخ والجغرافيا):',
       '- `[[WEB_IMAGE: Caridea | الجمبري]]`',
-      '- `[[WEB_IMAGE: Averroes | ابن رشد]]`',
       '- `[[WEB_IMAGE: Rosetta Stone | حجر رشيد]]`',
       'ملاحظة: اسم المقال الإنجليزي في الجزء الأول يظل مخفياً للبحث التلقائي في ويكيبيديا فقط ولا يظهر للطالب، بينما يُعرض الجزء الثاني فقط («وصف الصورة بالعربية») للطالب، لذلك اجعل الوصف العربي واضحاً وبالعامية المصرية بدون أي كلمات إنجليزية ظاهرة.',
     ];
     sections.push(webImageLines.join('\n'));
+  } else if (webImageForbidden) {
+    sections.push(
+      [
+        '### حظر تام على الصور الخارجية `[[WEB_IMAGE: ...]]` في هذه المادة:',
+        '- هذه المادة من المواد التي يُمنع فيها استخدام `[[WEB_IMAGE: ...]]` منعاً باتاً (اللغة العربية: نحو/بلاغة/أدب/نصوص، الفلسفة والمنطق، والتربية الدينية) لتجنب ظهور صور غير ملائمة للمجازات والألفاظ اللغوية مثل «العين» في المجاز المرسل.',
+        '- اعتمد حصرياً على **مخططين (2) تفصيليين بصيغة ```mermaid (`flowchart TD`)** فقط في كل شرح (مثل: «علاقات المجاز المرسل وأمثلتها» و«الفرق بين المجاز المرسل والاستعارة»).',
+      ].join('\n')
+    );
   }
 
   return sections.join('\n\n');
@@ -1125,6 +1176,7 @@ export async function generateStudyContent(params: {
     .map((img) => parseDataUrlBase64(img.dataUrl)?.data)
     .filter((d): d is string => Boolean(d));
 
+  const webImageForbidden = isWebImageForbiddenSubject(subjectNameAr, subjectId);
   const useVisualExplanationAids = isVisualExplanationMode(modeId);
   const visualCitationBlock = useVisualExplanationAids
     ? buildVisualAndCitationInstructions({
@@ -1133,7 +1185,7 @@ export async function generateStudyContent(params: {
         subjectId,
         subjectNameAr,
         includeDiagrams: true,
-        includeWebImages: true,
+        includeWebImages: !webImageForbidden,
         isTeacherChat: false,
       })
     : '';
@@ -1143,9 +1195,10 @@ export async function generateStudyContent(params: {
 
   const finalizeStudyText = (raw: string): string => {
     const scripted = modeId === 'script' ? sanitizeSpokenScript(raw) : raw;
-    return strictArabic
+    const cleaned = strictArabic
       ? sanitizeStrictArabicOutput(scripted)
       : sanitizeForeignTokenizerGlitches(scripted);
+    return webImageForbidden ? stripWebImageDirectives(cleaned) : cleaned;
   };
 
   if (settings.provider === 'ollama') {
@@ -2290,14 +2343,17 @@ export async function sendTeacherChatTurn(params: {
     systemInstruction,
     true
   );
-  const strictArabic = isStrictArabicPrompt(baseSystemInstruction);
+  const strictArabic =
+    isStrictArabicSubject(subjectNameAr, subjectId) ||
+    isStrictArabicPrompt(baseSystemInstruction);
+  const webImageForbidden = isWebImageForbiddenSubject(subjectNameAr, subjectId);
   const visualCitationBlock = buildVisualAndCitationInstructions({
     activeSources,
     strictArabic,
     subjectId,
     subjectNameAr,
     includeDiagrams: true,
-    includeWebImages: true,
+    includeWebImages: !webImageForbidden,
     isTeacherChat: true,
   });
   const effectiveSystemInstruction = visualCitationBlock
@@ -2333,13 +2389,15 @@ export async function sendTeacherChatTurn(params: {
           ? describeWebsiteCommandStrictEgyptian(commands[0])
           : describeWebsiteCommandEgyptian(commands[0])
         : rawOriginal);
-    if (!strictArabic) {
-      return sanitizeForeignTokenizerGlitches(candidate);
-    }
-    const sanitized = sanitizeStrictArabicOutput(candidate);
-    if (sanitized) return sanitized;
+    const cleaned = strictArabic
+      ? sanitizeStrictArabicOutput(candidate)
+      : sanitizeForeignTokenizerGlitches(candidate);
+    const finalOutput = webImageForbidden ? stripWebImageDirectives(cleaned) : cleaned;
+    if (finalOutput) return finalOutput;
     return commands.length > 0
-      ? describeWebsiteCommandStrictEgyptian(commands[0])
+      ? strictArabic
+        ? describeWebsiteCommandStrictEgyptian(commands[0])
+        : describeWebsiteCommandEgyptian(commands[0])
       : candidate;
   };
 

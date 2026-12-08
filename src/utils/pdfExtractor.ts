@@ -1,5 +1,12 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import {
+  buildPdfTitleKey,
+  extractSourcePageTextExcerpt,
+  normalizePdfTitleKey,
+} from './sourceLookup';
+
+export { buildPdfTitleKey, extractSourcePageTextExcerpt, normalizePdfTitleKey };
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -26,7 +33,7 @@ export async function extractTextFromPdfFile(
   file: File,
   onProgress?: (progress: PdfExtractionProgress) => void
 ): Promise<PdfExtractionResult> {
-  const arrayBuffer = await file.arrayBuffer();
+  const arrayBuffer = await file.slice().arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
   const pdf = await loadingTask.promise;
   const totalPages = pdf.numPages;
@@ -299,15 +306,37 @@ function openPdfBlobDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function savePdfBlobForSource(sourceId: string, fileOrBlob: Blob): Promise<void> {
+async function normalizePdfPayloadToBlob(
+  payload: Blob | ArrayBuffer
+): Promise<Blob> {
+  if (payload instanceof ArrayBuffer) {
+    return new Blob([payload.slice(0)], { type: 'application/pdf' });
+  }
+  const buffer = await payload.slice().arrayBuffer();
+  return new Blob([buffer], { type: 'application/pdf' });
+}
+
+export async function savePdfBlobForSource(
+  sourceId: string,
+  fileOrBlobOrBuffer: Blob | ArrayBuffer,
+  sourceTitle?: string
+): Promise<void> {
   const cleanId = (sourceId || '').trim();
-  if (!cleanId || !fileOrBlob) return;
+  const titleKey = buildPdfTitleKey(sourceTitle || '');
+  if ((!cleanId && !titleKey) || !fileOrBlobOrBuffer) return;
+
+  const selfContainedBlob = await normalizePdfPayloadToBlob(fileOrBlobOrBuffer);
   const db = await openPdfBlobDb();
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(PDF_IDB_STORE, 'readwrite');
       const store = tx.objectStore(PDF_IDB_STORE);
-      store.put(fileOrBlob, cleanId);
+      if (cleanId) {
+        store.put(selfContainedBlob, cleanId);
+      }
+      if (titleKey) {
+        store.put(selfContainedBlob, titleKey);
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () =>
         reject(tx.error || new Error('تعذر حفظ ملف الـ PDF في التخزين المحلي.'));
@@ -317,32 +346,65 @@ export async function savePdfBlobForSource(sourceId: string, fileOrBlob: Blob): 
   }
 }
 
-export async function getPdfBlobForSource(sourceId: string): Promise<Blob | null> {
+function coerceIdbPdfResultToBlob(result: unknown): Blob | null {
+  if (result instanceof Blob) return result;
+  if (result instanceof ArrayBuffer) {
+    return new Blob([result], { type: 'application/pdf' });
+  }
+  if (ArrayBuffer.isView(result)) {
+    const copy = new Uint8Array(result.byteLength);
+    copy.set(new Uint8Array(result.buffer, result.byteOffset, result.byteLength));
+    return new Blob([copy.buffer], { type: 'application/pdf' });
+  }
+  return null;
+}
+
+export async function getPdfBlobForSource(
+  sourceId: string,
+  sourceTitle?: string
+): Promise<Blob | null> {
   const cleanId = (sourceId || '').trim();
-  if (!cleanId || typeof indexedDB === 'undefined') return null;
+  const titleKey = buildPdfTitleKey(sourceTitle || '');
+  if ((!cleanId && !titleKey) || typeof indexedDB === 'undefined') return null;
+
   const db = await openPdfBlobDb();
   try {
-    return await new Promise<Blob | null>((resolve, reject) => {
-      const tx = db.transaction(PDF_IDB_STORE, 'readonly');
-      const store = tx.objectStore(PDF_IDB_STORE);
-      const req = store.get(cleanId);
-      req.onsuccess = () => {
-        const result = req.result;
-        resolve(result instanceof Blob ? result : null);
-      };
-      req.onerror = () =>
-        reject(req.error || new Error('تعذر قراءة ملف الـ PDF من التخزين المحلي.'));
-    });
+    const readByKey = (key: string) =>
+      new Promise<Blob | null>((resolve, reject) => {
+        const tx = db.transaction(PDF_IDB_STORE, 'readonly');
+        const store = tx.objectStore(PDF_IDB_STORE);
+        const req = store.get(key);
+        req.onsuccess = () => resolve(coerceIdbPdfResultToBlob(req.result));
+        req.onerror = () =>
+          reject(req.error || new Error('تعذر قراءة ملف الـ PDF من التخزين المحلي.'));
+      });
+
+    if (cleanId) {
+      const byId = await readByKey(cleanId);
+      if (byId) return byId;
+    }
+    if (titleKey) {
+      const byTitle = await readByKey(titleKey);
+      if (byTitle) return byTitle;
+    }
+    return null;
   } finally {
     db.close();
   }
 }
 
-export async function deletePdfBlobForSource(sourceId: string): Promise<void> {
+export async function deletePdfBlobForSource(
+  sourceId: string,
+  sourceTitle?: string
+): Promise<void> {
   const cleanId = (sourceId || '').trim();
-  if (!cleanId) return;
+  const titleKey = buildPdfTitleKey(sourceTitle || '');
+  if (!cleanId && !titleKey) return;
   for (const key of renderedPageCache.keys()) {
-    if (key.startsWith(`${cleanId}::`)) {
+    if (
+      (cleanId && key.startsWith(`${cleanId}::`)) ||
+      (titleKey && key.includes(`::${titleKey}::`))
+    ) {
       renderedPageCache.delete(key);
     }
   }
@@ -351,7 +413,9 @@ export async function deletePdfBlobForSource(sourceId: string): Promise<void> {
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(PDF_IDB_STORE, 'readwrite');
-      tx.objectStore(PDF_IDB_STORE).delete(cleanId);
+      const store = tx.objectStore(PDF_IDB_STORE);
+      if (cleanId) store.delete(cleanId);
+      if (titleKey) store.delete(titleKey);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('تعذر حذف ملف الـ PDF.'));
     });
@@ -377,17 +441,18 @@ export async function clearAllPdfBlobs(): Promise<void> {
 }
 
 /**
- * Loads the stored PDF blob from IndexedDB for `sourceId` and renders the exact
- * `pageNumber` on an offscreen HTML5 <canvas> as a high-resolution PNG data URL (`image/png`).
+ * Loads the stored PDF blob from IndexedDB for `sourceId` (or `sourceTitle` fallback)
+ * and renders the exact `pageNumber` on an offscreen HTML5 <canvas> as PNG.
  */
 export async function renderPdfPageAsImage(
   sourceId: string,
   pageNumber: number,
-  options?: { scale?: number }
+  options?: { scale?: number; sourceTitle?: string }
 ): Promise<string> {
   const cleanId = (sourceId || '').trim();
+  const titleKey = buildPdfTitleKey(options?.sourceTitle || '');
   const safePage = Math.floor(Number(pageNumber));
-  if (!cleanId || !Number.isFinite(safePage) || safePage < 1) {
+  if ((!cleanId && !titleKey) || !Number.isFinite(safePage) || safePage < 1) {
     throw new Error('معرّف المصدر أو رقم الصفحة غير صالح.');
   }
   if (typeof document === 'undefined') {
@@ -395,7 +460,7 @@ export async function renderPdfPageAsImage(
   }
 
   const requestedScale = Math.min(3, Math.max(1, options?.scale ?? 2.0));
-  const cacheKey = `${cleanId}::${safePage}::${requestedScale}`;
+  const cacheKey = `${cleanId}::${titleKey}::${safePage}::${requestedScale}`;
 
   const cached = renderedPageCache.get(cacheKey);
   if (cached) return cached;
@@ -404,7 +469,7 @@ export async function renderPdfPageAsImage(
   if (existingPromise) return existingPromise;
 
   const task = (async () => {
-    const blob = await getPdfBlobForSource(cleanId);
+    const blob = await getPdfBlobForSource(cleanId, options?.sourceTitle);
     if (!blob) {
       throw new Error('ملف الـ PDF غير محفوظ في المتصفح لهذا المصدر.');
     }

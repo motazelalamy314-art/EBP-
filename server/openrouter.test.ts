@@ -590,7 +590,9 @@ test('buildOpenRouterPayload injects rich flowchart TD/LR Mermaid rules (banning
   assert.ok(sysStrict.includes(MERMAID_STRICT_ARABIC_DIAGRAM_RULE));
   assert.ok(sysStrict.includes('<br/>'));
   assert.ok(sysStrict.includes('يُمنع تماماً استخدام صيغة mindmap'));
-  assert.ok(sysStrict.includes('Averroes'));
+  assert.ok(sysStrict.includes('Rosetta Stone'));
+  assert.ok(sysStrict.includes('علاقات المجاز المرسل وأمثلتها'));
+  assert.equal(sysStrict.includes('Averroes'), false);
 
   const alreadyInjected = buildOpenRouterPayload({
     messages: [

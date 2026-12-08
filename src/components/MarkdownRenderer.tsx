@@ -6,18 +6,23 @@ import rehypeKatex from 'rehype-katex';
 import mermaid from 'mermaid';
 import {
   AlertTriangle,
+  BookOpen,
   Download,
   Expand,
   FileImage,
   FileText,
   Loader2,
   Sparkles,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import type { SourceItem } from '../types/study';
-import { renderPdfPageAsImage } from '../utils/pdfExtractor';
+import {
+  extractSourcePageTextExcerpt,
+  renderPdfPageAsImage,
+} from '../utils/pdfExtractor';
 import {
   normalizeMermaidSyntax,
   normalizeSvgCodeBlocksInMarkdown,
@@ -28,6 +33,7 @@ import {
   type WebImageDirective,
 } from '../utils/visualMarkers';
 import { isSafeSourceImageDataUrl, normalizeSearchText } from '../utils/sourceLookup';
+import { STORAGE_KEY } from '../utils/studyLogic';
 
 interface MarkdownRendererProps {
   content: string;
@@ -465,33 +471,70 @@ const ImageLightboxModal: React.FC<{
   );
 };
 
+function readSourcesFromLocalStorage(): SourceItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { sources?: unknown };
+    return Array.isArray(parsed?.sources)
+      ? (parsed.sources.filter(
+          (item): item is SourceItem =>
+            Boolean(item) && typeof item === 'object' && typeof (item as SourceItem).id === 'string'
+        ) as SourceItem[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function navigateToSourcesHub(): void {
+  if (typeof document === 'undefined') return;
+  const navButtons = Array.from(document.querySelectorAll('nav button, header button, aside button'));
+  const targetBtn = navButtons.find((btn) =>
+    (btn.textContent || '').includes('مصادر المنهج')
+  );
+  if (targetBtn instanceof HTMLElement) {
+    targetBtn.click();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
 const SourcePageVisualCard: React.FC<{
   citation: SourcePageCitation;
   sources?: SourceItem[];
 }> = ({ citation, sources = [] }) => {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [unavailableReason, setUnavailableReason] = useState<string>('');
+  const [textExcerpt, setTextExcerpt] = useState<string>('');
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
 
+  const combinedSources = useMemo(() => {
+    const stored = readSourcesFromLocalStorage();
+    if (stored.length === 0) return sources;
+    const seen = new Set(sources.map((s) => s.id));
+    return [...sources, ...stored.filter((s) => !seen.has(s.id))];
+  }, [sources]);
+
   const matchedSource = useMemo(() => {
-    const exact = sources.find((s) => s.id === citation.sourceId);
+    const exact = combinedSources.find((s) => s.id === citation.sourceId);
     if (exact) return exact;
     const normTarget = normalizeSearchText(citation.sourceId);
     if (!normTarget) return undefined;
-    return sources.find(
+    return combinedSources.find(
       (s) =>
         normalizeSearchText(s.title) === normTarget ||
-        normalizeSearchText(s.title).includes(normTarget)
+        normalizeSearchText(s.title).includes(normTarget) ||
+        (s.sourceUrl && s.sourceUrl.trim() === citation.sourceId.trim())
     );
-  }, [sources, citation.sourceId]);
+  }, [combinedSources, citation.sourceId]);
 
   const resolvedSourceId = matchedSource?.id || citation.sourceId;
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    setUnavailableReason('');
+    setTextExcerpt('');
     setImageUrl(null);
 
     const findFallbackImage = (): string | null => {
@@ -514,23 +557,23 @@ const SourcePageVisualCard: React.FC<{
         const renderedPng = await renderPdfPageAsImage(
           resolvedSourceId,
           citation.pageNumber,
-          { scale: 2.0 }
+          { scale: 2.0, sourceTitle: matchedSource?.title }
         );
         if (!cancelled) {
           setImageUrl(renderedPng);
           setLoading(false);
         }
-      } catch (err) {
-        const fallback = findFallbackImage();
+      } catch {
+        const fallbackImg = findFallbackImage();
         if (!cancelled) {
-          if (fallback) {
-            setImageUrl(fallback);
+          if (fallbackImg) {
+            setImageUrl(fallbackImg);
           } else {
-            setUnavailableReason(
-              err instanceof Error
-                ? err.message
-                : 'الصفحة غير متوفرة حالياً في التخزين المحلي للـ PDF.'
+            const extractedPageText = extractSourcePageTextExcerpt(
+              matchedSource?.content || '',
+              citation.pageNumber
             );
+            setTextExcerpt(extractedPageText);
           }
           setLoading(false);
         }
@@ -544,6 +587,19 @@ const SourcePageVisualCard: React.FC<{
   }, [resolvedSourceId, citation.pageNumber, matchedSource]);
 
   const sourceDisplayName = matchedSource?.title || 'ملف المصدر المرفق';
+  const fallbackContentPreview = useMemo(() => {
+    if (textExcerpt) return textExcerpt;
+    const rawContent = (matchedSource?.content || '').trim();
+    if (!rawContent) return '';
+    // If the source has no matching page marker for this page number, show a clean preview snippet
+    const cleaned = rawContent
+      .replace(/^\s*-{2,}\s*\[?\s*(?:صفحة|الصفحة|page)\s*[0-9٠-٩۰-۹]+\s*\]?\s*-{2,}\s*$/gim, '')
+      .replace(/\[صفحة مصوّرة أو تحتوي على رسومات وأشكال توضيحية\]/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (!cleaned) return '';
+    return cleaned.length > 700 ? `${cleaned.slice(0, 700).trim()}…` : cleaned;
+  }, [textExcerpt, matchedSource]);
 
   return (
     <div
@@ -617,12 +673,30 @@ const SourcePageVisualCard: React.FC<{
             />
           </button>
         ) : (
-          <div className="flex items-center gap-2 p-3 rounded-xl bg-white/80 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
-            <FileImage className="w-4 h-4 text-slate-400 shrink-0" />
-            <span>
-              {unavailableReason ||
-                `تعذر عرض صورة صفحة ${citation.pageNumber}. أعد رفع ملف الـ PDF في صفحة المصادر لعرض الصفحات المصورة.`}
-            </span>
+          <div className="rounded-xl border border-amber-500/25 bg-white/95 dark:bg-slate-950/80 p-3.5 sm:p-4 shadow-sm space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-slate-800 pb-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-300">
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>مقتطف من الكتاب — صفحة {citation.pageNumber}</span>
+              </div>
+              <button
+                type="button"
+                onClick={navigateToSourcesHub}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 underline decoration-indigo-400/50 underline-offset-2 transition-colors"
+              >
+                <Upload className="w-3 h-3" />
+                <span>ارفع ملف PDF لعرض صورة الصفحة</span>
+              </button>
+            </div>
+            {fallbackContentPreview ? (
+              <p className="text-xs sm:text-sm leading-7 text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
+                {fallbackContentPreview}
+              </p>
+            ) : (
+              <p className="text-xs leading-6 text-slate-600 dark:text-slate-400">
+                هذا المرجع مسجل بعنوان «{sourceDisplayName}» (صفحة {citation.pageNumber}).
+              </p>
+            )}
           </div>
         )}
       </div>

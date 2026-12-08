@@ -56,12 +56,19 @@ import {
 } from './studyLogic';
 import {
   YOUTUBE_NO_CAPTIONS_WARNING,
+  buildPdfTitleKey,
   extractRelevantSourceExcerpts,
+  extractSourcePageTextExcerpt,
   fetchYouTubePlaylistFromApi,
   fetchYouTubeTranscriptFromApi,
   isBareUrlOnlySourceContent,
   searchYouTubeVideosFromApi,
 } from './sourceLookup.ts';
+import {
+  buildVisualAndCitationInstructions,
+  isWebImageForbiddenSubject,
+  stripWebImageDirectives,
+} from './aiClient.ts';
 
 test('zero-start state initializes with 9 official subjects and 0 metrics/branches/lessons', () => {
   const state = createInitialState();
@@ -1551,5 +1558,77 @@ test('playlist source type detection and client API wrappers validate URLs and n
   assert.equal(playlistRes.videos.length, 1);
   assert.equal(playlistRes.videos[0].thumbnail, 'https://i.ytimg.com/vi/HistVid0001/hqdefault.jpg');
 });
+
+test('extractSourcePageTextExcerpt & buildPdfTitleKey handle --- [صفحة N] --- markers and Arabic title keys cleanly', () => {
+  const samplePdfText = [
+    '--- [صفحة 13] ---',
+    'مقدمة الدرس الثالث عشر في البلاغة.',
+    '',
+    '--- [صفحة 14] ---',
+    'المجاز المرسل هو اللفظ المستعمل في غير معناه الأصلي لعلاقة غير المشابهة.',
+    'مثال العلاقة الجزئية: أرسل القائد عينه (أي الجاسوس).',
+    '',
+    '--- [صفحة 15] ---',
+    'الاستعارة تشبيه بليغ حذف أحد طرفيه.',
+  ].join('\n');
+
+  const page14 = extractSourcePageTextExcerpt(samplePdfText, 14);
+  assert.ok(page14.includes('المجاز المرسل هو اللفظ المستعمل'));
+  assert.ok(page14.includes('أرسل القائد عينه'));
+  assert.equal(page14.includes('الاستعارة تشبيه بليغ'), false);
+  assert.equal(page14.includes('مقدمة الدرس الثالث عشر'), false);
+
+  const arabicDigitPdf = '--- [صفحة ١٤] ---\nمحتوى صفحة أربعة عشر بالأرقام الهندية.';
+  assert.equal(
+    extractSourcePageTextExcerpt(arabicDigitPdf, 14),
+    'محتوى صفحة أربعة عشر بالأرقام الهندية.'
+  );
+
+  assert.equal(extractSourcePageTextExcerpt(samplePdfText, 99), '');
+  assert.equal(
+    buildPdfTitleKey('  كتاب   الأضواء — البلاغة  '),
+    'title::كتاب الأضواء — البلاغة'
+  );
+});
+
+test('[[WEB_IMAGE]] is strictly banned in Arabic, Philosophy & Logic, and Religion while allowed in Science and History', () => {
+  assert.equal(isWebImageForbiddenSubject('اللغة العربية', 'arabic'), true);
+  assert.equal(isWebImageForbiddenSubject('الفلسفة والمنطق', 'philosophy'), true);
+  assert.equal(isWebImageForbiddenSubject('التربية الدينية', 'religion'), true);
+  assert.equal(isWebImageForbiddenSubject('البلاغة والنحو', 'general'), true);
+
+  assert.equal(isWebImageForbiddenSubject('التاريخ', 'history'), false);
+  assert.equal(isWebImageForbiddenSubject('العلوم المتكاملة', 'science'), false);
+
+  const arabicPrompt = buildVisualAndCitationInstructions({
+    strictArabic: true,
+    subjectId: 'arabic',
+    subjectNameAr: 'اللغة العربية',
+    includeDiagrams: true,
+    includeWebImages: true,
+  });
+  assert.ok(arabicPrompt.includes('flowchart TD'));
+  assert.ok(arabicPrompt.includes('علاقات المجاز المرسل وأمثلتها'));
+  assert.ok(arabicPrompt.includes('الفرق بين المجاز المرسل والاستعارة'));
+  assert.equal(arabicPrompt.includes('Caridea'), false);
+  assert.equal(arabicPrompt.includes('Averroes'), false);
+
+  const historyPrompt = buildVisualAndCitationInstructions({
+    strictArabic: true,
+    subjectId: 'history',
+    subjectNameAr: 'التاريخ',
+    includeDiagrams: true,
+    includeWebImages: true,
+  });
+  assert.ok(historyPrompt.includes('[[WEB_IMAGE: Rosetta Stone | حجر رشيد]]'));
+
+  const stripped = stripWebImageDirectives(
+    'شرح المجاز المرسل:\n[[WEB_IMAGE: Eye | العين]]\nأرسل القائد عينه.\n[[SOURCE_PAGE: src_1 | 14 | جدول العلاقات]]'
+  );
+  assert.equal(stripped.includes('[[WEB_IMAGE'), false);
+  assert.ok(stripped.includes('أرسل القائد عينه.'));
+  assert.ok(stripped.includes('[[SOURCE_PAGE: src_1 | 14 | جدول العلاقات]]'));
+});
+
 
 

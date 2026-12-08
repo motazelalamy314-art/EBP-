@@ -1183,3 +1183,73 @@ export function extractRelevantSourceExcerpts(params: {
     usedFallback: false,
   };
 }
+
+export function normalizePdfTitleKey(title: string): string {
+  return (title || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+export function buildPdfTitleKey(title: string): string {
+  const norm = normalizePdfTitleKey(title);
+  return norm ? `title::${norm}` : '';
+}
+
+function toAsciiPageDigits(input: string): string {
+  return input
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+/**
+ * Extracts the text block belonging to `pageNumber` from saved source content
+ * formatted with `--- [صفحة N] ---` (or compatible page headers).
+ */
+export function extractSourcePageTextExcerpt(
+  content: string,
+  pageNumber: number
+): string {
+  const raw = (content || '').trim();
+  const targetPage = Math.floor(Number(pageNumber));
+  if (!raw || !Number.isFinite(targetPage) || targetPage < 1) return '';
+
+  const headerRegex =
+    /^\s*-{2,}\s*\[?\s*(?:صفحة|الصفحة|page)\s*([0-9٠-٩۰-۹]+)\s*\]?\s*-{2,}\s*$/i;
+  const sourceBoundaryRegex = /^\s*===\s*.+?\s*===\s*$/;
+
+  const lines = raw.split(/\r?\n/);
+  let capturing = false;
+  const captured: string[] = [];
+
+  for (const line of lines) {
+    const headerMatch = line.match(headerRegex);
+    if (headerMatch) {
+      const parsedPage = Number.parseInt(toAsciiPageDigits(headerMatch[1]), 10);
+      if (parsedPage === targetPage) {
+        capturing = true;
+        continue;
+      }
+      if (capturing) {
+        break;
+      }
+      continue;
+    }
+
+    if (capturing && sourceBoundaryRegex.test(line)) {
+      break;
+    }
+
+    if (capturing) {
+      captured.push(line);
+    }
+  }
+
+  return captured
+    .join('\n')
+    .replace(/\[صفحة مصوّرة أو تحتوي على رسومات وأشكال توضيحية\]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
