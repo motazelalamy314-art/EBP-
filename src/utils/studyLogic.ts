@@ -21,6 +21,7 @@ import {
 import {
   parseSourcePageTag,
   parseWebImageTag,
+  sanitizeDiagramJsonStrictArabic,
   sanitizeMermaidLabels,
   sanitizeSvgMarkup,
 } from './visualMarkers.ts';
@@ -145,9 +146,25 @@ export function sanitizeStrictArabicOutput(rawText: string): string {
 
   const preservedCitations: string[] = [];
   const preservedWebImages: string[] = [];
+  const preservedDiagrams: string[] = [];
   const preservedMermaid: string[] = [];
   const preservedSvgs: string[] = [];
   let working = rawText;
+
+  // 0. Protect fenced ```diagram JSON blocks while enforcing strict Arabic on human-readable title/subtitle/badge strings
+  working = working.replace(
+    /```diagram\s*\n([\s\S]*?)```/gi,
+    (_full, diagramBody: string) => {
+      const cleanDiagram = sanitizeDiagramJsonStrictArabic(
+        diagramBody,
+        sanitizeStrictArabicProse
+      );
+      if (!cleanDiagram) return '';
+      const idx = preservedDiagrams.length;
+      preservedDiagrams.push(`\`\`\`diagram\n${cleanDiagram}\n\`\`\``);
+      return `\n\n\uE000شكل_${idx}\uE001\n\n`;
+    }
+  );
 
   // 1. Protect fenced ```mermaid blocks while enforcing strict Arabic on human-readable node/edge labels
   working = working.replace(
@@ -224,6 +241,9 @@ export function sanitizeStrictArabicOutput(rawText: string): string {
   });
   cleaned = cleaned.replace(/\uE000صورة_(\d+)\uE001/g, (_m, i: string) => {
     return preservedWebImages[Number(i)] || '';
+  });
+  cleaned = cleaned.replace(/\uE000شكل_(\d+)\uE001/g, (_m, i: string) => {
+    return preservedDiagrams[Number(i)] || '';
   });
   cleaned = cleaned.replace(/\uE000مخطط_(\d+)\uE001/g, (_m, i: string) => {
     return preservedMermaid[Number(i)] || '';

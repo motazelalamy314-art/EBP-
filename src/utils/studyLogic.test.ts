@@ -71,7 +71,10 @@ import {
   isWebImageForbiddenSubject,
   stripWebImageDirectives,
 } from './aiClient.ts';
-import { extractReferencedSourceIdsFromMarkdown } from './visualMarkers.ts';
+import {
+  extractReferencedSourceIdsFromMarkdown,
+  parseVisualDiagramSpec,
+} from './visualMarkers.ts';
 
 test('zero-start state initializes with 9 official subjects and 0 metrics/branches/lessons', () => {
   const state = createInitialState();
@@ -1610,9 +1613,11 @@ test('[[WEB_IMAGE]] is strictly banned in Arabic, Philosophy & Logic, and Religi
     includeDiagrams: true,
     includeWebImages: true,
   });
-  assert.ok(arabicPrompt.includes('flowchart TD'));
+  assert.ok(arabicPrompt.includes('```diagram'));
+  assert.ok(arabicPrompt.includes('"parentId": null'));
   assert.ok(arabicPrompt.includes('علاقات المجاز المرسل وأمثلتها'));
   assert.ok(arabicPrompt.includes('الفرق بين المجاز المرسل والاستعارة'));
+  assert.equal(arabicPrompt.includes('```mermaid'), false);
   assert.equal(arabicPrompt.includes('Caridea'), false);
   assert.equal(arabicPrompt.includes('Averroes'), false);
 
@@ -1649,6 +1654,67 @@ test('Arabic grammar accuracy rule and visual source extraction work accurately'
   );
   assert.deepEqual(ids, ['src_ar_1']);
 });
+
+test('parseVisualDiagramSpec parses ```diagram JSON blocks and falls back cleanly on legacy arrow syntax', () => {
+  const jsonDiagram = parseVisualDiagramSpec(`{
+    "title": "أنواع المشتقات العاملة",
+    "type": "comparison",
+    "nodes": [
+      { "id": "1", "parentId": null, "title": "المشتقات العاملة", "subtitle": "تعمل عمل فعلها" },
+      { "id": "2", "parentId": "1", "title": "اسم الفاعل", "subtitle": "يرفع فاعلاً", "badge": "مبني للمعلوم" },
+      { "id": "3", "parentId": "1", "title": "اسم المفعول", "subtitle": "يرفع نائب فاعل", "badge": "مبني للمجهول" }
+    ]
+  }`);
+  assert.ok(jsonDiagram);
+  assert.equal(jsonDiagram.title, 'أنواع المشتقات العاملة');
+  assert.equal(jsonDiagram.type, 'comparison');
+  assert.equal(jsonDiagram.nodes.length, 3);
+  assert.equal(jsonDiagram.nodes[1].parentId, '1');
+  assert.equal(jsonDiagram.nodes[2].badge, 'مبني للمجهول');
+
+  const legacyArrow = parseVisualDiagramSpec([
+    'flowchart TD',
+    '  A["اسم المفعول<br/>المُتقَن عملُه"] -->|معموله| B["عملُه<br/>نائب فاعل مرفوع"]',
+    '  A --> C["شروط الإعمال<br/>مقترن بـ ال أو مجرد معتمد"]',
+  ].join('\n'));
+  assert.ok(legacyArrow);
+  assert.equal(legacyArrow.title, 'اسم المفعول');
+  assert.equal(legacyArrow.nodes.length, 3);
+  assert.equal(legacyArrow.nodes[0].subtitle, 'المُتقَن عملُه');
+  assert.equal(legacyArrow.nodes[1].parentId, 'A');
+  assert.equal(legacyArrow.nodes[1].badge, 'معموله');
+  assert.equal(legacyArrow.nodes[2].title, 'شروط الإعمال');
+});
+
+test('sanitizeStrictArabicOutput protects ```diagram JSON structure while stripping English words from visible Arabic fields', () => {
+  const dirty = [
+    'شرح المشتقات Grammar في النحو.',
+    '',
+    '```diagram',
+    '{',
+    '  "title": "المشتقات Arabic Grammar",',
+    '  "type": "hierarchy",',
+    '  "nodes": [',
+    '    { "id": "1", "parentId": null, "title": "اسم المفعول Passive", "subtitle": "يرفع نائب فاعل مرفوع Subject", "badge": "قاعدة Rule" }',
+    '  ]',
+    '}',
+    '```',
+  ].join('\n');
+
+  const cleaned = sanitizeStrictArabicOutput(dirty);
+  assert.ok(cleaned.includes('```diagram'));
+  assert.equal(/Grammar|Passive|Subject|Rule/i.test(cleaned), false);
+
+  const match = cleaned.match(/```diagram\s*\n([\s\S]*?)```/);
+  assert.ok(match);
+  const parsedAfterClean = parseVisualDiagramSpec(match[1]);
+  assert.ok(parsedAfterClean);
+  assert.equal(parsedAfterClean.title, 'المشتقات');
+  assert.equal(parsedAfterClean.nodes[0].title, 'اسم المفعول');
+  assert.equal(parsedAfterClean.nodes[0].subtitle, 'يرفع نائب فاعل مرفوع');
+  assert.equal(parsedAfterClean.nodes[0].badge, 'قاعدة');
+});
+
 
 
 

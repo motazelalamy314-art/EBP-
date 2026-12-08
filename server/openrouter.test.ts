@@ -15,6 +15,8 @@ import {
   OpenRouterError,
   SCRAPE_WEBPAGE_TOOL_DEFINITION,
   STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE,
+  VISUAL_DIAGRAM_STRICT_ARABIC_RULE,
+  VISUAL_DIAGRAM_SYSTEM_RULE,
   buildOpenRouterPayload,
   callOpenRouterChat,
   extractOpenRouterText,
@@ -568,7 +570,7 @@ test('testOpenRouterConnection requires apiKey and sends lightweight completion 
   assert.ok(result.message.includes('OpenRouter'));
 });
 
-test('buildOpenRouterPayload injects rich flowchart TD/LR Mermaid rules (banning mindmap and abstract web photos) without duplicating', () => {
+test('buildOpenRouterPayload injects structured ```diagram JSON rules (banning mermaid, flowchart, mindmap, and abstract web photos) without duplicating', () => {
   const generalPayload = buildOpenRouterPayload({
     messages: [
       { role: 'system', content: 'أنت معلم ذكي' },
@@ -576,10 +578,10 @@ test('buildOpenRouterPayload injects rich flowchart TD/LR Mermaid rules (banning
     ],
   });
   const sysGeneral = String(generalPayload.messages[0].content);
-  assert.ok(sysGeneral.includes(MERMAID_DIAGRAM_SYSTEM_RULE));
-  assert.ok(sysGeneral.includes('flowchart TD'));
-  assert.ok(sysGeneral.includes('<br/>'));
-  assert.ok(sysGeneral.includes('يُمنع تماماً استخدام صيغة mindmap'));
+  assert.ok(sysGeneral.includes(VISUAL_DIAGRAM_SYSTEM_RULE));
+  assert.ok(sysGeneral.includes('```diagram'));
+  assert.ok(sysGeneral.includes('"parentId": null'));
+  assert.ok(sysGeneral.includes('يُمنع تماماً استخدام صيغة mermaid'));
   assert.ok(sysGeneral.includes('Caridea'));
 
   const strictPayload = buildOpenRouterPayload({
@@ -589,28 +591,32 @@ test('buildOpenRouterPayload injects rich flowchart TD/LR Mermaid rules (banning
     ],
   });
   const sysStrict = String(strictPayload.messages[0].content);
-  assert.ok(sysStrict.includes(MERMAID_STRICT_ARABIC_DIAGRAM_RULE));
-  assert.ok(sysStrict.includes('<br/>'));
-  assert.ok(sysStrict.includes('يُمنع تماماً استخدام صيغة mindmap'));
+  assert.ok(sysStrict.includes(VISUAL_DIAGRAM_STRICT_ARABIC_RULE));
+  assert.ok(sysStrict.includes('```diagram'));
+  assert.ok(sysStrict.includes('"parentId": null'));
+  assert.ok(sysStrict.includes('يُمنع تماماً استخدام صيغة mermaid'));
   assert.ok(sysStrict.includes('Rosetta Stone'));
   assert.ok(sysStrict.includes('علاقات المجاز المرسل وأمثلتها'));
   assert.equal(sysStrict.includes('Averroes'), false);
 
   const alreadyInjected = buildOpenRouterPayload({
     messages: [
-      { role: 'system', content: 'أنت معلم\n\n```mermaid\nflowchart TD\n```' },
+      {
+        role: 'system',
+        content: 'أنت معلم\n\n```diagram\n{"title":"درس","nodes":[{"id":"1","parentId":null,"title":"أساس"}]}\n```',
+      },
       { role: 'user', content: 'اشرح' },
     ],
   });
   assert.equal(
-    String(alreadyInjected.messages[0].content).includes(MERMAID_DIAGRAM_SYSTEM_RULE),
+    String(alreadyInjected.messages[0].content).includes(VISUAL_DIAGRAM_SYSTEM_RULE),
     false
   );
 });
 
 test('buildOpenRouterPayload excludes exam, quiz, Q&A, and script prompts from mandatory visual aids rule', () => {
-  assert.ok(MERMAID_DIAGRAM_SYSTEM_RULE.includes('وسيلتين بصريتين على الأقل'));
-  assert.ok(MERMAID_DIAGRAM_SYSTEM_RULE.includes('[[WEB_IMAGE:'));
+  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('مخططين (2) تفصيليين على الأقل'));
+  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('[[WEB_IMAGE:'));
 
   for (const modeMarker of [
     'وضع الشرح: "امتحان"',
@@ -626,8 +632,8 @@ test('buildOpenRouterPayload excludes exam, quiz, Q&A, and script prompts from m
       ],
     });
     const sys = String(payload.messages[0].content);
-    assert.equal(sys.includes(MERMAID_DIAGRAM_SYSTEM_RULE), false);
-    assert.equal(sys.includes('وسيلتين بصريتين على الأقل'), false);
+    assert.equal(sys.includes(VISUAL_DIAGRAM_SYSTEM_RULE), false);
+    assert.equal(sys.includes('مخططين (2) تفصيليين على الأقل'), false);
   }
 });
 

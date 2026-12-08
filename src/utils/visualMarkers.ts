@@ -775,4 +775,399 @@ export function extractReferencedSourceIdsFromMarkdown(markdown: string): string
   return ids;
 }
 
+export interface VisualDiagramNode {
+  id: string;
+  parentId: string | null;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+}
+
+export interface VisualDiagramData {
+  title: string;
+  type: 'hierarchy' | 'comparison';
+  nodes: VisualDiagramNode[];
+}
+
+function normalizeDiagramTextField(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
+
+function splitLabelIntoTitleAndSubtitle(rawLabel: string): {
+  title: string;
+  subtitle?: string;
+} {
+  const normalized = normalizeDiagramTextField(rawLabel);
+  if (!normalized) return { title: '' };
+  const lines = normalized.split('\n').filter(Boolean);
+  const title = lines[0] || '';
+  const subtitle = lines.slice(1).join('\n').trim();
+  return subtitle ? { title, subtitle } : { title };
+}
+
+function tryParseDiagramJson(rawCode: string): VisualDiagramData | null {
+  let candidate = (rawCode || '').trim();
+  if (!candidate) return null;
+
+  // Unwrap accidental inner markdown fence if present
+  const innerFence = candidate.match(/^```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```$/);
+  if (innerFence) {
+    candidate = innerFence[1].trim();
+  }
+
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace === -1 || lastBrace <= firstBrace) {
+    return null;
+  }
+
+  const jsonSlice = candidate.slice(firstBrace, lastBrace + 1);
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(jsonSlice);
+  } catch {
+    try {
+      // Remove trailing commas before } or ] as a lenient recovery
+      const noTrailingCommas = jsonSlice.replace(/,\s*([}\]])/g, '$1');
+      parsed = JSON.parse(noTrailingCommas);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as {
+    title?: unknown;
+    type?: unknown;
+    nodes?: unknown;
+  };
+  if (!Array.isArray(obj.nodes) || obj.nodes.length === 0) {
+    return null;
+  }
+
+  const normalizedNodes: VisualDiagramNode[] = [];
+  const seenIds = new Set<string>();
+
+  obj.nodes.forEach((rawNode, index) => {
+    if (!rawNode || typeof rawNode !== 'object') return;
+    const rec = rawNode as {
+      id?: unknown;
+      parentId?: unknown;
+      title?: unknown;
+      subtitle?: unknown;
+      badge?: unknown;
+    };
+
+    const baseId = String(rec.id ?? index + 1).trim() || String(index + 1);
+    const id = seenIds.has(baseId) ? `${baseId}_${index + 1}` : baseId;
+    seenIds.add(id);
+
+    const rawParent = rec.parentId;
+    const parentStr =
+      rawParent === null || rawParent === undefined
+        ? ''
+        : String(rawParent).trim();
+    const parentId =
+      !parentStr || parentStr.toLowerCase() === 'null' ? null : parentStr;
+
+    const rawTitle = normalizeDiagramTextField(rec.title);
+    const rawSubtitle = normalizeDiagramTextField(rec.subtitle);
+    const rawBadge = normalizeDiagramTextField(rec.badge);
+
+    // If title had embedded newlines and no explicit subtitle, split cleanly
+    const split = !rawSubtitle && rawTitle.includes('\n')
+      ? splitLabelIntoTitleAndSubtitle(rawTitle)
+      : { title: rawTitle || rawSubtitle || id, subtitle: rawSubtitle || undefined };
+
+    normalizedNodes.push({
+      id,
+      parentId: parentId === id ? null : parentId,
+      title: split.title || id,
+      ...(split.subtitle ? { subtitle: split.subtitle } : {}),
+      ...(rawBadge ? { badge: rawBadge } : {}),
+    });
+  });
+
+  if (normalizedNodes.length === 0) {
+    return null;
+  }
+
+  // Ensure parent references point to existing nodes (treat dangling parentId as root-level)
+  const idSet = new Set(normalizedNodes.map((n) => n.id));
+  const sanitizedNodes = normalizedNodes.map((n) => ({
+    ...n,
+    parentId: n.parentId && idSet.has(n.parentId) ? n.parentId : null,
+  }));
+
+  const rootNodes = sanitizedNodes.filter((n) => n.parentId === null);
+  const explicitTitle = normalizeDiagramTextField(obj.title);
+  const diagramTitle =
+    explicitTitle ||
+    (rootNodes.length === 1 ? rootNodes[0].title : '') ||
+    sanitizedNodes[0]?.title ||
+    'مخطط توضيحي ذكي';
+
+  const type: 'hierarchy' | 'comparison' =
+    obj.type === 'comparison' ? 'comparison' : 'hierarchy';
+
+  return {
+    title: diagramTitle,
+    type,
+    nodes: sanitizedNodes,
+  };
+}
+
+function parseNodeToken(token: string): { id: string; rawLabel?: string } | null {
+  const cleaned = (token || '').trim().replace(/^;+|;+$/g, '').trim();
+  if (!cleaned) return null;
+
+  const quotedMatch = cleaned.match(
+    /^([A-Za-z][A-Za-z0-9_-]*)\s*(?:\[\[|\[\(|\[\s*\/|\[\s*\\|\[|\(\(|\(|\{)\s*"([^"]+)"\s*(?:\]\]|\)\]|\s*\/\]|\s*\\\]|\]|\)\)|\)|\})$/
+  );
+  if (quotedMatch) {
+    return { id: quotedMatch[1], rawLabel: quotedMatch[2] };
+  }
+
+  const unquotedMatch = cleaned.match(
+    /^([A-Za-z][A-Za-z0-9_-]*)\s*(?:\[\[|\[\(|\[|\(\(|\(|\{)\s*([^\[\]\(\)\{\}]+?)\s*(?:\]\]|\)\]|\]|\)\)|\)|\})$/
+  );
+  if (unquotedMatch) {
+    return { id: unquotedMatch[1], rawLabel: unquotedMatch[2] };
+  }
+
+  const bareIdMatch = cleaned.match(/^([A-Za-z][A-Za-z0-9_-]*)$/);
+  if (bareIdMatch) {
+    return { id: bareIdMatch[1] };
+  }
+
+  return null;
+}
+
+function parseLegacyArrowDiagram(rawCode: string): VisualDiagramData | null {
+  const normalized = normalizeMermaidSyntax(rawCode);
+  if (!normalized) return null;
+
+  const lines = normalized
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('%%'));
+
+  if (lines.length === 0) return null;
+
+  // Handle legacy mindmap indentation trees
+  if (/^mindmap\b/i.test(lines[0])) {
+    const rawLines = normalized
+      .split('\n')
+      .filter((l) => l.trim() && !l.trim().startsWith('%%'))
+      .slice(1);
+    const nodes: VisualDiagramNode[] = [];
+    const stack: Array<{ indent: number; id: string }> = [];
+
+    rawLines.forEach((rawLine, idx) => {
+      const indent = rawLine.match(/^(\s*)/)?.[1].length ?? 0;
+      const body = rawLine
+        .trim()
+        .replace(/^root\s*\(\(([\s\S]+)\)\)$/i, '$1')
+        .replace(/^root\s*\(([\s\S]+)\)$/i, '$1')
+        .replace(/^["'\[(\{]+|["'\]\)\}]+$/g, '')
+        .trim();
+      if (!body) return;
+
+      while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
+        stack.pop();
+      }
+      const id = String(idx + 1);
+      const parentId = stack.length > 0 ? stack[stack.length - 1].id : null;
+      const { title, subtitle } = splitLabelIntoTitleAndSubtitle(body);
+      if (!title) return;
+      nodes.push({
+        id,
+        parentId,
+        title,
+        ...(subtitle ? { subtitle } : {}),
+      });
+      stack.push({ indent, id });
+    });
+
+    if (nodes.length === 0) return null;
+    return {
+      title: nodes[0].title,
+      type: 'hierarchy',
+      nodes,
+    };
+  }
+
+  const nodeMap = new Map<string, VisualDiagramNode>();
+  const nodeOrder: string[] = [];
+
+  const upsertNode = (
+    id: string,
+    rawLabel?: string,
+    parentId?: string | null,
+    badge?: string
+  ) => {
+    const existing = nodeMap.get(id);
+    const parsedLabel = rawLabel ? splitLabelIntoTitleAndSubtitle(rawLabel) : null;
+
+    if (!existing) {
+      const node: VisualDiagramNode = {
+        id,
+        parentId: parentId ?? null,
+        title: parsedLabel?.title || id,
+        ...(parsedLabel?.subtitle ? { subtitle: parsedLabel.subtitle } : {}),
+        ...(badge ? { badge } : {}),
+      };
+      nodeMap.set(id, node);
+      nodeOrder.push(id);
+      return;
+    }
+
+    if (parsedLabel?.title && (existing.title === existing.id || parsedLabel.title.length >= existing.title.length)) {
+      existing.title = parsedLabel.title;
+      if (parsedLabel.subtitle) {
+        existing.subtitle = parsedLabel.subtitle;
+      }
+    }
+    if (parentId && !existing.parentId && parentId !== id) {
+      existing.parentId = parentId;
+    }
+    if (badge && !existing.badge) {
+      existing.badge = badge;
+    }
+  };
+
+  for (const line of lines) {
+    if (
+      /^(?:flowchart|graph|direction|subgraph|end|classDef|class\b|style\b|linkStyle)\b/i.test(
+        line
+      )
+    ) {
+      continue;
+    }
+
+    // Match arrow expressions: LEFT -->|optional label| RIGHT, LEFT -- label --> RIGHT, LEFT --> RIGHT, LEFT --- RIGHT
+    const arrowMatch = line.match(
+      /^(.+?)\s*(?:--+>\s*(?:\|([^|]+)\|)?|==+>\s*(?:\|([^|]+)\|)?|-\.+->\s*(?:\|([^|]+)\|)?|--\s+([^-\n]+?)\s+-->|---)\s*(.+)$/
+    );
+    if (arrowMatch) {
+      const leftToken = parseNodeToken(arrowMatch[1]);
+      const edgeLabel = normalizeDiagramTextField(
+        arrowMatch[2] || arrowMatch[3] || arrowMatch[4] || arrowMatch[5] || ''
+      );
+      // Handle chained arrows like A --> B --> C by splitting right side if needed
+      const rightRaw = arrowMatch[6];
+      const subParts = rightRaw.split(/\s*(?:--+>|==+>|-\.+->|---)\s*/);
+      let prevId = leftToken?.id || '';
+      if (leftToken) {
+        upsertNode(leftToken.id, leftToken.rawLabel);
+      }
+
+      for (let i = 0; i < subParts.length; i += 1) {
+        let part = subParts[i].trim();
+        let partEdgeLabel = i === 0 ? edgeLabel : '';
+        const pipeLead = part.match(/^\|([^|]+)\|\s*(.+)$/);
+        if (pipeLead) {
+          partEdgeLabel = normalizeDiagramTextField(pipeLead[1]);
+          part = pipeLead[2].trim();
+        }
+        const rightToken = parseNodeToken(part);
+        if (rightToken) {
+          upsertNode(
+            rightToken.id,
+            rightToken.rawLabel,
+            prevId && prevId !== rightToken.id ? prevId : null,
+            partEdgeLabel || undefined
+          );
+          prevId = rightToken.id;
+        }
+      }
+      continue;
+    }
+
+    // Standalone node declaration: A["..."]
+    const standalone = parseNodeToken(line);
+    if (standalone && standalone.rawLabel) {
+      upsertNode(standalone.id, standalone.rawLabel);
+    }
+  }
+
+  if (nodeOrder.length === 0) return null;
+
+  const nodes = nodeOrder.map((id) => nodeMap.get(id)!);
+  const roots = nodes.filter((n) => n.parentId === null);
+  const diagramTitle =
+    roots.length === 1 ? roots[0].title : nodes[0]?.title || 'مخطط توضيحي ذكي';
+
+  return {
+    title: diagramTitle,
+    type: 'hierarchy',
+    nodes,
+  };
+}
+
+/**
+ * Parses either structured ```diagram JSON blocks or legacy arrow/mermaid syntax (`A["..."] --> B["..."]`)
+ * into normalized RTL diagram data ready for native React rendering.
+ */
+export function parseVisualDiagramSpec(rawCode: string): VisualDiagramData | null {
+  const fromJson = tryParseDiagramJson(rawCode);
+  if (fromJson) return fromJson;
+  return parseLegacyArrowDiagram(rawCode);
+}
+
+/**
+ * Cleans all human-readable Arabic fields inside a structured diagram while keeping
+ * JSON keys and structural hierarchy intact.
+ */
+export function sanitizeDiagramJsonStrictArabic(
+  rawDiagramBody: string,
+  cleanTextFn: (input: string) => string
+): string {
+  const parsed = parseVisualDiagramSpec(rawDiagramBody);
+  if (!parsed) return '';
+
+  const cleanPreservingLines = (text: string | undefined): string => {
+    if (!text) return '';
+    return text
+      .split('\n')
+      .map((line) => cleanTextFn(line).trim())
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+  };
+
+  const cleanedTitle = cleanPreservingLines(parsed.title) || 'مخطط توضيحي ذكي';
+  const cleanedNodes: VisualDiagramNode[] = parsed.nodes.map((node) => {
+    const cleanNodeTitle = cleanPreservingLines(node.title) || 'عنصر';
+    const cleanSubtitle = cleanPreservingLines(node.subtitle);
+    const cleanBadge = cleanPreservingLines(node.badge);
+    return {
+      id: node.id,
+      parentId: node.parentId,
+      title: cleanNodeTitle,
+      ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
+      ...(cleanBadge ? { badge: cleanBadge } : {}),
+    };
+  });
+
+  const output: VisualDiagramData = {
+    title: cleanedTitle,
+    type: parsed.type,
+    nodes: cleanedNodes,
+  };
+
+  return JSON.stringify(output, null, 2);
+}
+
+
 

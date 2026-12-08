@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import mermaid from 'mermaid';
+import { toPng } from 'html-to-image';
 import {
   AlertTriangle,
   BookOpen,
@@ -11,6 +11,7 @@ import {
   Expand,
   FileImage,
   FileText,
+  GitBranch,
   Loader2,
   Sparkles,
   Upload,
@@ -26,13 +27,15 @@ import {
 import {
   extractReferencedSourceIdsFromMarkdown,
   isWebImageForbiddenSubject,
-  normalizeMermaidSyntax,
   normalizeSvgCodeBlocksInMarkdown,
   parseSvgDimensions,
+  parseVisualDiagramSpec,
   sanitizeSvgMarkup,
   splitMarkdownWithVisualMarkers,
   stripWebImageDirectives,
   type SourcePageCitation,
+  type VisualDiagramData,
+  type VisualDiagramNode,
   type WebImageDirective,
 } from '../utils/visualMarkers';
 import { isSafeSourceImageDataUrl, normalizeSearchText } from '../utils/sourceLookup';
@@ -44,46 +47,6 @@ interface MarkdownRendererProps {
   sources?: SourceItem[];
   subjectId?: SubjectId | 'general';
   subjectNameAr?: string;
-}
-
-let mermaidInitialized = false;
-function ensureMermaidInitialized() {
-  if (mermaidInitialized) return;
-  mermaid.initialize({
-    startOnLoad: false,
-    suppressErrorRendering: true,
-    theme: 'base',
-    securityLevel: 'loose',
-    themeVariables: {
-      primaryColor: '#1e1b4b',
-      primaryTextColor: '#f8fafc',
-      primaryBorderColor: '#818cf8',
-      lineColor: '#94a3b8',
-      secondaryColor: '#0f172a',
-      tertiaryColor: '#1e293b',
-    },
-    flowchart: {
-      htmlLabels: true,
-      curve: 'basis',
-    },
-  });
-  mermaidInitialized = true;
-}
-
-function cleanupMermaidArtifacts(diagramId?: string) {
-  if (typeof document === 'undefined') return;
-  if (diagramId) {
-    document.getElementById(`d${diagramId}`)?.remove();
-    const strayEl = document.getElementById(diagramId);
-    if (strayEl && strayEl.parentElement === document.body) {
-      strayEl.remove();
-    }
-  }
-  document
-    .querySelectorAll(
-      'body > svg[id^="dmermaid"], body > svg[id^="dmeridian_mmd_"], body > div[id^="dmermaid"], body > div[id^="dmeridian_mmd_"], body > svg[aria-roledescription="error"]'
-    )
-    .forEach((el) => el.remove());
 }
 
 const SVG_ATTR_TO_REACT_PROP: Record<string, string> = {
@@ -191,48 +154,6 @@ function SafeSvgCanvas({ sanitizedSvg }: { sanitizedSvg: string }) {
   return <>{reactSvg}</>;
 }
 
-/**
- * Strips any <script> tags and inline on* / javascript: handlers from parsed SVG nodes
- * before mounting into the DOM.
- */
-function hardenParsedSvgElement(svgRoot: Element) {
-  svgRoot.querySelectorAll('script, iframe, object, embed').forEach((el) => el.remove());
-  const allNodes = [svgRoot, ...Array.from(svgRoot.querySelectorAll('*'))];
-  for (const node of allNodes) {
-    for (const attr of Array.from(node.attributes)) {
-      const lowerName = attr.name.toLowerCase();
-      const val = attr.value.trim();
-      if (
-        lowerName.startsWith('on') ||
-        /javascript:|vbscript:/i.test(val)
-      ) {
-        node.removeAttribute(attr.name);
-      }
-    }
-  }
-}
-
-function SvgClonePreview({ sourceSvg }: { sourceSvg: SVGSVGElement | null }) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host || !sourceSvg) return;
-    const cloned = sourceSvg.cloneNode(true) as SVGSVGElement;
-    cloned.removeAttribute('style');
-    cloned.style.maxWidth = '100%';
-    cloned.style.height = 'auto';
-    cloned.style.display = 'block';
-    cloned.style.margin = '0 auto';
-    host.replaceChildren(cloned);
-    return () => {
-      host.replaceChildren();
-    };
-  }, [sourceSvg]);
-
-  return <div ref={hostRef} className="w-full flex items-center justify-center" />;
-}
-
 function triggerDataUrlDownload(dataUrl: string, filename: string) {
   const anchor = document.createElement('a');
   anchor.href = dataUrl;
@@ -250,83 +171,6 @@ function utf8ToBase64(str: string): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
-}
-
-function getSvgExportSize(svgEl: SVGSVGElement): { width: number; height: number } {
-  const vb = svgEl.getAttribute('viewBox');
-  if (vb) {
-    const parts = vb
-      .trim()
-      .split(/[\s,]+/)
-      .map((n) => Number.parseFloat(n));
-    if (parts.length === 4 && Number.isFinite(parts[2]) && Number.isFinite(parts[3]) && parts[2] > 0 && parts[3] > 0) {
-      return { width: Math.ceil(parts[2]), height: Math.ceil(parts[3]) };
-    }
-  }
-  const rect = svgEl.getBoundingClientRect();
-  if (rect.width > 10 && rect.height > 10) {
-    return { width: Math.ceil(rect.width), height: Math.ceil(rect.height) };
-  }
-  return { width: 900, height: 500 };
-}
-
-/**
- * Replaces <foreignObject> HTML node labels (produced by Mermaid htmlLabels: true) with pure
- * SVG <text>/<tspan> elements so canvas export succeeds without cross-origin/tainted-canvas errors.
- */
-function replaceForeignObjectsWithSvgText(svgClone: SVGSVGElement) {
-  const foreignObjects = Array.from(svgClone.querySelectorAll('foreignObject'));
-  const svgNs = 'http://www.w3.org/2000/svg';
-
-  for (const fo of foreignObjects) {
-    fo.querySelectorAll('br').forEach((br) => {
-      br.replaceWith('\n');
-    });
-    const lines = (fo.textContent || '')
-      .split('\n')
-      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
-      .filter(Boolean);
-    const x = Number.parseFloat(fo.getAttribute('x') || '0') || 0;
-    const y = Number.parseFloat(fo.getAttribute('y') || '0') || 0;
-    const width = Number.parseFloat(fo.getAttribute('width') || '120') || 120;
-    const height = Number.parseFloat(fo.getAttribute('height') || '36') || 36;
-
-    if (lines.length > 0) {
-      const textEl = document.createElementNS(svgNs, 'text');
-      const centerX = x + width / 2;
-      const lineHeight = 18;
-      const startY = y + height / 2 - ((lines.length - 1) * lineHeight) / 2;
-      textEl.setAttribute('x', String(centerX));
-      textEl.setAttribute('y', String(startY));
-      textEl.setAttribute('fill', '#f8fafc');
-      textEl.setAttribute('font-size', '14');
-      textEl.setAttribute('font-weight', '600');
-      textEl.setAttribute(
-        'font-family',
-        "'Cairo', 'Tajawal', 'Segoe UI', Tahoma, Arial, sans-serif"
-      );
-      textEl.setAttribute('text-anchor', 'middle');
-      textEl.setAttribute('dominant-baseline', 'central');
-      textEl.setAttribute('direction', 'rtl');
-
-      if (lines.length === 1) {
-        textEl.textContent = lines[0];
-      } else {
-        lines.forEach((lineText, idx) => {
-          const tspan = document.createElementNS(svgNs, 'tspan');
-          tspan.setAttribute('x', String(centerX));
-          if (idx > 0) {
-            tspan.setAttribute('dy', String(lineHeight));
-          }
-          tspan.textContent = lineText;
-          textEl.appendChild(tspan);
-        });
-      }
-      fo.parentNode?.replaceChild(textEl, fo);
-    } else {
-      fo.remove();
-    }
-  }
 }
 
 async function svgMarkupToPngDataUrl(
@@ -370,7 +214,7 @@ const ImageLightboxModal: React.FC<{
   imageUrl?: string;
   isDarkStage?: boolean;
   sanitizedSvg?: string;
-  mermaidSvgElement?: SVGSVGElement | null;
+  visualDiagramData?: VisualDiagramData | null;
   onDownloadPng?: () => void;
   onClose: () => void;
 }> = ({
@@ -379,7 +223,7 @@ const ImageLightboxModal: React.FC<{
   imageUrl,
   isDarkStage = false,
   sanitizedSvg,
-  mermaidSvgElement,
+  visualDiagramData,
   onDownloadPng,
   onClose,
 }) => {
@@ -470,13 +314,13 @@ const ImageLightboxModal: React.FC<{
                 isDarkStage ? 'bg-slate-950' : 'bg-white'
               }`}
             />
-          ) : mermaidSvgElement ? (
+          ) : visualDiagramData ? (
             <div
               dir="rtl"
               style={{ width: `${zoomPercent}%`, maxWidth: zoomPercent === 100 ? '100%' : 'none' }}
-              className="rounded-xl border border-slate-700 bg-slate-900 p-4 transition-[width] duration-150"
+              className="rounded-xl border border-slate-700 bg-[#020617] p-4 sm:p-6 transition-[width] duration-150"
             >
-              <SvgClonePreview sourceSvg={mermaidSvgElement} />
+              <VisualDiagramCanvas data={visualDiagramData} />
             </div>
           ) : sanitizedSvg ? (
             <div
@@ -894,127 +738,219 @@ const WebImageVisualCard: React.FC<{ directive: WebImageDirective }> = ({ direct
   );
 };
 
-let mermaidRenderCounter = 0;
+const DiagramSubNodeCard: React.FC<{
+  node: VisualDiagramNode;
+  childrenMap: Map<string, VisualDiagramNode[]>;
+  visitedIds: Set<string>;
+}> = ({ node, childrenMap, visitedIds }) => {
+  const children = (childrenMap.get(node.id) || []).filter(
+    (c) => !visitedIds.has(c.id)
+  );
+  const nextVisited = new Set(visitedIds);
+  children.forEach((c) => nextVisited.add(c.id));
 
-const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
-  const reactId = useId();
-  const svgHostRef = useRef<HTMLDivElement | null>(null);
-  const [renderedSvgEl, setRenderedSvgEl] = useState<SVGSVGElement | null>(null);
-  const [isRendering, setIsRendering] = useState<boolean>(true);
-  const [renderError, setRenderError] = useState<string>('');
+  return (
+    <div className="rounded-lg border border-[#334155] bg-[#0f172a] p-3 text-right shadow-sm">
+      {node.badge && (
+        <span className="inline-block mb-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#1e1b4b] text-[#c7d2fe] border border-[#818cf8]/40">
+          {node.badge}
+        </span>
+      )}
+      <h5 className="text-xs sm:text-sm font-bold text-white leading-snug">
+        {node.title}
+      </h5>
+      {node.subtitle && (
+        <p className="mt-1 text-xs text-slate-300 leading-relaxed whitespace-pre-line">
+          {node.subtitle}
+        </p>
+      )}
+      {children.length > 0 && (
+        <div className="mt-2.5 pt-2.5 border-t border-slate-800/80 pr-3 border-r-2 border-r-[#818cf8]/50 space-y-2">
+          {children.map((child) => (
+            <DiagramSubNodeCard
+              key={child.id}
+              node={child}
+              childrenMap={childrenMap}
+              visitedIds={nextVisited}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const VisualDiagramCanvas: React.FC<{ data: VisualDiagramData }> = ({ data }) => {
+  const { rootNode, topBranches, childrenMap } = useMemo(() => {
+    const map = new Map<string, VisualDiagramNode[]>();
+    for (const node of data.nodes) {
+      if (node.parentId) {
+        const list = map.get(node.parentId) || [];
+        list.push(node);
+        map.set(node.parentId, list);
+      }
+    }
+
+    const roots = data.nodes.filter((n) => n.parentId === null);
+    if (roots.length === 1) {
+      const root = roots[0];
+      const directChildren = map.get(root.id) || [];
+      return {
+        rootNode: root,
+        topBranches: directChildren,
+        childrenMap: map,
+      };
+    }
+
+    // Multiple roots or flat list: treat diagram title as root header and all root nodes as branches
+    return {
+      rootNode: null,
+      topBranches: roots.length > 0 ? roots : data.nodes,
+      childrenMap: map,
+    };
+  }, [data]);
+
+  const rootTitle = data.title || rootNode?.title || 'مخطط توضيحي ذكي';
+  const showRootNodeExtraTitle =
+    Boolean(rootNode?.title) &&
+    rootNode!.title.trim() !== rootTitle.trim();
+  const rootSubtitle = rootNode?.subtitle || '';
+  const rootBadge = rootNode?.badge || '';
+
+  const gridColsClass =
+    topBranches.length <= 1
+      ? 'grid-cols-1 max-w-lg mx-auto'
+      : topBranches.length === 2 || data.type === 'comparison'
+        ? 'grid-cols-1 md:grid-cols-2'
+        : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3';
+
+  const crossbarWidthClass =
+    topBranches.length === 2
+      ? 'w-1/2'
+      : topBranches.length >= 3
+        ? 'w-2/3'
+        : 'w-0';
+
+  return (
+    <div dir="rtl" className="w-full font-sans select-text">
+      {/* Prominent Root Header Card */}
+      <div className="max-w-xl mx-auto rounded-2xl border-2 border-[#818cf8] bg-[#1e1b4b] px-5 py-4 text-center shadow-lg">
+        {rootBadge && (
+          <span className="inline-block mb-2 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-[#818cf8]/20 text-indigo-100 border border-[#818cf8]/50">
+            {rootBadge}
+          </span>
+        )}
+        <h4 className="text-base sm:text-lg font-extrabold text-white leading-snug">
+          {rootTitle}
+        </h4>
+        {showRootNodeExtraTitle && (
+          <p className="mt-1 text-sm font-bold text-indigo-200 leading-snug">
+            {rootNode?.title}
+          </p>
+        )}
+        {rootSubtitle && (
+          <p className="mt-1.5 text-xs sm:text-sm text-indigo-100/90 leading-relaxed whitespace-pre-line">
+            {rootSubtitle}
+          </p>
+        )}
+      </div>
+
+      {/* Connector Lines & Responsive Branch Grid */}
+      {topBranches.length > 0 && (
+        <div className="mt-0">
+          <div className="w-0.5 h-5 bg-[#818cf8]/80 mx-auto" aria-hidden="true" />
+
+          {topBranches.length > 1 && (
+            <div
+              className={`hidden md:block h-0.5 bg-[#818cf8]/65 mx-auto ${crossbarWidthClass}`}
+              aria-hidden="true"
+            />
+          )}
+
+          <div className={`grid gap-4 ${gridColsClass}`}>
+            {topBranches.map((branch) => {
+              const grandchildren = (childrenMap.get(branch.id) || []).filter(
+                (c) => c.id !== rootNode?.id && c.id !== branch.id
+              );
+              const visited = new Set<string>([
+                ...(rootNode ? [rootNode.id] : []),
+                branch.id,
+                ...grandchildren.map((g) => g.id),
+              ]);
+
+              return (
+                <div key={branch.id} className="flex flex-col">
+                  <div
+                    className="w-0.5 h-4 bg-[#818cf8]/75 mx-auto shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="flex-1 rounded-xl border border-[#334155] bg-[#0f172a] p-4 shadow-md text-right flex flex-col">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      {branch.badge ? (
+                        <span className="inline-block px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-[#1e1b4b] text-[#c7d2fe] border border-[#818cf8]/40">
+                          {branch.badge}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#818cf8]">
+                          <GitBranch className="w-3 h-3" />
+                        </span>
+                      )}
+                    </div>
+
+                    <h5 className="text-sm sm:text-base font-bold text-white leading-snug">
+                      {branch.title}
+                    </h5>
+
+                    {branch.subtitle && (
+                      <p className="mt-2 text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line">
+                        {branch.subtitle}
+                      </p>
+                    )}
+
+                    {grandchildren.length > 0 && (
+                      <div className="mt-3 pt-3 border-t border-slate-800/90 pr-3 border-r-2 border-r-[#818cf8]/50 space-y-2.5">
+                        {grandchildren.map((child) => (
+                          <DiagramSubNodeCard
+                            key={child.id}
+                            node={child}
+                            childrenMap={childrenMap}
+                            visitedIds={visited}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
+  const captureRef = useRef<HTMLDivElement | null>(null);
   const [downloadError, setDownloadError] = useState<string>('');
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
 
-  const normalizedCode = useMemo(() => normalizeMermaidSyntax(rawCode), [rawCode]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setIsRendering(true);
-    setRenderError('');
-    setRenderedSvgEl(null);
-
-    const renderDiagram = async () => {
-      if (!normalizedCode) {
-        if (!cancelled) {
-          setRenderError('كود المخطط فارغ.');
-          setIsRendering(false);
-        }
-        return;
-      }
-
-      mermaidRenderCounter += 1;
-      const safeId = `meridian_mmd_${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}_${mermaidRenderCounter}`;
-
-      try {
-        ensureMermaidInitialized();
-        const { svg, bindFunctions } = await mermaid.render(safeId, normalizedCode);
-
-        if (cancelled) return;
-
-        if (
-          !svg ||
-          /aria-roledescription\s*=\s*["']error["']/i.test(svg) ||
-          /Syntax error in text/i.test(svg) ||
-          /class\s*=\s*["'][^"']*error-icon/i.test(svg)
-        ) {
-          throw new Error('تعذر رسم المخطط التوضيحي تلقائياً.');
-        }
-
-        const parser = new DOMParser();
-        const doc = parser.parseFromString(svg, 'image/svg+xml');
-        if (doc.querySelector('parsererror')) {
-          throw new Error('تعذر تحليل المخطط الناتج.');
-        }
-
-        const svgRoot = doc.documentElement;
-        if (!svgRoot || svgRoot.tagName.toLowerCase() !== 'svg') {
-          throw new Error('لم يُرجع Mermaid عنصر SVG صالحاً.');
-        }
-
-        hardenParsedSvgElement(svgRoot);
-        const imported = document.importNode(svgRoot, true) as unknown as SVGSVGElement;
-        imported.style.maxWidth = '100%';
-        imported.style.height = 'auto';
-        imported.style.display = 'block';
-        imported.style.margin = '0 auto';
-
-        if (svgHostRef.current) {
-          svgHostRef.current.replaceChildren(imported);
-          bindFunctions?.(svgHostRef.current);
-        }
-
-        setRenderedSvgEl(imported);
-        setIsRendering(false);
-      } catch (err) {
-        cleanupMermaidArtifacts(safeId);
-        if (!cancelled) {
-          setRenderError(
-            err instanceof Error ? err.message : 'تعذر رسم المخطط التوضيحي تلقائياً.'
-          );
-          setIsRendering(false);
-        }
-      } finally {
-        cleanupMermaidArtifacts(safeId);
-      }
-    };
-
-    void renderDiagram();
-    return () => {
-      cancelled = true;
-    };
-  }, [normalizedCode, reactId]);
+  const diagramData = useMemo(() => parseVisualDiagramSpec(rawCode), [rawCode]);
 
   const handleDownloadPng = useCallback(async () => {
-    const liveSvg = svgHostRef.current?.querySelector('svg') || renderedSvgEl;
-    if (!liveSvg) return;
+    const el = captureRef.current;
+    if (!el) return;
 
     setDownloadError('');
     setIsDownloading(true);
     try {
-      const { width, height } = getSvgExportSize(liveSvg);
-      const serializer = new XMLSerializer();
-
-      const clone1 = liveSvg.cloneNode(true) as SVGSVGElement;
-      clone1.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-      clone1.setAttribute('width', String(width));
-      clone1.setAttribute('height', String(height));
-
-      let pngUrl: string;
-      try {
-        const svgStr = serializer.serializeToString(clone1);
-        pngUrl = await svgMarkupToPngDataUrl(svgStr, width, height);
-      } catch {
-        // Fallback when htmlLabels <foreignObject> causes canvas tainting in strict browsers
-        const clone2 = liveSvg.cloneNode(true) as SVGSVGElement;
-        clone2.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-        clone2.setAttribute('width', String(width));
-        clone2.setAttribute('height', String(height));
-        replaceForeignObjectsWithSvgText(clone2);
-        const pureSvgStr = serializer.serializeToString(clone2);
-        pngUrl = await svgMarkupToPngDataUrl(pureSvgStr, width, height);
-      }
-
+      const pngUrl = await toPng(el, {
+        pixelRatio: 2,
+        backgroundColor: '#020617',
+        skipFonts: true,
+        cacheBust: true,
+      });
       triggerDataUrlDownload(pngUrl, `meridian-diagram-${Date.now()}.png`);
     } catch (err) {
       setDownloadError(
@@ -1023,9 +959,9 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
     } finally {
       setIsDownloading(false);
     }
-  }, [renderedSvgEl]);
+  }, []);
 
-  if (renderError) {
+  if (!diagramData) {
     return (
       <div
         dir="rtl"
@@ -1048,11 +984,11 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
   return (
     <div
       dir="rtl"
-      className="my-4 rounded-2xl border border-slate-700/80 bg-slate-900 text-slate-100 overflow-hidden shadow-md"
+      className="my-4 rounded-2xl border border-[#334155] bg-[#0f172a] text-slate-100 overflow-hidden shadow-md"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-950/90 border-b border-slate-800">
         <div className="flex items-center gap-2 text-xs font-bold text-indigo-300">
-          <Sparkles className="w-4 h-4 text-indigo-400 shrink-0" />
+          <Sparkles className="w-4 h-4 text-[#818cf8] shrink-0" />
           <span>مخطط توضيحي ذكي</span>
         </div>
 
@@ -1060,7 +996,7 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
           <button
             type="button"
             onClick={() => void handleDownloadPng()}
-            disabled={isRendering || !renderedSvgEl || isDownloading}
+            disabled={isDownloading}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors"
           >
             {isDownloading ? (
@@ -1073,8 +1009,7 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
           <button
             type="button"
             onClick={() => setIsExpanded(true)}
-            disabled={isRendering || !renderedSvgEl}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition-colors"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
           >
             <Expand className="w-3.5 h-3.5" />
             <span>تكبير</span>
@@ -1082,20 +1017,12 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
         </div>
       </div>
 
-      <div className="p-3 sm:p-5 bg-slate-900 overflow-x-auto">
-        {isRendering && (
-          <div className="flex items-center justify-center gap-2 py-8 text-xs sm:text-sm text-slate-300">
-            <Loader2 className="w-4 h-4 text-indigo-400 animate-spin" />
-            <span>جاري تجهيز المخطط التوضيحي...</span>
-          </div>
-        )}
-        <div
-          ref={svgHostRef}
-          dir="ltr"
-          className={`min-w-[280px] max-w-full mx-auto [&_svg]:max-w-full [&_svg]:h-auto ${
-            isRendering ? 'hidden' : 'block'
-          }`}
-        />
+      <div
+        ref={captureRef}
+        data-visual-diagram="true"
+        className="p-4 sm:p-6 bg-[#020617]"
+      >
+        <VisualDiagramCanvas data={diagramData} />
       </div>
 
       {downloadError && (
@@ -1104,10 +1031,10 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
         </div>
       )}
 
-      {isExpanded && renderedSvgEl && (
+      {isExpanded && (
         <ImageLightboxModal
-          title="مخطط توضيحي ذكي"
-          mermaidSvgElement={renderedSvgEl}
+          title={diagramData.title || 'مخطط توضيحي ذكي'}
+          visualDiagramData={diagramData}
           onDownloadPng={() => void handleDownloadPng()}
           onClose={() => setIsExpanded(false)}
         />
@@ -1325,15 +1252,22 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           const codeClass = String(firstChild.props.className || '');
           const rawCode = extractTextFromReactNode(firstChild.props.children).trim();
 
-          const isMermaidBlock =
+          const isDiagramBlock =
+            codeClass.includes('language-diagram') ||
             codeClass.includes('language-mermaid') ||
+            (codeClass.includes('language-json') &&
+              /"nodes"\s*:\s*\[/.test(rawCode)) ||
             ((!codeClass || codeClass === 'language-text') &&
-              /^\s*(?:flowchart\s+(?:TD|TB|BT|LR|RL)|graph\s+(?:TD|TB|BT|LR|RL)|mindmap|timeline)\b/i.test(
+              (/^\s*(?:flowchart\s+(?:TD|TB|BT|LR|RL)|graph\s+(?:TD|TB|BT|LR|RL)|mindmap|timeline)\b/i.test(
                 rawCode
-              ));
+              ) ||
+                (/^\s*\{[\s\S]*"nodes"\s*:\s*\[[\s\S]*\}\s*$/.test(rawCode)) ||
+                /[A-Za-z][A-Za-z0-9_-]*\s*(?:\[[^\]]+\]|\([^)]+\))?\s*(?:--+>|==+>)\s*[A-Za-z]/.test(
+                  rawCode
+                )));
 
-          if (isMermaidBlock && rawCode) {
-            return <MermaidDiagramCard rawCode={rawCode} />;
+          if (isDiagramBlock && rawCode) {
+            return <VisualDiagram rawCode={rawCode} />;
           }
 
           const isSvgBlock =
