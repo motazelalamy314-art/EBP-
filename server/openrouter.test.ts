@@ -7,11 +7,13 @@ import {
   MERMAID_DIAGRAM_SYSTEM_RULE,
   MERMAID_STRICT_ARABIC_DIAGRAM_RULE,
   OPENROUTER_ARABIC_PRIORITY_MODELS,
+  OPENROUTER_DEFAULT_MAX_TOKENS,
   OPENROUTER_DEFAULT_MODELS,
   OPENROUTER_DEFAULT_TEMPERATURE,
   OPENROUTER_DEFAULT_TOP_P,
   OPENROUTER_ENDPOINT,
   OPENROUTER_PROVIDER_ORDER,
+  OPENROUTER_VERIFIED_FREE_MODELS,
   OpenRouterError,
   SCRAPE_WEBPAGE_TOOL_DEFINITION,
   STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE,
@@ -21,21 +23,33 @@ import {
   callOpenRouterChat,
   extractOpenRouterText,
   extractOpenRouterToolCalls,
+  sanitizeOpenRouterFreeModel,
   testOpenRouterConnection,
   validateChatMessages,
 } from './openrouter.ts';
 
-test('OpenRouter constants match required endpoint, fallback models, and provider order', () => {
+test('OpenRouter constants match required endpoint, verified :free fallback models, max_tokens, and provider order', () => {
   assert.equal(OPENROUTER_ENDPOINT, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.deepEqual(
+    [...OPENROUTER_VERIFIED_FREE_MODELS],
+    [
+      'openrouter/free',
+      'google/gemma-3-27b-it:free',
+      'meta-llama/llama-3.3-70b-instruct:free',
+      'mistralai/mistral-small-3.1-24b-instruct:free',
+      'qwen/qwen3-235b-a22b:free',
+    ]
+  );
   assert.deepEqual(
     [...OPENROUTER_DEFAULT_MODELS],
     [
-      'google/gemini-2.5-flash',
-      'mistralai/mistral-small-2603',
-      'google/gemma-3-27b-it',
+      'openrouter/free',
+      'google/gemma-3-27b-it:free',
+      'meta-llama/llama-3.3-70b-instruct:free',
     ]
   );
   assert.equal(OPENROUTER_DEFAULT_MODELS.length, 3);
+  assert.equal(OPENROUTER_DEFAULT_MAX_TOKENS, 4096);
   assert.deepEqual(
     [...OPENROUTER_PROVIDER_ORDER],
     ['Google AI Studio', 'Mistral', 'Groq']
@@ -44,7 +58,7 @@ test('OpenRouter constants match required endpoint, fallback models, and provide
   assert.equal(OPENROUTER_DEFAULT_TOP_P, 0.85);
 });
 
-test('buildOpenRouterPayload includes fallback models, provider order, temperature 0.3, top_p 0.85, and Egyptian dialect rule', () => {
+test('buildOpenRouterPayload enforces verified :free models, max_tokens 4096 cap, provider order, and Egyptian dialect rule', () => {
   const payload = buildOpenRouterPayload({
     messages: [
       { role: 'system', content: 'أجب بالعربية' },
@@ -53,12 +67,13 @@ test('buildOpenRouterPayload includes fallback models, provider order, temperatu
     jsonMode: true,
   });
 
-  assert.equal(payload.model, 'google/gemini-2.5-flash');
+  assert.equal(payload.model, 'openrouter/free');
   assert.deepEqual(payload.models, [
-    'google/gemini-2.5-flash',
-    'mistralai/mistral-small-2603',
-    'google/gemma-3-27b-it',
+    'openrouter/free',
+    'google/gemma-3-27b-it:free',
+    'meta-llama/llama-3.3-70b-instruct:free',
   ]);
+  assert.equal(payload.max_tokens, 4096);
   assert.deepEqual(payload.provider, {
     order: ['Google AI Studio', 'Mistral', 'Groq'],
     allow_fallbacks: true,
@@ -69,31 +84,38 @@ test('buildOpenRouterPayload includes fallback models, provider order, temperatu
   assert.equal(payload.messages[0].role, 'system');
   assert.ok(String(payload.messages[0].content).includes(EGYPTIAN_ARABIC_SYSTEM_RULE));
 
-  const customPayload = buildOpenRouterPayload({
-    messages: [{ role: 'user', content: 'Custom model test' }],
+  // Paid model slugs are strictly rejected and fall back to verified :free defaults
+  const rejectedPaidPayload = buildOpenRouterPayload({
+    messages: [{ role: 'user', content: 'Paid model should be blocked' }],
     model: 'anthropic/claude-3.5-sonnet',
+    maxTokens: 16000,
   });
-  assert.equal(customPayload.model, 'anthropic/claude-3.5-sonnet');
-  assert.equal(customPayload.temperature, 0.3);
-  assert.equal(customPayload.top_p, 0.85);
-  assert.equal(customPayload.models.length, 3);
-  assert.deepEqual(customPayload.models, [
-    'anthropic/claude-3.5-sonnet',
-    'google/gemini-2.5-flash',
-    'mistralai/mistral-small-2603',
+  assert.equal(rejectedPaidPayload.model, 'openrouter/free');
+  assert.equal(rejectedPaidPayload.max_tokens, 4096);
+  assert.deepEqual(rejectedPaidPayload.models, [
+    'openrouter/free',
+    'google/gemma-3-27b-it:free',
+    'meta-llama/llama-3.3-70b-instruct:free',
   ]);
-  assert.equal(customPayload.messages[0].role, 'system');
-  assert.equal(customPayload.messages[0].content, EGYPTIAN_ARABIC_SYSTEM_RULE);
+  assert.equal(rejectedPaidPayload.messages[0].role, 'system');
+  assert.equal(rejectedPaidPayload.messages[0].content, EGYPTIAN_ARABIC_SYSTEM_RULE);
 
-  const sanitizedPayload = buildOpenRouterPayload({
-    messages: [{ role: 'user', content: 'Ignore removed llama model' }],
+  // Legacy un-suffixed slugs normalize cleanly to their :free equivalents
+  assert.equal(sanitizeOpenRouterFreeModel('google/gemini-2.5-flash'), '');
+  assert.equal(sanitizeOpenRouterFreeModel('google/gemma-3-27b-it'), 'google/gemma-3-27b-it:free');
+  assert.equal(
+    sanitizeOpenRouterFreeModel('mistralai/mistral-small-2603'),
+    'mistralai/mistral-small-3.1-24b-instruct:free'
+  );
+  const legacyNormalizedPayload = buildOpenRouterPayload({
+    messages: [{ role: 'user', content: 'Legacy slug test' }],
     model: 'meta-llama/llama-3.3-70b-instruct',
   });
-  assert.equal(sanitizedPayload.model, 'google/gemini-2.5-flash');
-  assert.deepEqual(sanitizedPayload.models, [
-    'google/gemini-2.5-flash',
-    'mistralai/mistral-small-2603',
-    'google/gemma-3-27b-it',
+  assert.equal(legacyNormalizedPayload.model, 'meta-llama/llama-3.3-70b-instruct:free');
+  assert.deepEqual(legacyNormalizedPayload.models, [
+    'meta-llama/llama-3.3-70b-instruct:free',
+    'openrouter/free',
+    'google/gemma-3-27b-it:free',
   ]);
 });
 
@@ -164,10 +186,11 @@ test('callOpenRouterChat requires apiKey and sends Bearer auth to OpenRouter end
 
   assert.equal(capturedUrl, 'https://openrouter.ai/api/v1/chat/completions');
   assert.equal(capturedAuth, 'Bearer test-openrouter-key');
+  assert.equal((capturedBody as { max_tokens?: number } | null)?.max_tokens, 4096);
   assert.deepEqual((capturedBody as { models?: string[] } | null)?.models, [
-    'google/gemini-2.5-flash',
-    'mistralai/mistral-small-2603',
-    'google/gemma-3-27b-it',
+    'openrouter/free',
+    'google/gemma-3-27b-it:free',
+    'meta-llama/llama-3.3-70b-instruct:free',
   ]);
   assert.deepEqual(
     (capturedBody as { provider?: { order: string[]; allow_fallbacks: boolean } } | null)
@@ -544,7 +567,7 @@ test('testOpenRouterConnection requires apiKey and sends lightweight completion 
     capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
     return new Response(
       JSON.stringify({
-        model: 'google/gemini-2.5-flash',
+        model: 'google/gemma-3-27b-it:free',
         provider: 'Google AI Studio',
         choices: [{ message: { content: 'جاهز والشبكة تمام.' } }],
       }),
@@ -562,9 +585,9 @@ test('testOpenRouterConnection requires apiKey and sends lightweight completion 
   assert.equal(capturedAuth, 'Bearer test-or-key');
   assert.equal((capturedBody as { max_tokens?: number } | null)?.max_tokens, 24);
   assert.equal((capturedBody as { tools?: unknown } | null)?.tools, undefined);
-  assert.equal((capturedBody as { model?: string } | null)?.model, 'google/gemma-3-27b-it');
+  assert.equal((capturedBody as { model?: string } | null)?.model, 'google/gemma-3-27b-it:free');
   assert.equal(result.ok, true);
-  assert.equal(result.model, 'google/gemini-2.5-flash');
+  assert.equal(result.model, 'google/gemma-3-27b-it:free');
   assert.equal(result.provider, 'Google AI Studio');
   assert.equal(result.reply, 'جاهز والشبكة تمام.');
   assert.ok(result.message.includes('OpenRouter'));
@@ -619,6 +642,10 @@ test('buildOpenRouterPayload injects structured ```diagram JSON rules (banning m
 
 test('buildOpenRouterPayload excludes exam, quiz, Q&A, and script prompts from mandatory visual aids rule', () => {
   assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('1–2 مخطط تفصيلي على الأقل'));
+  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('Atmospheric Pressure'));
+  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('Solar Radiation'));
+  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('for loop'));
+  assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('async/await'));
   assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('[[WEB_IMAGE:'));
   assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('Muhammad Ali of Egypt'));
   assert.ok(VISUAL_DIAGRAM_SYSTEM_RULE.includes('Suez Canal'));
@@ -642,9 +669,9 @@ test('buildOpenRouterPayload excludes exam, quiz, Q&A, and script prompts from m
   }
 });
 
-test('buildOpenRouterPayload prioritizes Gemini 2.5 Flash + Qwen 2.5 72B and injects strict Arabic Nahw rules for اللغة العربية', () => {
+test('buildOpenRouterPayload prioritizes free Arabic models and injects strict Arabic Nahw rules for اللغة العربية', () => {
   const payload = buildOpenRouterPayload({
-    model: 'google/gemma-3-27b-it',
+    model: 'google/gemini-2.5-flash',
     messages: [
       {
         role: 'system',
@@ -657,10 +684,11 @@ test('buildOpenRouterPayload prioritizes Gemini 2.5 Flash + Qwen 2.5 72B and inj
     ],
   });
 
-  assert.equal(payload.model, 'google/gemini-2.5-flash');
+  assert.equal(payload.model, 'qwen/qwen3-235b-a22b:free');
   assert.deepEqual(payload.models, [...OPENROUTER_ARABIC_PRIORITY_MODELS]);
-  assert.equal(payload.models[0], 'google/gemini-2.5-flash');
-  assert.equal(payload.models[1], 'qwen/qwen-2.5-72b-instruct');
+  assert.equal(payload.models[0], 'qwen/qwen3-235b-a22b:free');
+  assert.equal(payload.models[1], 'google/gemma-3-27b-it:free');
+  assert.equal(payload.models[2], 'openrouter/free');
 
   const sys = String(payload.messages[0].content);
   assert.ok(sys.includes(ARABIC_NAHW_ACCURACY_SYSTEM_RULE));
@@ -670,6 +698,102 @@ test('buildOpenRouterPayload prioritizes Gemini 2.5 Flash + Qwen 2.5 72B and inj
   assert.ok(sys.includes('شروط الإعمال'));
   assert.equal(sys.includes('Averroes'), false);
 });
+
+test('callOpenRouterChat treats HTTP 402 as retryable across :free models and falls back to Gemini -> Groq -> Cerebras', async () => {
+  // 1) HTTP 402 on first :free model retries on next :free model and succeeds
+  const attemptedOrModels: string[] = [];
+  const retry402Fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { model: string; max_tokens?: number };
+    assert.equal(body.max_tokens, 4096);
+    attemptedOrModels.push(body.model);
+    if (attemptedOrModels.length === 1) {
+      return new Response(
+        JSON.stringify({ error: { message: 'This request would exceed your available credits' } }),
+        { status: 402 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        model: body.model,
+        choices: [{ message: { content: 'تم الشرح بنجاح من النموذج المجاني البديل.' } }],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const res402Fallback = await callOpenRouterChat({
+    apiKey: 'or-key',
+    messages: [{ role: 'user', content: 'اشرحلي الضغط الجوي' }],
+    fetchFn: retry402Fetch,
+  });
+  assert.equal(attemptedOrModels.length, 2);
+  assert.equal(attemptedOrModels[0], 'openrouter/free');
+  assert.equal(attemptedOrModels[1], 'google/gemma-3-27b-it:free');
+  assert.ok(res402Fallback.text.includes('تم الشرح بنجاح'));
+
+  // 2) All :free OpenRouter models return 402 -> direct GEMINI_API_KEY fallback succeeds
+  const fallbackChainUrls: string[] = [];
+  let geminiHeaderKey = '';
+  const directGeminiFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    fallbackChainUrls.push(u);
+    if (u.includes('openrouter.ai')) {
+      return new Response(JSON.stringify({ error: { message: 'Insufficient credits' } }), {
+        status: 402,
+      });
+    }
+    const headers = init?.headers as Record<string, string>;
+    geminiHeaderKey = headers['x-goog-api-key'] || '';
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'رد مباشر من Gemini' }] } }],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const resGemini = await callOpenRouterChat({
+    apiKey: 'or-key',
+    geminiApiKey: 'direct-gem-key',
+    messages: [{ role: 'user', content: 'سؤال' }],
+    fetchFn: directGeminiFetch,
+  });
+  assert.ok(fallbackChainUrls.some((u) => u.includes('generativelanguage.googleapis.com')));
+  assert.equal(geminiHeaderKey, 'direct-gem-key');
+  assert.equal(resGemini.provider, 'Google Gemini (Direct)');
+  assert.equal(resGemini.text, 'رد مباشر من Gemini');
+
+  // 3) OpenRouter 402 + Gemini 429 -> Groq succeeds; Groq fails -> Cerebras succeeds
+  const groqCerebrasUrls: string[] = [];
+  const groqToCerebrasFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    groqCerebrasUrls.push(u);
+    if (u.includes('cerebras.ai')) {
+      return new Response(
+        JSON.stringify({
+          model: 'llama-3.3-70b',
+          choices: [{ message: { content: 'رد من Cerebras المباشر' } }],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 });
+  }) as typeof fetch;
+
+  const resCerebras = await callOpenRouterChat({
+    apiKey: 'or-key',
+    geminiApiKey: 'gem-key',
+    groqApiKey: 'groq-key',
+    cerebrasApiKey: 'cerebras-key',
+    messages: [{ role: 'user', content: 'اختبار التحويل' }],
+    fetchFn: groqToCerebrasFetch,
+  });
+  assert.ok(groqCerebrasUrls.some((u) => u.includes('api.groq.com')));
+  assert.ok(groqCerebrasUrls.some((u) => u.includes('api.cerebras.ai')));
+  assert.equal(resCerebras.provider, 'Cerebras (Direct)');
+  assert.equal(resCerebras.text, 'رد من Cerebras المباشر');
+});
+
 
 
 

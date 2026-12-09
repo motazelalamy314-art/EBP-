@@ -3,23 +3,32 @@ import { scrapeExternalSource } from './scraper.ts';
 export const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 
 export const OPENROUTER_MAX_MODELS = 3;
+export const OPENROUTER_DEFAULT_MAX_TOKENS = 4096;
+
+export const OPENROUTER_VERIFIED_FREE_MODELS = [
+  'openrouter/free',
+  'google/gemma-3-27b-it:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'mistralai/mistral-small-3.1-24b-instruct:free',
+  'qwen/qwen3-235b-a22b:free',
+] as const;
 
 export const OPENROUTER_DEFAULT_MODELS = [
-  'google/gemini-2.5-flash',
-  'mistralai/mistral-small-2603',
-  'google/gemma-3-27b-it',
+  'openrouter/free',
+  'google/gemma-3-27b-it:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
 ] as const;
 
 export const OPENROUTER_ARABIC_PRIORITY_MODELS = [
-  'google/gemini-2.5-flash',
-  'qwen/qwen-2.5-72b-instruct',
-  'google/gemma-3-27b-it',
+  'qwen/qwen3-235b-a22b:free',
+  'google/gemma-3-27b-it:free',
+  'openrouter/free',
 ] as const;
 
 export const OPENROUTER_VISION_MODELS = [
-  'google/gemini-2.5-flash',
-  'mistralai/mistral-small-2603',
-  'google/gemma-3-27b-it',
+  'google/gemma-3-27b-it:free',
+  'mistralai/mistral-small-3.1-24b-instruct:free',
+  'openrouter/free',
 ] as const;
 
 export const OPENROUTER_PROVIDER_ORDER = [
@@ -31,8 +40,15 @@ export const OPENROUTER_PROVIDER_ORDER = [
 export const OPENROUTER_DEFAULT_TEMPERATURE = 0.3;
 export const OPENROUTER_DEFAULT_TOP_P = 0.85;
 
+export const STRICT_ARABIC_ONLY_SUBJECTS = [
+  'اللغة العربية',
+  'الفلسفة والمنطق',
+  'التاريخ',
+  'التربية الدينية',
+] as const;
+
 export const EGYPTIAN_ARABIC_SYSTEM_RULE =
-  'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام الفصحى أو أي حروف صينية أو روسية أو إنجليزية إلا لو مصطلح علمي ضروري جداً.';
+  'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام الفصحى أو أي حروف صينية أو روسية، ومع ذلك حافظ دائماً في المواد العلمية والرياضية والبرمجية واللغات الأجنبية على إقران المصطلحات العلمية والأكواد واللغات الأصلية بصيغتها الإنجليزية أو الألمانية مع الشرح المصري.';
 
 export const STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE =
   'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام اللغة العربية الفصحى، وممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية أو صينية أو روسية أو أي رموز أجنبية حتى عند الاقتباس من المصادر أو المواقع أو الصور المرفقة.';
@@ -41,13 +57,40 @@ export const ARABIC_NAHW_ACCURACY_SYSTEM_RULE =
   'قواعد الدقة الصارمة في اللغة العربية والنحو والالتزام بمصادر الطالب: (1) استند في جميع التعريفات، وشروط الإعمال، والأمثلة، والإعراب حصرياً على مصادر الطالب المرفوعة والنشطة متى توفرت، وممنوع تماماً اختراع أمثلة ركيكة أو غير صحيحة نحوياً. (2) راجع الصيغة الصرفية للمشتقات والوظيفة الإعرابية للمعمول مرتين قبل الكتابة: فرّق بدقة بين اسم الفاعل (المشتق من الفعل المبني للمعلوم والذي يرفع فاعلاً وقد ينصب مفعولاً به) وبين اسم المفعول (المشتق من الفعل المبني للمجهول والذي يرفع نائب فاعل مرفوع دائماً)، وتحقق من شروط الإعمال (المقترن بـ «ال» يعمل مطلقاً بلا شروط، والمجرد من «ال» يعمل بشرط الدلالة على الحال أو الاستقبال والاعتماد على نفي أو استفهام أو مبتدأ أو موصوف أو نداء).';
 
 export const VISUAL_DIAGRAM_SYSTEM_RULE =
-  'عند شرح أي درس أو مفهوم تعليمي جوهري في جميع المواد أو في محادثة المعلم (باستثناء أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة والاسكريبت)، يجب أن يتضمن الشرح 1–2 مخطط تفصيلي على الأقل بصيغة ```diagram بداخلها كائن JSON صالح بهذا البناء الحرفي: {"title": "عنوان المخطط", "type": "hierarchy", "nodes": [{"id": "1", "parentId": null, "title": "الفكرة الرئيسية", "subtitle": "شرح مختصر"}, {"id": "2", "parentId": "1", "title": "الفرع الأول", "subtitle": "القاعدة والمثال"}, {"id": "3", "parentId": "1", "title": "الفرع الثاني", "subtitle": "القاعدة والمثال"}]} (ويمكن استخدام "type": "comparison" عند المقارنات، لتفكيك الخطوط الزمنية والأسباب والنتائج والمقارنات والقواعد في بطاقات عربية واضحة). يُمنع تماماً استخدام صيغة mermaid أو flowchart أو mindmap أو كتابة كود <svg> خام. في مواد اللغة العربية (النحو، البلاغة، الأدب، النصوص) والفلسفة والمنطق والتربية الدينية التزم حصرياً بمخططات ```diagram (مثل «علاقات المجاز المرسل وأمثلتها» و«الفرق بين المجاز المرسل والاستعارة»)، ويُمنع منعاً باتاً ونهائياً استخدام [[WEB_IMAGE: ...]] أو صور ويكيبيديا في هذه المواد الثلاث فقط حتى مع الألفاظ الحسية مثل «العين»؛ أما في التاريخ (الشخصيات التاريخية، الآثار، المعارك، المعاهدات، الخرائط، والقطع الأثرية) والعلوم المتكاملة والجغرافيا فقط فيجب استخدام صور موثقة عبر [[WEB_IMAGE: English Wikipedia Entity | وصف بالعربية]] (مثل [[WEB_IMAGE: Muhammad Ali of Egypt | محمد علي باشا]] و[[WEB_IMAGE: Battle of Ain Jalut | معركة عين جالوت]] و[[WEB_IMAGE: Rosetta Stone | حجر رشيد]] و[[WEB_IMAGE: Suez Canal | قناة السويس]] و[[WEB_IMAGE: Caridea | الجمبري]]). ويُمنع تماماً استخدام [[WEB_IMAGE: ...]] للمفاهيم المجردة أو المجموعات العامة (مثل "people thinking" أو "philosophy").';
+  'عند شرح أي درس أو مفهوم تعليمي جوهري في جميع المواد أو في محادثة المعلم (باستثناء أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة والاسكريبت)، يجب أن يتضمن الشرح 1–2 مخطط تفصيلي على الأقل بصيغة ```diagram بداخلها كائن JSON صالح بهذا البناء الحرفي: {"title": "عنوان المخطط", "type": "hierarchy", "nodes": [{"id": "1", "parentId": null, "title": "الفكرة الرئيسية", "subtitle": "شرح مختصر"}, {"id": "2", "parentId": "1", "title": "الفرع الأول", "subtitle": "القاعدة والمثال"}, {"id": "3", "parentId": "1", "title": "الفرع الثاني", "subtitle": "القاعدة والمثال"}]} (ويمكن استخدام "type": "comparison" عند المقارنات). يُمنع تماماً استخدام صيغة mermaid أو flowchart أو mindmap أو كتابة كود <svg> خام. في المواد غير الإنسانية (العلوم المتكاملة، الرياضيات، الفيزياء، الكيمياء، الأحياء، البرمجة، الإنجليزية، الألمانية) يجب الحفاظ على المصطلحات العلمية والرياضية والرموز والأكواد (مثل Atmospheric Pressure, Solar Radiation, for loop, Array, API, async/await) ومفردات وجمل اللغة الأجنبية مقترنة بالعامية المصرية سواء داخل النص أو داخل بطاقات ```diagram. أما في مواد اللغة العربية والفلسفة والمنطق والتربية الدينية فيُمنع منعاً باتاً استخدام [[WEB_IMAGE: ...]] أو أي كلمات أجنبية، بينما في التاريخ والعلوم المتكاملة والجغرافيا تُستخدم [[WEB_IMAGE: English Wikipedia Entity | وصف بالعربية]] للكيانات الواقعية فقط (مثل [[WEB_IMAGE: Muhammad Ali of Egypt | محمد علي باشا]] و[[WEB_IMAGE: Battle of Ain Jalut | معركة عين جالوت]] و[[WEB_IMAGE: Rosetta Stone | حجر رشيد]] و[[WEB_IMAGE: Suez Canal | قناة السويس]] و[[WEB_IMAGE: Caridea | الجمبري]]) ويُمنع استخدامها للمفاهيم المجردة.';
 
 export const VISUAL_DIAGRAM_STRICT_ARABIC_RULE =
   'عند شرح أي درس أو مفهوم تعليمي جوهري في جميع المواد أو في محادثة المعلم (باستثناء أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة والاسكريبت)، يجب أن يتضمن الشرح 1–2 مخطط تفصيلي على الأقل بصيغة ```diagram بداخلها كائن JSON صالح بهذا البناء الحرفي: {"title": "عنوان المخطط", "type": "hierarchy", "nodes": [{"id": "1", "parentId": null, "title": "الفكرة الرئيسية", "subtitle": "شرح مختصر"}, {"id": "2", "parentId": "1", "title": "الفرع الأول", "subtitle": "القاعدة والمثال"}, {"id": "3", "parentId": "1", "title": "الفرع الثاني", "subtitle": "القاعدة والمثال"}]} مع صفر كلمات إنجليزية أو حروف أجنبية داخل القيم النصية (title وsubtitle وbadge)، وتبقى أسماء مفاتيح JSON كما هي. يُمنع تماماً استخدام صيغة mermaid أو flowchart أو mindmap أو كتابة كود <svg> خام. في مواد اللغة العربية (النحو، البلاغة، الأدب، النصوص) والفلسفة والمنطق والتربية الدينية يُمنع منعاً باتاً ونهائياً استخدام [[WEB_IMAGE: ...]] أو أي صور ويكيبيديا حتى مع الكلمات الحسية أو المجازات مثل «العين»، والتزم بمخططات ```diagram (مثل «علاقات المجاز المرسل وأمثلتها» و«الفرق بين المجاز المرسل والاستعارة»). أما في مادة التاريخ فتُستخدم [[WEB_IMAGE: English Wikipedia Entity | وصف بالعربية]] للشخصيات التاريخية والآثار والمعارك والمعاهدات والخرائط والقطع الأثرية الملموسة (مثل [[WEB_IMAGE: Muhammad Ali of Egypt | محمد علي باشا]] و[[WEB_IMAGE: Battle of Ain Jalut | معركة عين جالوت]] و[[WEB_IMAGE: Rosetta Stone | حجر رشيد]] و[[WEB_IMAGE: Suez Canal | قناة السويس]]) بحيث يظل الاستعلام الإنجليزي مخفياً ويظهر الوصف العربي فقط.';
 
 export const MERMAID_DIAGRAM_SYSTEM_RULE = VISUAL_DIAGRAM_SYSTEM_RULE;
 export const MERMAID_STRICT_ARABIC_DIAGRAM_RULE = VISUAL_DIAGRAM_STRICT_ARABIC_RULE;
+
+const VERIFIED_FREE_MODEL_SET = new Set<string>(OPENROUTER_VERIFIED_FREE_MODELS);
+
+const LEGACY_FREE_MODEL_ALIASES: Record<string, string> = {
+  'google/gemma-3-27b-it': 'google/gemma-3-27b-it:free',
+  'meta-llama/llama-3.3-70b-instruct': 'meta-llama/llama-3.3-70b-instruct:free',
+  'mistralai/mistral-small-2603': 'mistralai/mistral-small-3.1-24b-instruct:free',
+  'mistralai/mistral-small-3.1-24b-instruct': 'mistralai/mistral-small-3.1-24b-instruct:free',
+  'qwen/qwen-2.5-72b-instruct': 'qwen/qwen3-235b-a22b:free',
+  'qwen/qwen3-235b-a22b': 'qwen/qwen3-235b-a22b:free',
+};
+
+export function sanitizeOpenRouterFreeModel(rawModel?: string): string {
+  const trimmed = (rawModel || '').trim();
+  if (!trimmed || trimmed.length > 120) return '';
+  if (VERIFIED_FREE_MODEL_SET.has(trimmed)) {
+    return trimmed;
+  }
+  const lower = trimmed.toLowerCase();
+  if (VERIFIED_FREE_MODEL_SET.has(lower)) {
+    return lower;
+  }
+  if (LEGACY_FREE_MODEL_ALIASES[lower]) {
+    return LEGACY_FREE_MODEL_ALIASES[lower];
+  }
+  return '';
+}
 
 export type OpenRouterRole = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -363,12 +406,7 @@ export function buildOpenRouterPayload(params: {
   jsonMode?: boolean;
   enableWebsiteControl?: boolean;
 }): OpenRouterRequestPayload {
-  const rawRequested = (params.model || '').trim();
-  const cleanRequested =
-    rawRequested.toLowerCase() === 'meta-llama/llama-3.3-70b-instruct' ||
-    rawRequested.length > 120
-      ? ''
-      : rawRequested;
+  const cleanRequested = sanitizeOpenRouterFreeModel(params.model);
 
   const temperature =
     typeof params.temperature === 'number' && Number.isFinite(params.temperature)
@@ -394,22 +432,24 @@ export function buildOpenRouterPayload(params: {
     !isTinyCompletion &&
     isArabicLanguageSubjectRequest(normalizedMessages);
 
-  const baseModels =
-    params.modelsOverride && params.modelsOverride.length > 0
-      ? [...params.modelsOverride]
+  const sanitizedOverride = Array.isArray(params.modelsOverride)
+    ? params.modelsOverride
+        .map((m) => sanitizeOpenRouterFreeModel(m))
+        .filter((m): m is string => Boolean(m))
+    : [];
+
+  const baseModels: string[] =
+    sanitizedOverride.length > 0
+      ? sanitizedOverride
       : isArabicRequest
         ? [...OPENROUTER_ARABIC_PRIORITY_MODELS]
         : [...OPENROUTER_DEFAULT_MODELS];
 
-  const isSmallerFallbackModel =
-    cleanRequested === 'mistralai/mistral-small-2603' ||
-    cleanRequested === 'google/gemma-3-27b-it';
-
-  const mergedModels =
-    cleanRequested && !(isArabicRequest && isSmallerFallbackModel)
-      ? [cleanRequested, ...baseModels.filter((m) => m !== cleanRequested)]
-      : baseModels;
-  const models = mergedModels.slice(0, OPENROUTER_MAX_MODELS);
+  const mergedModels = cleanRequested
+    ? [cleanRequested, ...baseModels.filter((m) => m !== cleanRequested)]
+    : baseModels;
+  const dedupedModels = Array.from(new Set(mergedModels));
+  const models = dedupedModels.slice(0, OPENROUTER_MAX_MODELS);
 
   const alreadyHasDiagramRule = normalizedMessages.some(
     (m) =>
@@ -463,6 +503,13 @@ export function buildOpenRouterPayload(params: {
     return nextContent === m.content ? m : { ...m, content: nextContent };
   });
 
+  const resolvedMaxTokens =
+    typeof params.maxTokens === 'number' &&
+    Number.isFinite(params.maxTokens) &&
+    params.maxTokens > 0
+      ? Math.min(OPENROUTER_DEFAULT_MAX_TOKENS, Math.floor(params.maxTokens))
+      : OPENROUTER_DEFAULT_MAX_TOKENS;
+
   const payload: OpenRouterRequestPayload = {
     model: models[0],
     models,
@@ -473,15 +520,8 @@ export function buildOpenRouterPayload(params: {
     messages: finalMessages,
     temperature,
     top_p,
+    max_tokens: resolvedMaxTokens,
   };
-
-  if (
-    typeof params.maxTokens === 'number' &&
-    Number.isFinite(params.maxTokens) &&
-    params.maxTokens > 0
-  ) {
-    payload.max_tokens = Math.min(8192, Math.floor(params.maxTokens));
-  }
 
   if (params.jsonMode) {
     payload.response_format = { type: 'json_object' };
@@ -670,8 +710,238 @@ export type OpenRouterRawToolCall = {
   function?: { name?: string; arguments?: unknown };
 };
 
+const RETRYABLE_OPENROUTER_STATUSES = new Set([402, 404, 429, 502, 503]);
+
+const GEMINI_DIRECT_ENDPOINT =
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+const GROQ_DIRECT_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
+const CEREBRAS_DIRECT_ENDPOINT = 'https://api.cerebras.ai/v1/chat/completions';
+
+function toOpenAiCompatibleFallbackMessages(
+  messages: OpenRouterMessage[]
+): Array<{ role: string; content: string }> {
+  return messages
+    .filter((m) => m.role === 'system' || m.role === 'user' || m.role === 'assistant')
+    .map((m) => {
+      if (typeof m.content === 'string') {
+        return { role: m.role, content: m.content };
+      }
+      if (Array.isArray(m.content)) {
+        const textOnly = m.content
+          .map((p) => (p.type === 'text' ? p.text : '[صورة مرفقة]'))
+          .join('\n')
+          .trim();
+        return { role: m.role, content: textOnly || 'اقرأ المحتوى وأجب.' };
+      }
+      return { role: m.role, content: '' };
+    })
+    .filter((m) => Boolean(m.content.trim()));
+}
+
+async function callDirectGeminiFallback(params: {
+  apiKey: string;
+  messages: OpenRouterMessage[];
+  temperature: number;
+  topP: number;
+  maxTokens: number;
+  jsonMode?: boolean;
+  fetchFn: typeof fetch;
+}): Promise<{
+  text: string;
+  model: string;
+  provider: string;
+  toolCalls: WebsiteControlToolCall[];
+  tool_calls: OpenRouterRawToolCall[];
+}> {
+  const systemTexts: string[] = [];
+  const contents: Array<{
+    role: 'user' | 'model';
+    parts: Array<
+      | { text: string }
+      | { inlineData: { mimeType: string; data: string } }
+    >;
+  }> = [];
+
+  for (const msg of params.messages) {
+    if (msg.role === 'system') {
+      if (typeof msg.content === 'string' && msg.content.trim()) {
+        systemTexts.push(msg.content.trim());
+      }
+      continue;
+    }
+    if (msg.role !== 'user' && msg.role !== 'assistant') continue;
+    const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
+    const parts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [];
+
+    if (typeof msg.content === 'string') {
+      if (msg.content.trim()) parts.push({ text: msg.content });
+    } else if (Array.isArray(msg.content)) {
+      for (const p of msg.content) {
+        if (p.type === 'text' && p.text) {
+          parts.push({ text: p.text });
+        } else if (p.type === 'image_url' && p.image_url?.url) {
+          const match = p.image_url.url.match(
+            /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i
+          );
+          if (match) {
+            parts.push({
+              inlineData: {
+                mimeType: match[1].toLowerCase(),
+                data: match[2],
+              },
+            });
+          }
+        }
+      }
+    }
+
+    if (parts.length === 0) continue;
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts.push(...parts);
+    } else {
+      contents.push({ role, parts });
+    }
+  }
+
+  if (contents.length === 0) {
+    contents.push({ role: 'user', parts: [{ text: 'أهلاً' }] });
+  }
+
+  const body: Record<string, unknown> = {
+    contents,
+    generationConfig: {
+      temperature: params.temperature,
+      topP: params.topP,
+      maxOutputTokens: params.maxTokens,
+      ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
+    },
+  };
+  if (systemTexts.length > 0) {
+    body.systemInstruction = {
+      parts: [{ text: systemTexts.join('\n\n') }],
+    };
+  }
+
+  const resp = await params.fetchFn(GEMINI_DIRECT_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': params.apiKey,
+    },
+    body: JSON.stringify(body),
+  });
+
+  const rawText = await resp.text();
+  if (!resp.ok) {
+    throw new OpenRouterError(
+      `Gemini Direct (${resp.status}): ${rawText.slice(0, 180)}`,
+      resp.status
+    );
+  }
+
+  const parsed = JSON.parse(rawText) as {
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{ text?: string; thought?: boolean }>;
+      };
+    }>;
+  };
+  const candidateParts = parsed.candidates?.[0]?.content?.parts || [];
+  const text = candidateParts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text || '')
+    .join('')
+    .trim() ||
+    candidateParts
+      .map((p) => (typeof p.text === 'string' ? p.text : ''))
+      .join('')
+      .trim();
+
+  if (!text) {
+    throw new OpenRouterError('لم يُرجع Gemini Direct أي محتوى في الاستجابة.', 502);
+  }
+
+  return {
+    text,
+    model: 'gemini-2.5-flash',
+    provider: 'Google Gemini (Direct)',
+    toolCalls: [],
+    tool_calls: [],
+  };
+}
+
+async function callDirectOpenAiCompatibleFallback(params: {
+  endpoint: string;
+  apiKey: string;
+  model: string;
+  providerLabel: string;
+  messages: OpenRouterMessage[];
+  temperature: number;
+  topP: number;
+  maxTokens: number;
+  jsonMode?: boolean;
+  fetchFn: typeof fetch;
+}): Promise<{
+  text: string;
+  model: string;
+  provider: string;
+  toolCalls: WebsiteControlToolCall[];
+  tool_calls: OpenRouterRawToolCall[];
+}> {
+  const payload: Record<string, unknown> = {
+    model: params.model,
+    messages: toOpenAiCompatibleFallbackMessages(params.messages),
+    temperature: params.temperature,
+    top_p: params.topP,
+    max_tokens: params.maxTokens,
+  };
+  if (params.jsonMode) {
+    payload.response_format = { type: 'json_object' };
+  }
+
+  const resp = await params.fetchFn(params.endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.apiKey}`,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const rawText = await resp.text();
+  if (!resp.ok) {
+    throw new OpenRouterError(
+      `${params.providerLabel} (${resp.status}): ${rawText.slice(0, 180)}`,
+      resp.status
+    );
+  }
+
+  const parsed = JSON.parse(rawText) as { model?: string };
+  const text = extractOpenRouterText(parsed);
+  if (!text) {
+    throw new OpenRouterError(
+      `لم يُرجع ${params.providerLabel} أي محتوى في الاستجابة.`,
+      502
+    );
+  }
+
+  return {
+    text,
+    model: parsed.model || params.model,
+    provider: params.providerLabel,
+    toolCalls: [],
+    tool_calls: [],
+  };
+}
+
 export async function callOpenRouterChat(params: {
   apiKey: string | undefined;
+  geminiApiKey?: string;
+  groqApiKey?: string;
+  cerebrasApiKey?: string;
   messages: OpenRouterMessage[];
   model?: string;
   temperature?: number;
@@ -690,7 +960,11 @@ export async function callOpenRouterChat(params: {
   tool_calls: OpenRouterRawToolCall[];
 }> {
   const apiKey = (params.apiKey || '').trim();
-  if (!apiKey) {
+  const geminiKey = (params.geminiApiKey || '').trim();
+  const groqKey = (params.groqApiKey || '').trim();
+  const cerebrasKey = (params.cerebrasApiKey || '').trim();
+
+  if (!apiKey && !geminiKey && !groqKey && !cerebrasKey) {
     throw new OpenRouterError(
       'مفتاح OPENROUTER_API_KEY غير مُعدّ على الخادم. يرجى إضافته في متغيرات البيئة.',
       503
@@ -711,167 +985,7 @@ export async function callOpenRouterChat(params: {
   const hasImages = messagesContainImages(params.messages);
   const shouldSendTools = params.enableWebsiteControl !== false && !params.jsonMode;
 
-  const sendRaw = async (payload: OpenRouterRequestPayload) => {
-    const resp = await fetchImpl(OPENROUTER_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-        'HTTP-Referer': referer,
-        'X-Title': 'MERIDIAN Smart Study Hub',
-      },
-      body: JSON.stringify(payload),
-    });
-
-    const rawText = await resp.text();
-    if (!resp.ok) {
-      throw new OpenRouterError(parseUpstreamErrorMessage(rawText, resp.status), resp.status);
-    }
-
-    let data: unknown;
-    try {
-      data = JSON.parse(rawText);
-    } catch {
-      throw new OpenRouterError('تعذر تحليل استجابة OpenRouter بصيغة JSON.', 502);
-    }
-
-    return data;
-  };
-
-  const sendRequest = async (payload: OpenRouterRequestPayload) => {
-    const data = await sendRaw(payload);
-    let text = extractOpenRouterText(data);
-    const { toolCalls, rawToolCalls } = extractOpenRouterToolCalls(data);
-
-    if (!text && toolCalls.length === 0 && rawToolCalls.length === 0) {
-      throw new OpenRouterError('لم يُرجع OpenRouter أي محتوى في الاستجابة.', 502);
-    }
-
-    const hasScrapeCalls = rawToolCalls.some(
-      (call) => call?.function?.name === 'scrape_webpage'
-    );
-
-    if (hasScrapeCalls) {
-      const assistantToolTurn: OpenRouterMessage = {
-        role: 'assistant',
-        content: text || null,
-        tool_calls: rawToolCalls,
-      };
-      let controlCursor = 0;
-      const toolResultTurns: OpenRouterMessage[] = [];
-
-      for (let idx = 0; idx < rawToolCalls.length; idx += 1) {
-        const rawCall = rawToolCalls[idx];
-        const callId = rawCall.id || `call_${idx}`;
-        if (rawCall.function?.name === 'scrape_webpage') {
-          const parsedArgs = parseToolArgumentsObject(rawCall.function.arguments);
-          const targetUrl = typeof parsedArgs?.url === 'string' ? parsedArgs.url.trim() : '';
-          try {
-            const scraped = await scrapeImpl({ url: targetUrl });
-            toolResultTurns.push({
-              role: 'tool',
-              tool_call_id: callId,
-              content: JSON.stringify({
-                ok: true,
-                title: scraped.title,
-                url: scraped.url,
-                sourceType: scraped.sourceType,
-                content: scraped.content.slice(0, 12000),
-              }),
-            });
-          } catch (err) {
-            toolResultTurns.push({
-              role: 'tool',
-              tool_call_id: callId,
-              content: JSON.stringify({
-                ok: false,
-                error: err instanceof Error ? err.message : 'تعذر جلب محتوى الرابط الخارجي.',
-              }),
-            });
-          }
-        } else {
-          const matchedControl = toolCalls[controlCursor] || toolCalls[0];
-          controlCursor += 1;
-          toolResultTurns.push({
-            role: 'tool',
-            tool_call_id: callId,
-            content: JSON.stringify({
-              ok: true,
-              executed: matchedControl || null,
-            }),
-          });
-        }
-      }
-
-      const followUpPayload = buildOpenRouterPayload({
-        messages: [...payload.messages, assistantToolTurn, ...toolResultTurns],
-        model: params.model,
-        modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
-        temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
-        top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
-        jsonMode: false,
-        enableWebsiteControl: false,
-      });
-      const followUpData = await sendRaw(followUpPayload);
-      const followUpText = extractOpenRouterText(followUpData);
-      if (followUpText) {
-        text = followUpText;
-      } else if (!text && toolCalls.length > 0) {
-        text = hasStrictArabicSystemDirective(payload.messages)
-          ? describeToolCallFallbackStrictEgyptian(toolCalls[0])
-          : describeToolCallFallbackEgyptian(toolCalls[0]);
-      }
-      if (!text) {
-        throw new OpenRouterError('لم يُرجع OpenRouter محتوى بعد قراءة الرابط المطلوب.', 502);
-      }
-    } else if (!text && toolCalls.length > 0) {
-      try {
-        const assistantToolTurn: OpenRouterMessage = {
-          role: 'assistant',
-          content: null,
-          tool_calls: rawToolCalls,
-        };
-        const toolResultTurns: OpenRouterMessage[] = rawToolCalls.map((rawCall, idx) => ({
-          role: 'tool',
-          tool_call_id: rawCall.id || `call_${idx}`,
-          content: JSON.stringify({
-            ok: true,
-            executed: toolCalls[idx] || toolCalls[0],
-          }),
-        }));
-        const followUpPayload = buildOpenRouterPayload({
-          messages: [...payload.messages, assistantToolTurn, ...toolResultTurns],
-          model: params.model,
-          modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
-          temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
-          top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
-          jsonMode: false,
-          enableWebsiteControl: false,
-        });
-        const followUpData = await sendRaw(followUpPayload);
-        text = extractOpenRouterText(followUpData);
-      } catch {
-        // Fall back gracefully to built-in Egyptian Arabic confirmation
-      }
-
-      if (!text) {
-        text = hasStrictArabicSystemDirective(payload.messages)
-          ? describeToolCallFallbackStrictEgyptian(toolCalls[0])
-          : describeToolCallFallbackEgyptian(toolCalls[0]);
-      }
-    }
-
-    const meta = data as { model?: string; provider?: string };
-    return {
-      text,
-      model: meta.model || payload.model,
-      provider: typeof meta.provider === 'string' ? meta.provider : undefined,
-      toolCalls,
-      tool_calls: rawToolCalls,
-    };
-  };
-
-  let primaryPayload = buildOpenRouterPayload({
+  const basePrepared = buildOpenRouterPayload({
     messages: params.messages,
     model: params.model,
     modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
@@ -882,70 +996,380 @@ export async function callOpenRouterChat(params: {
     enableWebsiteControl: shouldSendTools,
   });
 
-  try {
-    return await sendRequest(primaryPayload);
-  } catch (err) {
-    if (
-      err instanceof OpenRouterError &&
-      shouldSendTools &&
-      (err.status === 400 || err.status === 422) &&
-      /tool|function|choice/i.test(err.message)
-    ) {
-      primaryPayload = buildOpenRouterPayload({
+  const candidateFreeModels = Array.from(
+    new Set<string>([
+      ...basePrepared.models,
+      ...(hasImages ? [...OPENROUTER_VISION_MODELS] : []),
+      ...OPENROUTER_VERIFIED_FREE_MODELS,
+    ])
+  );
+
+  let lastOpenRouterError: OpenRouterError | null = null;
+
+  if (apiKey) {
+    const sendRaw = async (payload: OpenRouterRequestPayload) => {
+      const resp = await fetchImpl(OPENROUTER_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'HTTP-Referer': referer,
+          'X-Title': 'MERIDIAN Smart Study Hub',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const rawText = await resp.text();
+      if (!resp.ok) {
+        throw new OpenRouterError(parseUpstreamErrorMessage(rawText, resp.status), resp.status);
+      }
+
+      let data: unknown;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new OpenRouterError('تعذر تحليل استجابة OpenRouter بصيغة JSON.', 502);
+      }
+
+      return data;
+    };
+
+    const sendRequest = async (
+      payload: OpenRouterRequestPayload,
+      modelsForFollowUp: string[]
+    ) => {
+      const data = await sendRaw(payload);
+      let text = extractOpenRouterText(data);
+      const { toolCalls, rawToolCalls } = extractOpenRouterToolCalls(data);
+
+      if (!text && toolCalls.length === 0 && rawToolCalls.length === 0) {
+        throw new OpenRouterError('لم يُرجع OpenRouter أي محتوى في الاستجابة.', 502);
+      }
+
+      const hasScrapeCalls = rawToolCalls.some(
+        (call) => call?.function?.name === 'scrape_webpage'
+      );
+
+      if (hasScrapeCalls) {
+        const assistantToolTurn: OpenRouterMessage = {
+          role: 'assistant',
+          content: text || null,
+          tool_calls: rawToolCalls,
+        };
+        let controlCursor = 0;
+        const toolResultTurns: OpenRouterMessage[] = [];
+
+        for (let idx = 0; idx < rawToolCalls.length; idx += 1) {
+          const rawCall = rawToolCalls[idx];
+          const callId = rawCall.id || `call_${idx}`;
+          if (rawCall.function?.name === 'scrape_webpage') {
+            const parsedArgs = parseToolArgumentsObject(rawCall.function.arguments);
+            const targetUrl = typeof parsedArgs?.url === 'string' ? parsedArgs.url.trim() : '';
+            try {
+              const scraped = await scrapeImpl({ url: targetUrl });
+              toolResultTurns.push({
+                role: 'tool',
+                tool_call_id: callId,
+                content: JSON.stringify({
+                  ok: true,
+                  title: scraped.title,
+                  url: scraped.url,
+                  sourceType: scraped.sourceType,
+                  content: scraped.content.slice(0, 12000),
+                }),
+              });
+            } catch (err) {
+              toolResultTurns.push({
+                role: 'tool',
+                tool_call_id: callId,
+                content: JSON.stringify({
+                  ok: false,
+                  error: err instanceof Error ? err.message : 'تعذر جلب محتوى الرابط الخارجي.',
+                }),
+              });
+            }
+          } else {
+            const matchedControl = toolCalls[controlCursor] || toolCalls[0];
+            controlCursor += 1;
+            toolResultTurns.push({
+              role: 'tool',
+              tool_call_id: callId,
+              content: JSON.stringify({
+                ok: true,
+                executed: matchedControl || null,
+              }),
+            });
+          }
+        }
+
+        const followUpPayload = buildOpenRouterPayload({
+          messages: [...payload.messages, assistantToolTurn, ...toolResultTurns],
+          model: payload.model,
+          modelsOverride: modelsForFollowUp,
+          temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
+          top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+          maxTokens: params.maxTokens,
+          jsonMode: false,
+          enableWebsiteControl: false,
+        });
+        const followUpData = await sendRaw(followUpPayload);
+        const followUpText = extractOpenRouterText(followUpData);
+        if (followUpText) {
+          text = followUpText;
+        } else if (!text && toolCalls.length > 0) {
+          text = hasStrictArabicSystemDirective(payload.messages)
+            ? describeToolCallFallbackStrictEgyptian(toolCalls[0])
+            : describeToolCallFallbackEgyptian(toolCalls[0]);
+        }
+        if (!text) {
+          throw new OpenRouterError('لم يُرجع OpenRouter محتوى بعد قراءة الرابط المطلوب.', 502);
+        }
+      } else if (!text && toolCalls.length > 0) {
+        try {
+          const assistantToolTurn: OpenRouterMessage = {
+            role: 'assistant',
+            content: null,
+            tool_calls: rawToolCalls,
+          };
+          const toolResultTurns: OpenRouterMessage[] = rawToolCalls.map((rawCall, idx) => ({
+            role: 'tool',
+            tool_call_id: rawCall.id || `call_${idx}`,
+            content: JSON.stringify({
+              ok: true,
+              executed: toolCalls[idx] || toolCalls[0],
+            }),
+          }));
+          const followUpPayload = buildOpenRouterPayload({
+            messages: [...payload.messages, assistantToolTurn, ...toolResultTurns],
+            model: payload.model,
+            modelsOverride: modelsForFollowUp,
+            temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
+            top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+            maxTokens: params.maxTokens,
+            jsonMode: false,
+            enableWebsiteControl: false,
+          });
+          const followUpData = await sendRaw(followUpPayload);
+          text = extractOpenRouterText(followUpData);
+        } catch {
+          // Fall back gracefully to built-in Egyptian Arabic confirmation
+        }
+
+        if (!text) {
+          text = hasStrictArabicSystemDirective(payload.messages)
+            ? describeToolCallFallbackStrictEgyptian(toolCalls[0])
+            : describeToolCallFallbackEgyptian(toolCalls[0]);
+        }
+      }
+
+      const meta = data as { model?: string; provider?: string };
+      return {
+        text,
+        model: meta.model || payload.model,
+        provider: typeof meta.provider === 'string' ? meta.provider : undefined,
+        toolCalls,
+        tool_calls: rawToolCalls,
+      };
+    };
+
+    for (let i = 0; i < candidateFreeModels.length; i += 1) {
+      const candidateModel = candidateFreeModels[i];
+      const candidateGroup = [
+        candidateModel,
+        ...candidateFreeModels.filter((m) => m !== candidateModel),
+      ].slice(0, OPENROUTER_MAX_MODELS);
+
+      let attemptPayload = buildOpenRouterPayload({
         messages: params.messages,
-        model: params.model,
-        modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
+        model: candidateModel,
+        modelsOverride: candidateGroup,
         temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
         top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
         maxTokens: params.maxTokens,
         jsonMode: params.jsonMode,
-        enableWebsiteControl: false,
+        enableWebsiteControl: shouldSendTools,
       });
-      return sendRequest(primaryPayload);
-    }
 
-    if (
-      err instanceof OpenRouterError &&
-      params.jsonMode &&
-      (err.status === 400 || err.status === 422) &&
-      /response_format|json|schema|structured/i.test(err.message)
-    ) {
-      primaryPayload = buildOpenRouterPayload({
-        messages: params.messages,
-        model: params.model,
-        modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
-        temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
-        top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
-        maxTokens: params.maxTokens,
-        jsonMode: false,
-        enableWebsiteControl: false,
-      });
-      return sendRequest(primaryPayload);
-    }
+      try {
+        return await sendRequest(attemptPayload, candidateGroup);
+      } catch (err) {
+        let finalAttemptErr: unknown = err;
 
-    if (
-      err instanceof OpenRouterError &&
-      hasImages &&
-      (err.status === 400 || err.status === 422)
-    ) {
-      const visionFallbackPayload = buildOpenRouterPayload({
-        messages: params.messages,
-        modelsOverride: [...OPENROUTER_VISION_MODELS],
-        temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
-        top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
-        maxTokens: params.maxTokens,
-        jsonMode: false,
-        enableWebsiteControl: false,
-      });
-      return sendRequest(visionFallbackPayload);
-    }
+        if (
+          err instanceof OpenRouterError &&
+          shouldSendTools &&
+          (err.status === 400 || err.status === 422) &&
+          /tool|function|choice/i.test(err.message)
+        ) {
+          try {
+            attemptPayload = buildOpenRouterPayload({
+              messages: params.messages,
+              model: candidateModel,
+              modelsOverride: candidateGroup,
+              temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
+              top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+              maxTokens: params.maxTokens,
+              jsonMode: params.jsonMode,
+              enableWebsiteControl: false,
+            });
+            return await sendRequest(attemptPayload, candidateGroup);
+          } catch (retryErr) {
+            finalAttemptErr = retryErr;
+          }
+        } else if (
+          err instanceof OpenRouterError &&
+          params.jsonMode &&
+          (err.status === 400 || err.status === 422) &&
+          /response_format|json|schema|structured/i.test(err.message)
+        ) {
+          try {
+            attemptPayload = buildOpenRouterPayload({
+              messages: params.messages,
+              model: candidateModel,
+              modelsOverride: candidateGroup,
+              temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
+              top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+              maxTokens: params.maxTokens,
+              jsonMode: false,
+              enableWebsiteControl: false,
+            });
+            return await sendRequest(attemptPayload, candidateGroup);
+          } catch (retryErr) {
+            finalAttemptErr = retryErr;
+          }
+        } else if (
+          err instanceof OpenRouterError &&
+          hasImages &&
+          (err.status === 400 || err.status === 422)
+        ) {
+          try {
+            const visionFallbackPayload = buildOpenRouterPayload({
+              messages: params.messages,
+              model: candidateModel,
+              modelsOverride: candidateGroup,
+              temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
+              top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+              maxTokens: params.maxTokens,
+              jsonMode: false,
+              enableWebsiteControl: false,
+            });
+            return await sendRequest(visionFallbackPayload, candidateGroup);
+          } catch (retryErr) {
+            finalAttemptErr = retryErr;
+          }
+        }
 
-    throw err;
+        if (finalAttemptErr instanceof OpenRouterError) {
+          lastOpenRouterError = finalAttemptErr;
+          if (RETRYABLE_OPENROUTER_STATUSES.has(finalAttemptErr.status)) {
+            continue;
+          }
+          if (finalAttemptErr.status === 401 || finalAttemptErr.status === 403) {
+            // Invalid OpenRouter key: allow direct provider fallback if configured
+            break;
+          }
+          throw finalAttemptErr;
+        }
+
+        lastOpenRouterError = new OpenRouterError(
+          finalAttemptErr instanceof Error
+            ? finalAttemptErr.message
+            : 'تعذر الاتصال بنموذج OpenRouter.',
+          502
+        );
+      }
+    }
   }
+
+  // Direct API fallbacks when all OpenRouter :free models fail (402/429/5xx) or OPENROUTER_API_KEY is absent
+  const directMaxTokens = basePrepared.max_tokens ?? OPENROUTER_DEFAULT_MAX_TOKENS;
+
+  if (geminiKey) {
+    try {
+      return await callDirectGeminiFallback({
+        apiKey: geminiKey,
+        messages: basePrepared.messages,
+        temperature: basePrepared.temperature,
+        topP: basePrepared.top_p,
+        maxTokens: directMaxTokens,
+        jsonMode: params.jsonMode,
+        fetchFn: fetchImpl,
+      });
+    } catch (err) {
+      lastOpenRouterError =
+        err instanceof OpenRouterError
+          ? err
+          : new OpenRouterError(
+              err instanceof Error ? err.message : 'تعذر الاتصال بـ Gemini Direct.',
+              502
+            );
+    }
+  }
+
+  if (groqKey) {
+    try {
+      return await callDirectOpenAiCompatibleFallback({
+        endpoint: GROQ_DIRECT_ENDPOINT,
+        apiKey: groqKey,
+        model: 'llama-3.3-70b-versatile',
+        providerLabel: 'Groq (Direct)',
+        messages: basePrepared.messages,
+        temperature: basePrepared.temperature,
+        topP: basePrepared.top_p,
+        maxTokens: directMaxTokens,
+        jsonMode: params.jsonMode,
+        fetchFn: fetchImpl,
+      });
+    } catch (err) {
+      lastOpenRouterError =
+        err instanceof OpenRouterError
+          ? err
+          : new OpenRouterError(
+              err instanceof Error ? err.message : 'تعذر الاتصال بـ Groq Direct.',
+              502
+            );
+    }
+  }
+
+  if (cerebrasKey) {
+    try {
+      return await callDirectOpenAiCompatibleFallback({
+        endpoint: CEREBRAS_DIRECT_ENDPOINT,
+        apiKey: cerebrasKey,
+        model: 'llama-3.3-70b',
+        providerLabel: 'Cerebras (Direct)',
+        messages: basePrepared.messages,
+        temperature: basePrepared.temperature,
+        topP: basePrepared.top_p,
+        maxTokens: directMaxTokens,
+        jsonMode: params.jsonMode,
+        fetchFn: fetchImpl,
+      });
+    } catch (err) {
+      lastOpenRouterError =
+        err instanceof OpenRouterError
+          ? err
+          : new OpenRouterError(
+              err instanceof Error ? err.message : 'تعذر الاتصال بـ Cerebras Direct.',
+              502
+            );
+    }
+  }
+
+  throw (
+    lastOpenRouterError ||
+    new OpenRouterError(
+      'مفتاح OPENROUTER_API_KEY غير مُعدّ على الخادم. يرجى إضافته في متغيرات البيئة.',
+      503
+    )
+  );
 }
 
 export async function testOpenRouterConnection(params: {
   apiKey: string | undefined;
+  geminiApiKey?: string;
+  groqApiKey?: string;
+  cerebrasApiKey?: string;
   model?: string;
   appUrl?: string;
   fetchFn?: typeof fetch;
@@ -958,13 +1382,13 @@ export async function testOpenRouterConnection(params: {
   message: string;
 }> {
   const started = Date.now();
-  const requestedModel =
-    typeof params.model === 'string' && params.model.trim() && params.model.trim().length <= 120
-      ? params.model.trim()
-      : undefined;
+  const requestedModel = sanitizeOpenRouterFreeModel(params.model) || undefined;
 
   const result = await callOpenRouterChat({
     apiKey: params.apiKey,
+    geminiApiKey: params.geminiApiKey,
+    groqApiKey: params.groqApiKey,
+    cerebrasApiKey: params.cerebrasApiKey,
     model: requestedModel,
     appUrl: params.appUrl,
     fetchFn: params.fetchFn,
@@ -996,5 +1420,6 @@ export async function testOpenRouterConnection(params: {
     }) في ${latencyMs}ms`,
   };
 }
+
 
 

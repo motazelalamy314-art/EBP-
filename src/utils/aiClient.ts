@@ -11,6 +11,8 @@ import type { OcrImagePayload } from './pdfExtractor';
 import {
   EGYPTIAN_ARABIC_SYSTEM_RULE,
   OFFICIAL_SUBJECTS,
+  OPENROUTER_BACKEND_MODELS,
+  STRICT_ARABIC_ONLY_SUBJECTS,
   STRICT_ARABIC_SYSTEM_INSTRUCTION,
   STUDY_MODES,
   buildLessonVerificationSystemPrompt,
@@ -23,6 +25,7 @@ import {
   sanitizeSpokenScript,
   sanitizeStrictArabicOutput,
 } from './studyLogic';
+export { STRICT_ARABIC_ONLY_SUBJECTS };
 import {
   buildDeepCurriculumPrompt,
   extractTableOfContentsSnippet,
@@ -99,17 +102,33 @@ interface GeminiRestResponse {
   [key: string]: unknown;
 }
 
-function resolveEffectiveModel(settings: AppSettings): string {
+const VERIFIED_FREE_MODEL_IDS = new Set<string>(
+  OPENROUTER_BACKEND_MODELS.map((m) => m.id)
+);
+
+function normalizeOpenRouterFreeSelection(rawModel?: string): string {
+  const clean = (rawModel || '').trim();
+  if (!clean) return '';
+  if (VERIFIED_FREE_MODEL_IDS.has(clean)) return clean;
+  const lower = clean.toLowerCase();
+  if (VERIFIED_FREE_MODEL_IDS.has(lower)) return lower;
+  const aliasMap: Record<string, string> = {
+    'google/gemma-3-27b-it': 'google/gemma-3-27b-it:free',
+    'meta-llama/llama-3.3-70b-instruct': 'meta-llama/llama-3.3-70b-instruct:free',
+    'mistralai/mistral-small-2603': 'mistralai/mistral-small-3.1-24b-instruct:free',
+    'mistralai/mistral-small-3.1-24b-instruct': 'mistralai/mistral-small-3.1-24b-instruct:free',
+    'qwen/qwen-2.5-72b-instruct': 'qwen/qwen3-235b-a22b:free',
+  };
+  return aliasMap[lower] || '';
+}
+
+export function resolveEffectiveModel(settings: AppSettings): string {
   const rawModel = settings.customModelId.trim() || settings.modelId;
   if (settings.provider === 'gemini') {
     return normalizeGeminiModelId(rawModel);
   }
   if (settings.provider === 'openrouter_backend') {
-    const clean = (rawModel || '').trim();
-    if (!clean || clean.toLowerCase() === 'meta-llama/llama-3.3-70b-instruct') {
-      return 'google/gemini-2.5-flash';
-    }
-    return clean;
+    return normalizeOpenRouterFreeSelection(rawModel) || 'openrouter/free';
   }
   return rawModel || 'gpt-4o-mini';
 }
@@ -122,16 +141,12 @@ function shouldUseBackendOpenRouter(settings: AppSettings): boolean {
 }
 
 function resolveBackendModel(settings: AppSettings): string | undefined {
-  const custom = (settings.customModelId || '').trim();
-  if (custom && custom.toLowerCase() !== 'meta-llama/llama-3.3-70b-instruct') {
-    return custom;
+  const customFree = normalizeOpenRouterFreeSelection(settings.customModelId);
+  if (customFree) {
+    return customFree;
   }
   if (settings.provider === 'openrouter_backend') {
-    const selected = (settings.modelId || '').trim();
-    if (selected && selected.toLowerCase() !== 'meta-llama/llama-3.3-70b-instruct') {
-      return selected;
-    }
-    return 'google/gemini-2.5-flash';
+    return normalizeOpenRouterFreeSelection(settings.modelId) || 'openrouter/free';
   }
   return undefined;
 }
@@ -388,13 +403,13 @@ export function buildVisualAndCitationInstructions(params: {
 
     const diagramRules = [
       '### تعليمات المخططات الغنية والتفصيلية (كود ```diagram بصيغة JSON الصالحة حصرياً):',
-      '- استخدم حصرياً كتلة ```diagram تحتوي على كائن JSON صالح يضم `"title"` و`"nodes"` (ويمكن تحديد `"type": "hierarchy"` أو `"type": "comparison"` وإضافة `"badge"` مختصرة لكل فرع لتقسيم الخط الزمني والأسباب والنتائج والمقارنات والقواعد إلى بطاقات عربية مرتبة).',
+      '- استخدم حصرياً كتلة ```diagram تحتوي على كائن JSON صالح يضم `"title"` و`"nodes"` (ويمكن تحديد `"type": "hierarchy"` أو `"type": "comparison"` وإضافة `"badge"` مختصرة لكل فرع لتقسيم الخط الزمني والأسباب والنتائج والمقارنات والقواعد إلى بطاقات منظمة).',
       '- **يُمنع تماماً** استخدام صيغة `mermaid` أو `flowchart` أو `mindmap` أو كتابة كود `<svg>` خام يدوياً.',
       '- التزم بهذا البناء الحرفي في كل مخطط بحيث تحتوي عقدة الجذر على `"parentId": null` وتتفرع منها العقد الأبناء عبر `"parentId": "1"`، مع كتابة القاعدة والمثال واضحين داخل `"title"` و`"subtitle"`:',
       ...diagramJsonExample,
       strictArabic
-        ? '- قاعدة صارمة لمواد (الفلسفة والمنطق، اللغة العربية، التاريخ، التربية الدينية): جميع القيم النصية الظاهرة داخل `"title"` و`"subtitle"` و`"badge"` يجب أن تكون بالعربية الواضحة فقط مع صفر كلمات إنجليزية أو حروف أجنبية ظاهرة للطالب (وتبقى أسماء مفاتيح JSON كما هي).'
-        : '- اجعل نصوص البطاقات واضحة وغنية بالمعلومات، ويمكن إبقاء المصطلح العلمي الضروري فقط في المواد العلمية واللغات.',
+        ? '- قاعدة صارمة لمواد (اللغة العربية، الفلسفة والمنطق، التاريخ، التربية الدينية): جميع القيم النصية الظاهرة داخل `"title"` و`"subtitle"` و`"badge"` يجب أن تكون بالعربية الواضحة فقط مع صفر كلمات إنجليزية أو حروف أجنبية ظاهرة للطالب (وتبقى أسماء مفاتيح JSON كما هي).'
+        : '- قاعدة المصطلحات داخل بطاقات ```diagram للمواد العلمية والرياضية والبرمجية واللغات: اقرن دائماً الشرح المصري الواضح بالمصطلح الإنجليزي/الألماني الأصلي أو المعادلة أو الكود داخل حقول `"title"` و`"subtitle"` و`"badge"` (مثل: `الضغط الجوي (Atmospheric Pressure)` أو `الإشعاع الشمسي (Solar Radiation)` أو `المشتقة الأولى (First Derivative)` أو `for loop` / `Array` / `API` / `async/await` أو أمثلة اللغة الإنجليزية والألمانية الأصلية) دون تعريب المصطلحات العلمية أو الأكواد.',
     ];
 
     sections.push([...minimumVisualsRules, '', ...diagramRules].join('\n'));

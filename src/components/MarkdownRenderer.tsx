@@ -22,6 +22,7 @@ import type { SourceItem, SubjectId } from '../types/study';
 import {
   extractSourcePageTextExcerpt,
   renderPdfPageAsImage,
+  savePdfBlobForSource,
 } from '../utils/pdfExtractor';
 import {
   extractReferencedSourceIdsFromMarkdown,
@@ -354,18 +355,6 @@ function readSourcesFromLocalStorage(): SourceItem[] {
   }
 }
 
-function navigateToSourcesHub(): void {
-  if (typeof document === 'undefined') return;
-  const navButtons = Array.from(document.querySelectorAll('nav button, header button, aside button'));
-  const targetBtn = navButtons.find((btn) =>
-    (btn.textContent || '').includes('مصادر المنهج')
-  );
-  if (targetBtn instanceof HTMLElement) {
-    targetBtn.click();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
-}
-
 const SourcePageVisualCard: React.FC<{
   citation: SourcePageCitation;
   sources?: SourceItem[];
@@ -374,6 +363,9 @@ const SourcePageVisualCard: React.FC<{
   const [loading, setLoading] = useState<boolean>(true);
   const [textExcerpt, setTextExcerpt] = useState<string>('');
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [isRelinkingPdf, setIsRelinkingPdf] = useState<boolean>(false);
+  const [relinkError, setRelinkError] = useState<string>('');
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
 
   const combinedSources = useMemo(() => {
     const stored = readSourcesFromLocalStorage();
@@ -402,6 +394,7 @@ const SourcePageVisualCard: React.FC<{
     setLoading(true);
     setTextExcerpt('');
     setImageUrl(null);
+    setRelinkError('');
 
     const findFallbackImage = (): string | null => {
       const imgs = matchedSource?.images || [];
@@ -452,6 +445,47 @@ const SourcePageVisualCard: React.FC<{
     };
   }, [resolvedSourceId, citation.pageNumber, matchedSource]);
 
+  const handleInlinePdfSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const isPdf =
+      file.type === 'application/pdf' ||
+      file.type.includes('pdf') ||
+      file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      setRelinkError('يرجى اختيار ملف PDF صحيح لعرض صورة الصفحة.');
+      return;
+    }
+
+    setIsRelinkingPdf(true);
+    setRelinkError('');
+
+    try {
+      await savePdfBlobForSource(resolvedSourceId, file, matchedSource?.title);
+      const rawCitId = citation.sourceId.trim();
+      if (rawCitId && rawCitId !== resolvedSourceId) {
+        await savePdfBlobForSource(rawCitId, file, matchedSource?.title);
+      }
+      const renderedPng = await renderPdfPageAsImage(
+        resolvedSourceId,
+        citation.pageNumber,
+        { scale: 2.0, sourceTitle: matchedSource?.title }
+      );
+      setImageUrl(renderedPng);
+      setTextExcerpt('');
+    } catch (err) {
+      setRelinkError(
+        err instanceof Error
+          ? err.message
+          : 'تعذر عرض هذه الصفحة من ملف الـ PDF المختار. تأكد من أن الملف يطابق نفس المصدر.'
+      );
+    } finally {
+      setIsRelinkingPdf(false);
+    }
+  };
+
   const sourceDisplayName = matchedSource?.title || 'ملف المصدر المرفق';
   const fallbackContentPreview = useMemo(() => {
     if (textExcerpt) return textExcerpt;
@@ -486,7 +520,10 @@ const SourcePageVisualCard: React.FC<{
                 · {sourceDisplayName}
               </span>
             </div>
-            <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
+            <p
+              dir="auto"
+              className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate"
+            >
               {citation.description}
             </p>
           </div>
@@ -545,21 +582,48 @@ const SourcePageVisualCard: React.FC<{
                 <BookOpen className="w-3.5 h-3.5 shrink-0" />
                 <span>مقتطف من الكتاب — صفحة {citation.pageNumber}</span>
               </div>
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf"
+                onChange={(e) => {
+                  void handleInlinePdfSelect(e);
+                }}
+                className="hidden"
+                aria-label="اختر ملف PDF لربطه وعرض صورة الصفحة"
+              />
               <button
                 type="button"
-                onClick={navigateToSourcesHub}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 underline decoration-indigo-400/50 underline-offset-2 transition-colors"
+                disabled={isRelinkingPdf}
+                onClick={() => pdfInputRef.current?.click()}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 underline decoration-indigo-400/50 underline-offset-2 disabled:opacity-50 transition-colors"
               >
-                <Upload className="w-3 h-3" />
-                <span>ارفع ملف PDF لعرض صورة الصفحة</span>
+                {isRelinkingPdf ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Upload className="w-3 h-3" />
+                )}
+                <span>
+                  {isRelinkingPdf
+                    ? 'جاري ربط ملف PDF وعرض الصفحة...'
+                    : 'ارفع ملف PDF لعرض صورة الصفحة'}
+                </span>
               </button>
             </div>
+            {relinkError && (
+              <p dir="auto" className="text-xs font-medium text-red-600 dark:text-red-400">
+                {relinkError}
+              </p>
+            )}
             {fallbackContentPreview ? (
-              <p className="text-xs sm:text-sm leading-7 text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
+              <p
+                dir="auto"
+                className="text-xs sm:text-sm leading-7 text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words"
+              >
                 {fallbackContentPreview}
               </p>
             ) : (
-              <p className="text-xs leading-6 text-slate-600 dark:text-slate-400">
+              <p dir="auto" className="text-xs leading-6 text-slate-600 dark:text-slate-400">
                 هذا المرجع مسجل بعنوان «{sourceDisplayName}» (صفحة {citation.pageNumber}).
               </p>
             )}
@@ -756,11 +820,11 @@ const DiagramSubNodeCard: React.FC<{
           {node.badge}
         </span>
       )}
-      <h5 className="text-xs sm:text-sm font-bold text-white leading-snug">
+      <h5 dir="auto" className="text-xs sm:text-sm font-bold text-white leading-snug">
         {node.title}
       </h5>
       {node.subtitle && (
-        <p className="mt-1 text-xs text-slate-300 leading-relaxed whitespace-pre-line">
+        <p dir="auto" className="mt-1 text-xs text-slate-300 leading-relaxed whitespace-pre-line">
           {node.subtitle}
         </p>
       )}
@@ -840,16 +904,16 @@ const VisualDiagramCanvas: React.FC<{ data: VisualDiagramData }> = ({ data }) =>
             {rootBadge}
           </span>
         )}
-        <h4 className="text-base sm:text-lg font-extrabold text-white leading-snug">
+        <h4 dir="auto" className="text-base sm:text-lg font-extrabold text-white leading-snug">
           {rootTitle}
         </h4>
         {showRootNodeExtraTitle && (
-          <p className="mt-1 text-sm font-bold text-indigo-200 leading-snug">
+          <p dir="auto" className="mt-1 text-sm font-bold text-indigo-200 leading-snug">
             {rootNode?.title}
           </p>
         )}
         {rootSubtitle && (
-          <p className="mt-1.5 text-xs sm:text-sm text-indigo-100/90 leading-relaxed whitespace-pre-line">
+          <p dir="auto" className="mt-1.5 text-xs sm:text-sm text-indigo-100/90 leading-relaxed whitespace-pre-line">
             {rootSubtitle}
           </p>
         )}
@@ -897,12 +961,12 @@ const VisualDiagramCanvas: React.FC<{ data: VisualDiagramData }> = ({ data }) =>
                       )}
                     </div>
 
-                    <h5 className="text-sm sm:text-base font-bold text-white leading-snug">
+                    <h5 dir="auto" className="text-sm sm:text-base font-bold text-white leading-snug">
                       {branch.title}
                     </h5>
 
                     {branch.subtitle && (
-                      <p className="mt-2 text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line">
+                      <p dir="auto" className="mt-2 text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line">
                         {branch.subtitle}
                       </p>
                     )}

@@ -41,7 +41,7 @@ test('All /api/* routes return application/json before HTML fallback and unknown
     const postTest = await fetch(`${baseUrl}/api/ai/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'google/gemini-2.5-flash' }),
+      body: JSON.stringify({ model: 'openrouter/free' }),
     });
     assert.equal(postTest.status, 503);
     assert.match(postTest.headers.get('content-type') || '', /application\/json/i);

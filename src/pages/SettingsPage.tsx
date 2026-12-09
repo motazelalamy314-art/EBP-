@@ -79,7 +79,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (provider === 'openrouter_backend') {
       onUpdateSettings({
         provider,
-        modelId: 'google/gemini-2.5-flash',
+        modelId: 'openrouter/free',
         customModelId: '',
       });
     } else if (provider === 'gemini') {
@@ -283,9 +283,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed" dir="ltr">
-                  Models: google/gemini-2.5-flash → mistralai/mistral-small-2603 → google/gemma-3-27b-it
+                  Free Models: openrouter/free → google/gemma-3-27b-it:free → meta-llama/llama-3.3-70b-instruct:free
                   <br />
-                  Providers: Google AI Studio → Mistral → Groq
+                  Direct Fallbacks: Gemini Direct → Groq → Cerebras
                 </p>
               </div>
             </div>

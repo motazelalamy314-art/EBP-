@@ -937,7 +937,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
     const { cleanTitle, cleanContent } = validation;
     const pdfPayloadToPersist: Blob | ArrayBuffer | null =
-      lastPdfArrayBuffer || lastPdfFile;
+      lastPdfFile || lastPdfArrayBuffer;
     const nextSourceId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
     let savedPdfBlob = false;
@@ -967,12 +967,12 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
     const createdSource = onAddSource(newSourceDraft);
     const finalSourceId = createdSource?.id || nextSourceId;
-    if (pdfPayloadToPersist && finalSourceId !== nextSourceId) {
+    if (pdfPayloadToPersist && (!savedPdfBlob || finalSourceId !== nextSourceId)) {
       try {
         await savePdfBlobForSource(finalSourceId, pdfPayloadToPersist, cleanTitle);
         savedPdfBlob = true;
       } catch {
-        // Already saved under nextSourceId / cleanTitle fallback if initial save succeeded
+        // Initial save under nextSourceId / cleanTitle already preserved if available
       }
     }
 

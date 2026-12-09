@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SYSTEM_INSTRUCTION,
   OFFICIAL_SUBJECTS,
+  OPENROUTER_BACKEND_MODELS,
   SOURCE_TYPE_LABELS,
+  STRICT_ARABIC_ONLY_SUBJECTS,
   STRICT_ARABIC_SYSTEM_INSTRUCTION,
   STUDY_MODES,
   buildLessonVerificationSystemPrompt,
@@ -69,6 +71,7 @@ import {
   buildVisualAndCitationInstructions,
   isArabicSubjectContext,
   isWebImageForbiddenSubject,
+  resolveEffectiveModel,
   stripWebImageDirectives,
 } from './aiClient.ts';
 import {
@@ -1764,6 +1767,104 @@ test('parseDiagramBlock handles separate flowchart node+edge declarations, numer
   assert.equal(bulletFallback.nodes.length, 3);
   assert.equal(bulletFallback.title, 'الفكرة الأساسية للدرس');
 });
+
+test('Rule A vs Rule B subject language & visual diagram rules generalize cleanly across all subjects and verify :free models', () => {
+  assert.deepEqual([...STRICT_ARABIC_ONLY_SUBJECTS], [
+    'اللغة العربية',
+    'الفلسفة والمنطق',
+    'التاريخ',
+    'التربية الدينية',
+  ]);
+
+  // All OpenRouter backend models MUST end with :free or equal openrouter/free
+  assert.ok(OPENROUTER_BACKEND_MODELS.length >= 4);
+  for (const m of OPENROUTER_BACKEND_MODELS) {
+    assert.ok(
+      m.id === 'openrouter/free' || m.id.endsWith(':free'),
+      `Expected verified :free OpenRouter slug, got ${m.id}`
+    );
+  }
+
+  // Non-strict STEM/coding/language subjects preserve original terms/code in Rule B even with languageSchoolMode=false
+  const sciencePrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'science',
+    subjectNameAr: 'العلوم المتكاملة',
+    languageSchoolMode: false,
+    lessonTitle: 'الغلاف الجوي',
+    activeSources: [],
+  });
+  assert.ok(sciencePrompt.includes('Atmospheric Pressure'));
+  assert.ok(sciencePrompt.includes('Solar Radiation'));
+
+  const codingChatPrompt = buildTeacherChatSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'programming',
+    subjectNameAr: 'البرمجة والذكاء الاصطناعي',
+    languageSchoolMode: false,
+    latestUserQuery: 'اشرحلي الحلقات والمصفوفات',
+    activeSources: [],
+  });
+  assert.ok(codingChatPrompt.includes('for loop'));
+  assert.ok(codingChatPrompt.includes('Array'));
+  assert.ok(codingChatPrompt.includes('async/await'));
+
+  const englishPrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'english',
+    subjectNameAr: 'اللغة الإنجليزية',
+    lessonTitle: 'Present Perfect',
+    activeSources: [],
+  });
+  assert.ok(englishPrompt.includes('المفردات'));
+  assert.ok(englishPrompt.includes('باللغة الإنجليزية الأصلية'));
+
+  const germanPrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'german',
+    subjectNameAr: 'اللغة الألمانية',
+    lessonTitle: 'Personalpronomen',
+    activeSources: [],
+  });
+  assert.ok(germanPrompt.includes('باللغة الألمانية الأصلية'));
+  assert.ok(germanPrompt.includes('القواعد النحوية'));
+
+  // Non-strict diagram rules instruct bilingual cards
+  const nonStrictDiagrams = buildVisualAndCitationInstructions({
+    strictArabic: false,
+    subjectId: 'science',
+    subjectNameAr: 'العلوم المتكاملة',
+    includeDiagrams: true,
+    includeWebImages: true,
+  });
+  assert.ok(nonStrictDiagrams.includes('Atmospheric Pressure'));
+  assert.ok(nonStrictDiagrams.includes('Solar Radiation'));
+  assert.ok(nonStrictDiagrams.includes('async/await'));
+
+  // Paid / legacy OpenRouter slugs migrate automatically to verified :free defaults
+  const state = createInitialState();
+  state.settings.modelId = 'google/gemini-2.5-flash';
+  const restored = validateAndParseBackup(JSON.stringify(state));
+  assert.equal(restored.settings.modelId, 'openrouter/free');
+  assert.equal(resolveEffectiveModel(restored.settings), 'openrouter/free');
+
+  assert.equal(
+    resolveEffectiveModel({ ...restored.settings, modelId: 'anthropic/claude-3.5-sonnet' }),
+    'openrouter/free'
+  );
+  assert.equal(
+    resolveEffectiveModel({ ...restored.settings, modelId: 'google/gemma-3-27b-it' }),
+    'google/gemma-3-27b-it:free'
+  );
+  assert.equal(
+    resolveEffectiveModel({ ...restored.settings, customModelId: 'anthropic/claude-3.5-sonnet' }),
+    'openrouter/free'
+  );
+});
+
 
 
 

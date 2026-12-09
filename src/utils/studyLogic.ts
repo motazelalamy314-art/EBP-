@@ -29,13 +29,14 @@ import {
 export const STORAGE_KEY = 'bacc_ai_study_hub_state_v1';
 
 export const EGYPTIAN_ARABIC_SYSTEM_RULE =
-  'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام الفصحى أو أي حروف صينية أو روسية أو إنجليزية إلا لو مصطلح علمي ضروري جداً.';
+  'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام الفصحى أو أي حروف صينية أو روسية، ومع ذلك حافظ دائماً في المواد العلمية والرياضية والبرمجية واللغات الأجنبية على إقران المصطلحات العلمية والأكواد واللغات الأصلية بصيغتها الإنجليزية أو الألمانية مع الشرح المصري.';
 
 export const DEFAULT_SYSTEM_INSTRUCTION = `أنت معلم خبير ومتخصص في منهج الصف الأول الثانوي (نظام البكالوريا المصرية الجديدة).
 أسلوبك: داعم، مشجع، واضح، وبتشرح بالعامية المصرية المفهومة والقريبة من الطالب.
 ${EGYPTIAN_ARABIC_SYSTEM_RULE}
 التزاماتك:
-- الشرح نفسه والحوار والأمثلة التوضيحية يكونوا بالعامية المصرية السلسة، بينما تذكر وتكتب جميع المصطلحات العلمية والرياضية والبرمجية (Scientific, Mathematical & Programming Terms) باللغة الإنجليزية بدقة داخل الشرح (مثلاً: Discriminant, Complex Numbers, Ecosystem, Algorithm) ولا تترجم المصطلحات العلمية للعربية في المواد العلمية واللغات.
+- في المواد العلمية والرياضية والبرمجية واللغات: اشرح المفاهيم بالعامية المصرية السلسة مع الحفاظ دائماً على إقران المصطلحات العلمية والرموز والمعادلات والأكواد واللغات الأجنبية بصيغتها الأصلية (مثل: Atmospheric Pressure, Solar Radiation, First Derivative, for loop, Array, API, async/await) في النص والمخططات.
+- في مواد اللغة العربية والفلسفة والمنطق والتاريخ والتربية الدينية: التزم بالعامية المصرية الخالصة بدون أي كلمات إنجليزية أو حروف لاتينية.
 - اعتمد بشكل أساسي على مصادر الطالب المرفوعة والنشطة إن وُجدت، ولا تخترع معلومات خارج نطاق المنهج.
 - استخدم المعادلات الرياضية بصيغة LaTeX ($...$ أو $$...$$) في المواد العلمية والرياضيات عند الحاجة.`;
 
@@ -44,6 +45,13 @@ export const STRICT_ARABIC_SYSTEM_INSTRUCTION =
 
 export const STRICT_ARABIC_BASE_PERSONA = `أنت معلم مصري خبير ومتخصص في منهج الصف الأول الثانوي (نظام البكالوريا المصرية الجديدة).
 التزم التزاماً مطلقاً بالعامية المصرية البسيطة والمباشرة فقط (ممنوع الفصحى) دون أي كلمات إنجليزية أو حروف لاتينية أو مصطلحات أجنبية حتى عند الاقتباس من المصادر أو المواقع، واعتمد بشكل أساسي على مصادر الطالب المرفوعة والنشطة والصور المرفقة إن وُجدت، ولا تخترع معلومات خارج نطاق المنهج.`;
+
+export const STRICT_ARABIC_ONLY_SUBJECTS = [
+  'اللغة العربية',
+  'الفلسفة والمنطق',
+  'التاريخ',
+  'التربية الدينية',
+] as const;
 
 const STRICT_ARABIC_SUBJECT_IDS = new Set<SubjectId>([
   'arabic',
@@ -65,15 +73,14 @@ function normalizeStrictSubjectName(name: string): string {
     .toLowerCase();
 }
 
-const STRICT_ARABIC_SUBJECT_NAMES = new Set<string>([
-  'الفلسفه والمنطق',
-  'الفلسفه',
-  'اللغه العربيه',
-  'اللقه العربيه',
-  'التربيه الدينيه',
-  'التاريخ',
-  'التاريخ القديم',
-]);
+const STRICT_ARABIC_SUBJECT_NAMES = new Set<string>(
+  [
+    ...STRICT_ARABIC_ONLY_SUBJECTS,
+    'الفلسفة',
+    'اللقة العربية',
+    'التاريخ القديم',
+  ].map((s) => normalizeStrictSubjectName(s))
+);
 
 export function isStrictArabicSubject(
   subjectName?: string,
@@ -591,16 +598,24 @@ export function getSourceLevel(source: Pick<SourceItem, 'level'>): SourceLevel {
 
 export const OPENROUTER_BACKEND_MODELS = [
   {
-    id: 'google/gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash (Default — Google AI Studio)',
+    id: 'openrouter/free',
+    label: 'OpenRouter Free Auto-Router (Default — 100% Free)',
   },
   {
-    id: 'mistralai/mistral-small-2603',
-    label: 'Mistral Small 2603 (Fallback — Mistral)',
+    id: 'google/gemma-3-27b-it:free',
+    label: 'Google Gemma 3 27B IT (:free — Vision & Fast)',
   },
   {
-    id: 'google/gemma-3-27b-it',
-    label: 'Gemma 3 27B IT (Fallback — Google AI Studio / Groq)',
+    id: 'meta-llama/llama-3.3-70b-instruct:free',
+    label: 'Meta Llama 3.3 70B Instruct (:free)',
+  },
+  {
+    id: 'mistralai/mistral-small-3.1-24b-instruct:free',
+    label: 'Mistral Small 3.1 24B Instruct (:free)',
+  },
+  {
+    id: 'qwen/qwen3-235b-a22b:free',
+    label: 'Qwen 3 235B A22B (:free — Arabic & Deep Reasoning)',
   },
 ];
 
@@ -623,7 +638,7 @@ export const OPENAI_PRESETS: Record<
   openrouter: {
     label: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'google/gemini-2.5-flash',
+    defaultModel: 'openrouter/free',
   },
   mistral: {
     label: 'Mistral AI',
@@ -640,7 +655,7 @@ export const OPENAI_PRESETS: Record<
 export function createDefaultSettings(): AppSettings {
   return {
     provider: 'openrouter_backend',
-    modelId: 'google/gemini-2.5-flash',
+    modelId: 'openrouter/free',
     customModelId: '',
     customGeminiApiKey: '',
     openAiPreset: 'openrouter',
@@ -1379,13 +1394,35 @@ export function buildModeSystemPrompt(params: {
       ? `\nمسار اللغة الإنجليزية المختار للطالب هو: ${englishTrack === 'A-Level' ? 'المستوى الرفيع (A-Level)' : 'المستوى العادي (O-Level)'}. التزم بمستوى الصعوبة والمفردات المناسب لهذا المسار.`
       : '';
 
+  const buildNonStrictLanguageRule = (): string => {
+    const baseRule = EGYPTIAN_ARABIC_SYSTEM_RULE;
+    if (subjectId === 'programming') {
+      return `\n${baseRule}\nقاعدة اللغة والمصطلحات لمادة البرمجة والذكاء الاصطناعي (Rule B):
+- اشرح المفاهيم والمنطق البرمجي بالعامية المصرية السلسة والواضحة.
+- حافظ دائماً على جميع الأكواد البرمجية والكلمات المفتاحية والدوال والمفاهيم التقنية بصيغتها الإنجليزية الأصلية بدقة (مثل: \`for loop\`, \`Array\`, \`API\`, \`async/await\`, \`function\`, \`if/else\`) داخل الشرح النصي وداخل بطاقات المخططات (\`\`\`diagram) دون تعريب أو تحريف للأكواد.`;
+    }
+    if (subjectId === 'english') {
+      return `\n${baseRule}\nقاعدة اللغة للغة الإنجليزية (Rule B):
+- اشرح القواعد والفروق واستراتيجيات الحل بالعامية المصرية الواضحة.
+- التزم دائماً بكتابة المفردات، الجمل، التعبيرات الاصطلاحية، والأمثلة والقواعد النحوية باللغة الإنجليزية الأصلية بدقة داخل الشرح النصي وداخل بطاقات المخططات (\`\`\`diagram) مقترنة بالتوضيح المصري.`;
+    }
+    if (subjectId === 'german') {
+      return `\n${baseRule}\nقاعدة اللغة للغة الألمانية (Rule B):
+- اشرح القواعد والمواقف واستخدام الأدوات بالعامية المصرية الواضحة.
+- التزم دائماً بكتابة الكلمات والجمل والأدوات والقواعد النحوية باللغة الألمانية الأصلية (Deutsch — مثل der / die / das وتصريفات الأفعال) داخل الشرح النصي وداخل بطاقات المخططات (\`\`\`diagram) مقترنة بالشرح المصري.`;
+    }
+    if (isEnglishStemSubject(subjectId as SubjectId, languageSchoolMode)) {
+      return `\n${baseRule}\nقاعدة مدارس اللغات والمصطلحات للعلوم والرياضيات والتقنية (Language Schools — Scientific, Math & Coding Terms — Rule B):
+- اشرح المفاهيم والخطوات بالعامية المصرية الواضحة.
+- حافظ دائماً على كتابة المصطلحات العلمية والرياضية والبرمجية باللغة الإنجليزية الأكاديمية ورموزها ومعادلاتها مقترنة بالمعنى العربي (مثل: \`الضغط الجوي (Atmospheric Pressure)\`, \`الإشعاع الشمسي (Solar Radiation)\`, \`المشتقة الأولى (First Derivative)\`, \`Discriminant\`, \`Photosynthesis\`, \`for loop\`) في كل من الشرح النصي وبطاقات المخططات (\`\`\`diagram).`;
+    }
+    return `\n${baseRule}\nقاعدة اللغة والمصطلحات للعلوم والرياضيات واللغات (Rule B):
+- اشرح المفاهيم بوضوح بالعامية المصرية البسيطة، مع إقران المصطلحات العلمية والرياضية والرموز والأكواد والأمثلة اللغوية بصيغتها الإنجليزية أو الأصلية دائماً (مثل: \`الضغط الجوي (Atmospheric Pressure)\`, \`الإشعاع الشمسي (Solar Radiation)\`, \`المشتقة الأولى (First Derivative)\`, \`for loop\`, \`Array\`) سواء في نص الشرح أو داخل بطاقات المخططات (\`\`\`diagram).`;
+  };
+
   const stemLanguageLine = strictArabic
     ? `\nتعليمات اللغة الإلزامية الصارمة: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
-    : subjectId && isEnglishStemSubject(subjectId, languageSchoolMode)
-      ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة اللغة الإلزامية لطلاب مدارس اللغات (Language Schools):
-- الشرح نفسه، التوضيح، الربط المنطقي، والأسلوب يكونوا بالعامية المصرية الواضحة فقط.
-- لكن جميع المصطلحات العلمية والرياضية والبرمجية (Scientific, Math & Coding Terms) والرموز والوحدات والمعادلات والأكواد وأسئلة بنك الأسئلة تكتبها وتذكرها باللغة الإنجليزية كما هي في المنهج (مثلاً: استخدم Quadratic Equation, Roots, Discriminant, Photosynthesis, Variable, Loop داخل جملة الشرح المصرية دون ترجمتها للعربية).`
-      : `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة المصطلحات: اشرح بالعامية المصرية الواضحة، وإذا تضمن الدرس أي مصطلحات علمية أو رياضية أو تقنية باللغة الإنجليزية فاذكرها بالإنجليزية داخل الشرح العربي مع توضيح معناها.`;
+    : buildNonStrictLanguageRule();
 
   const exceptionsRuleMarkdown = strictArabic
     ? `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دايماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه كل الحالات الشاذة والقيود والاستثناءات العلمية أو اللغوية أو التاريخية والتريكات الدقيقة اللي بيقع فيها الطلاب في الامتحانات بالعامية المصرية؛ ولو القاعدة مطلقة وضّح بدقة حدود تطبيقها وإمتى مش بتنطبق.`
@@ -1774,11 +1811,15 @@ ${STRICT_ARABIC_SYSTEM_INSTRUCTION}
 
   const languageContextLine = strictArabic
     ? `\nتعليمات اللغة الإلزامية الصارمة: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
-    : isEngStem
-      ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة اللغة لمدارس اللغات: تحاور واشرح بالعامية المصرية الواضحة، مع كتابة جميع المصطلحات العلمية والرياضية والبرمجية والرموز والمعادلات باللغة الإنجليزية بدقة دون ترجمتها للعربية.`
+    : !isGeneral && subjectId === 'programming'
+      ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة اللغة لمادة البرمجة (Rule B): تحاور واشرح بالعامية المصرية الواضحة مع كتابة كل الأكواد البرمجية والكلمات المفتاحية والدوال والمصطلحات التقنية بالإنجليزية الأصلية (\`for loop\`, \`Array\`, \`API\`, \`async/await\`) داخل المحادثة وبطاقات \`\`\`diagram.`
       : !isGeneral && subjectId === 'english'
-        ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nمسار اللغة الإنجليزية المختار: ${englishTrack === 'A-Level' ? 'المستوى الرفيع (A-Level)' : 'المستوى العادي (O-Level)'}. راعِ هذا المستوى في الشرح والمفردات وأسئلة المتابعة، مع التحاور بالعامية المصرية الواضحة.`
-        : `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}`;
+        ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nمسار اللغة الإنجليزية المختار: ${englishTrack === 'A-Level' ? 'المستوى الرفيع (A-Level)' : 'المستوى العادي (O-Level)'}. راعِ هذا المستوى في الشرح والمفردات وأسئلة المتابعة، وحافظ دائماً على كتابة المفردات والجمل والقواعد بالإنجليزية الأصلية مقترنة بالشرح بالعامية المصرية في المحادثة وبطاقات \`\`\`diagram.`
+        : !isGeneral && subjectId === 'german'
+          ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة اللغة للغة الألمانية (Rule B): تحاور واشرح القواعد بالعامية المصرية الواضحة، وحافظ دائماً على كتابة المفردات والجمل والأدوات والقواعد النحوية بالألمانية الأصلية مقترنة بالشرح المصري في المحادثة وبطاقات \`\`\`diagram.`
+          : isEngStem
+            ? `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة مدارس اللغات للعلوم والرياضيات والتقنية (Language Schools — Scientific, Math & Coding Terms — Rule B): تحاور واشرح بالعامية المصرية الواضحة، واقرن دائماً كل مصطلح علمي أو رياضي أو برمجي بصيغته الإنجليزية ورموزه ومعادلاته (مثل: \`الضغط الجوي (Atmospheric Pressure)\`, \`الإشعاع الشمسي (Solar Radiation)\`, \`المشتقة الأولى (First Derivative)\`) داخل المحادثة وبطاقات \`\`\`diagram.`
+            : `\n${EGYPTIAN_ARABIC_SYSTEM_RULE}\nقاعدة المصطلحات في المواد العلمية والتقنية واللغات (Rule B): عند شرح أي موضوع في العلوم أو الرياضيات أو البرمجة أو اللغات الأجنبية، اقرن دائماً الشرح المصري السلس بالمصطلحات العلمية والرموز والمعادلات والأكواد (\`for loop\`, \`Array\`, \`API\`, \`async/await\`) أو الجمل الأجنبية الأصلية في النص وداخل بطاقات \`\`\`diagram؛ أما في مواد (${STRICT_ARABIC_ONLY_SUBJECTS.join('، ')}) فالتزم بالعربية الخالصة بدون كلمات أجنبية.`;
 
   const contextHeader = isGeneral
     ? 'نطاق الجلسة الحالي: محادثة تعليمية عامة حرة (يمكن للطالب السؤال في أي مادة أو مهارة مذاكرة).'
@@ -2023,7 +2064,7 @@ export function validateAndParseBackup(rawJson: string): AppState {
 
   if (
     mergedSettings.customModelId &&
-    ['meta-llama/llama-3.3-70b-instruct', 'google/gemini-3.8-flash'].includes(
+    ['meta-llama/llama-3.3-70b-instruct', 'google/gemini-3.8-flash', 'google/gemini-2.5-flash'].includes(
       mergedSettings.customModelId.trim().toLowerCase()
     )
   ) {
@@ -2035,11 +2076,11 @@ export function validateAndParseBackup(rawJson: string): AppState {
       (m) => m.id === mergedSettings.modelId
     )
       ? mergedSettings.modelId
-      : 'google/gemini-2.5-flash';
+      : 'openrouter/free';
   } else if (mergedSettings.provider === 'gemini') {
     if (!(mergedSettings.customGeminiApiKey || '').trim()) {
       mergedSettings.provider = 'openrouter_backend';
-      mergedSettings.modelId = 'google/gemini-2.5-flash';
+      mergedSettings.modelId = 'openrouter/free';
       mergedSettings.customModelId = '';
     } else {
       const normalized = normalizeGeminiModelId(mergedSettings.modelId);

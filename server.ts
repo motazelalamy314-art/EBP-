@@ -34,6 +34,8 @@ export interface CreateAppOptions {
   includeFrontend?: boolean;
   openRouterApiKey?: string;
   geminiApiKey?: string;
+  groqApiKey?: string;
+  cerebrasApiKey?: string;
 }
 
 function resolveRequestAppUrl(req: Request): string | undefined {
@@ -89,6 +91,26 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
     options.geminiApiKey !== undefined
       ? options.geminiApiKey
       : process.env.GEMINI_API_KEY;
+  const resolveGroqApiKey = () =>
+    options.groqApiKey !== undefined
+      ? options.groqApiKey
+      : options.openRouterApiKey !== undefined && options.geminiApiKey !== undefined
+      ? ''
+      : process.env.GROQ_API_KEY;
+  const resolveCerebrasApiKey = () =>
+    options.cerebrasApiKey !== undefined
+      ? options.cerebrasApiKey
+      : options.openRouterApiKey !== undefined && options.geminiApiKey !== undefined
+      ? ''
+      : process.env.CEREBRAS_API_KEY;
+
+  const isAnyAiKeyConfigured = () =>
+    Boolean(
+      (resolveApiKey() || '').trim() ||
+        (resolveGeminiApiKey() || '').trim() ||
+        (resolveGroqApiKey() || '').trim() ||
+        (resolveCerebrasApiKey() || '').trim()
+    );
 
   targetApp.disable('x-powered-by');
 
@@ -136,7 +158,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
     res.json({
       ok: true,
       endpoint: OPENROUTER_ENDPOINT,
-      configured: Boolean((resolveApiKey() || '').trim()),
+      configured: isAnyAiKeyConfigured(),
       models: [...OPENROUTER_DEFAULT_MODELS],
       providerOrder: [...OPENROUTER_PROVIDER_ORDER],
       runtime: isRunningOnVercel ? 'vercel' : 'node',
@@ -145,7 +167,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
 
   apiRouter.get('/ai/status', (_req: Request, res: Response) => {
     res.json({
-      configured: Boolean((resolveApiKey() || '').trim()),
+      configured: isAnyAiKeyConfigured(),
       endpoint: OPENROUTER_ENDPOINT,
       models: [...OPENROUTER_DEFAULT_MODELS],
       providerOrder: [...OPENROUTER_PROVIDER_ORDER],
@@ -164,6 +186,9 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
 
       const result = await testOpenRouterConnection({
         apiKey: resolveApiKey(),
+        geminiApiKey: resolveGeminiApiKey(),
+        groqApiKey: resolveGroqApiKey(),
+        cerebrasApiKey: resolveCerebrasApiKey(),
         model: requestedModel,
         appUrl: resolveRequestAppUrl(req),
       });
@@ -195,6 +220,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         model?: unknown;
         temperature?: unknown;
         top_p?: unknown;
+        maxTokens?: unknown;
         jsonMode?: unknown;
         enableWebsiteControl?: unknown;
       };
@@ -204,16 +230,22 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       const temperature =
         typeof body.temperature === 'number' ? body.temperature : 0.3;
       const top_p = typeof body.top_p === 'number' ? body.top_p : 0.85;
+      const maxTokens =
+        typeof body.maxTokens === 'number' ? body.maxTokens : undefined;
       const jsonMode = body.jsonMode === true;
       const enableWebsiteControl =
         body.enableWebsiteControl !== false && !jsonMode;
 
       const result = await callOpenRouterChat({
         apiKey: resolveApiKey(),
+        geminiApiKey: resolveGeminiApiKey(),
+        groqApiKey: resolveGroqApiKey(),
+        cerebrasApiKey: resolveCerebrasApiKey(),
         messages,
         model,
         temperature,
         top_p,
+        maxTokens,
         jsonMode,
         enableWebsiteControl,
         appUrl: resolveRequestAppUrl(req),
