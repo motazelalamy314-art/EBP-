@@ -340,7 +340,7 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
     },
   });
   assert.equal(result.provider, 'Google Gemini API');
-  assert.equal(result.model, 'gemini-2.5-flash');
+  assert.equal(result.model, 'gemini-3.5-flash-lite');
   assert.equal(result.title, 'شرح الفيزياء - الكميات الفيزيائية');
   assert.ok(result.content.includes('الكميات الفيزيائية الأساسية'));
 
@@ -394,7 +394,7 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
   assert.equal(directCalledOpenRouter, false);
   assert.equal(
     directEndpoint,
-    `${GEMINI_API_BASE}/gemini-2.5-flash:generateContent?key=AIzaDirectStage1Key`
+    `${GEMINI_API_BASE}/gemini-3.5-flash-lite:generateContent?key=AIzaDirectStage1Key`
   );
   assert.equal(
     YOUTUBE_EXTRACT_PROMPT,
@@ -427,13 +427,13 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
     if (u.startsWith(GEMINI_API_BASE)) {
       fallbackAttempts += 1;
       if (fallbackAttempts === 1) {
-        assert.ok(u.includes('gemini-2.5-flash:generateContent'));
+        assert.ok(u.includes('gemini-3.5-flash-lite:generateContent'));
         return new Response(
           JSON.stringify({ error: { code: 404, message: 'not available' } }),
           { status: 404 }
         );
       }
-      assert.ok(u.includes('gemini-3.5-flash-lite:generateContent'));
+      assert.ok(u.includes('gemini-3-flash:generateContent'));
       return new Response(
         JSON.stringify({
           candidates: [
@@ -456,7 +456,7 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
     fetchFn: fallbackModelFetch,
   });
   assert.equal(fallbackAttempts, 2);
-  assert.equal(fallbackDirectRes.model, 'gemini-3.5-flash-lite');
+  assert.equal(fallbackDirectRes.model, 'gemini-3-flash');
   assert.ok(fallbackDirectRes.content.includes('تفريغ الفيديو عبر النموذج البديل'));
 
   await assert.rejects(
@@ -835,7 +835,7 @@ test('extractYouTubeTranscriptTwoTier prioritizes instant Tier 1 captions and fa
     fetchFn: tier2Fetch,
   });
   assert.equal(tier2Res.source, 'gemini-video');
-  assert.equal(tier2Res.model, 'gemini-2.5-flash');
+  assert.equal(tier2Res.model, 'gemini-3.5-flash-lite');
   assert.equal(tier2MediaResolution, 'MEDIA_RESOLUTION_LOW');
   assert.ok(tier2Res.content.includes('تفريغ كامل للمسائل'));
 });

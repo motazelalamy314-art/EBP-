@@ -758,10 +758,44 @@ test('callOpenRouterChat treats HTTP 402 as retryable across :free models and fa
     messages: [{ role: 'user', content: 'سؤال' }],
     fetchFn: directGeminiFetch,
   });
-  assert.ok(fallbackChainUrls.some((u) => u.includes('generativelanguage.googleapis.com')));
+  assert.ok(
+    fallbackChainUrls.some((u) => u.includes('models/gemini-3.5-flash-lite:generateContent'))
+  );
   assert.equal(geminiHeaderKey, 'direct-gem-key');
   assert.equal(resGemini.provider, 'Google Gemini (Direct)');
+  assert.equal(resGemini.model, 'gemini-3.5-flash-lite');
   assert.equal(resGemini.text, 'رد مباشر من Gemini');
+
+  // 2b) Direct Gemini HTTP 404 on gemini-3.5-flash-lite retries once with gemini-3-flash
+  const geminiRetryUrls: string[] = [];
+  const gemini404FallbackFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    geminiRetryUrls.push(u);
+    if (u.includes('gemini-3.5-flash-lite:generateContent')) {
+      return new Response(
+        JSON.stringify({ error: { code: 404, message: 'models/gemini-3.5-flash-lite is not found' } }),
+        { status: 404 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'رد مباشر من gemini-3-flash البديل' }] } }],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const resGemini404Fallback = await callOpenRouterChat({
+    apiKey: '',
+    geminiApiKey: 'direct-gem-key',
+    messages: [{ role: 'user', content: 'سؤال' }],
+    fetchFn: gemini404FallbackFetch,
+  });
+  assert.equal(geminiRetryUrls.length, 2);
+  assert.ok(geminiRetryUrls[0].includes('models/gemini-3.5-flash-lite:generateContent'));
+  assert.ok(geminiRetryUrls[1].includes('models/gemini-3-flash:generateContent'));
+  assert.equal(resGemini404Fallback.model, 'gemini-3-flash');
+  assert.equal(resGemini404Fallback.text, 'رد مباشر من gemini-3-flash البديل');
 
   // 3) OpenRouter 402 + Gemini 429 -> Groq succeeds; Groq fails -> Cerebras succeeds
   const groqCerebrasUrls: string[] = [];

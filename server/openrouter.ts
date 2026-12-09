@@ -712,8 +712,12 @@ export type OpenRouterRawToolCall = {
 
 const RETRYABLE_OPENROUTER_STATUSES = new Set([402, 404, 429, 502, 503]);
 
+export const GEMINI_DIRECT_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_DIRECT_FALLBACK_MODEL = 'gemini-3-flash';
 const GEMINI_DIRECT_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+  `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_DIRECT_MODEL}:generateContent`;
+const GEMINI_DIRECT_FALLBACK_ENDPOINT =
+  `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_DIRECT_FALLBACK_MODEL}:generateContent`;
 const GROQ_DIRECT_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
 const CEREBRAS_DIRECT_ENDPOINT = 'https://api.cerebras.ai/v1/chat/completions';
 
@@ -825,20 +829,43 @@ async function callDirectGeminiFallback(params: {
     };
   }
 
-  const resp = await params.fetchFn(GEMINI_DIRECT_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': params.apiKey,
-    },
-    body: JSON.stringify(body),
-  });
+  const attempts: Array<{ endpoint: string; model: string }> = [
+    { endpoint: GEMINI_DIRECT_ENDPOINT, model: GEMINI_DIRECT_MODEL },
+    { endpoint: GEMINI_DIRECT_FALLBACK_ENDPOINT, model: GEMINI_DIRECT_FALLBACK_MODEL },
+  ];
 
-  const rawText = await resp.text();
-  if (!resp.ok) {
+  let resp: Response | null = null;
+  let rawText = '';
+  let usedModel = GEMINI_DIRECT_MODEL;
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const attempt = attempts[i];
+    usedModel = attempt.model;
+    resp = await params.fetchFn(attempt.endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': params.apiKey,
+      },
+      body: JSON.stringify(body),
+    });
+    rawText = await resp.text();
+    if (resp.ok) {
+      break;
+    }
+    if (resp.status === 404 && i === 0) {
+      continue;
+    }
     throw new OpenRouterError(
       `Gemini Direct (${resp.status}): ${rawText.slice(0, 180)}`,
       resp.status
+    );
+  }
+
+  if (!resp || !resp.ok) {
+    throw new OpenRouterError(
+      `Gemini Direct (${resp?.status ?? 502}): ${rawText.slice(0, 180)}`,
+      resp?.status ?? 502
     );
   }
 
@@ -866,7 +893,7 @@ async function callDirectGeminiFallback(params: {
 
   return {
     text,
-    model: 'gemini-2.5-flash',
+    model: usedModel,
     provider: 'Google Gemini (Direct)',
     toolCalls: [],
     tool_calls: [],

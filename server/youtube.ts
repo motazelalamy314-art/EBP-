@@ -803,9 +803,9 @@ export const YOUTUBE_EXTRACT_PROMPT =
   'قم بتفريغ الكلام المنطوق والنص الظاهر على السبورة/الشاشة في الفيديو حرفياً كما ورد بالضبط بدون تلخيص أو تقسيم إلى دروس أو فروع أو إضافة أي معلومات من خارج الفيديو.';
 
 export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-export const GEMINI_YOUTUBE_MODEL = 'gemini-2.5-flash';
+export const GEMINI_YOUTUBE_MODEL = 'gemini-3.5-flash-lite';
 export const GEMINI_YOUTUBE_FALLBACK_MODELS = [
-  'gemini-3.5-flash-lite',
+  'gemini-3-flash',
   'gemini-4-hydrogen',
   'gemini-3.8-flash',
 ] as const;
