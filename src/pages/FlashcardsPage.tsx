@@ -18,9 +18,9 @@ import {
 import { generateFlashcardsDeck } from '../utils/aiClient';
 import { recordUserEvent } from '../utils/eventTracker';
 import {
-  FLASHCARDS_JSON_ONLY_SYSTEM_PROMPT,
   FLASHCARDS_MAX_SOURCE_CHARS,
   applyFlashcardRating,
+  buildFlashcardsSystemPromptOverride,
   buildStudyQueueIds,
   getDeckStats,
   getLocalDateKey,
@@ -199,22 +199,19 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
 
     setIsGenerating(true);
     try {
-      // Cap total source text to the first 12,000 characters so long YouTube transcripts never truncate the JSON
-      let remainingChars = FLASHCARDS_MAX_SOURCE_CHARS;
-      const cappedSources = chosenSources.map((src) => {
-        const text = (src.content || '').slice(0, remainingChars);
-        remainingChars = Math.max(0, remainingChars - text.length);
-        return { ...src, content: text };
+      const flashcardsSystemPrompt = buildFlashcardsSystemPromptOverride({
+        subjectId: selectedSubjectId,
+        subjectNameAr: currentSubjectName,
       });
 
       const result = await generateFlashcardsDeck({
         settings: state.settings,
         subjectId: selectedSubjectId,
         subjectNameAr: currentSubjectName,
-        selectedSources: cappedSources,
+        selectedSources: chosenSources,
         topicName: cleanTopic,
         cardCount,
-        systemPromptOverride: FLASHCARDS_JSON_ONLY_SYSTEM_PROMPT,
+        systemPromptOverride: flashcardsSystemPrompt,
         sourceCharLimit: FLASHCARDS_MAX_SOURCE_CHARS,
       });
 

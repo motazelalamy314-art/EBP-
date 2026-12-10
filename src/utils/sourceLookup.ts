@@ -653,6 +653,208 @@ export function parseManualCurriculumOutline(rawOutline: string): ParsedOutlineB
   return branches;
 }
 
+export const DEFAULT_STUDY_SOURCE_MAX_CHARS = 35000;
+
+export const FULL_BOOK_SAMPLING_NOTE =
+  'هذا مقتطف ممثل من الكتاب الكامل المكون من جميع الفصول — لا تدّعِ أن الفصول اللاحقة غير مرفوعة.';
+
+export interface BookPageBlock {
+  pageNumber: number | null;
+  pageLabel: string;
+  markerLine: string;
+  bodyText: string;
+  rawBlock: string;
+  index: number;
+}
+
+const BOOK_PAGE_HEADER_LINE_REGEX =
+  /^\s*-{2,}\s*\[?\s*(?:صفحة|الصفحة|page)\s*([0-9٠-٩۰-۹]+)\s*\]?\s*-{2,}\s*$/i;
+
+const ARABIC_ORDINALS_MAP: Array<[string, number]> = [
+  ['الحادي عشر', 11],
+  ['الحاديه عشر', 11],
+  ['الثاني عشر', 12],
+  ['الثانيه عشر', 12],
+  ['الثالث عشر', 13],
+  ['الثالثه عشر', 13],
+  ['الرابع عشر', 14],
+  ['الرابع عش', 14],
+  ['الخامس عشر', 15],
+  ['الاول', 1],
+  ['الأول', 1],
+  ['الاولى', 1],
+  ['الأولى', 1],
+  ['الثاني', 2],
+  ['الثانية', 2],
+  ['التاني', 2],
+  ['الثالث', 3],
+  ['الثالثة', 3],
+  ['التالت', 3],
+  ['الرابع', 4],
+  ['الرابعة', 4],
+  ['الخامس', 5],
+  ['الخامسة', 5],
+  ['السادس', 6],
+  ['السادسة', 6],
+  ['السابع', 7],
+  ['السابعة', 7],
+  ['الثامن', 8],
+  ['الثامنة', 8],
+  ['التاسع', 9],
+  ['التاسعة', 9],
+  ['العاشر', 10],
+  ['العاشرة', 10],
+];
+
+export function splitSourceIntoBookPages(content: string): BookPageBlock[] {
+  const normalized = (content || '').replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+
+  const lines = normalized.split('\n');
+  const pages: BookPageBlock[] = [];
+  let currentMarker = '';
+  let currentPageNumber: number | null = null;
+  let buffer: string[] = [];
+
+  const flushBlock = () => {
+    const bodyText = buffer.join('\n').trim();
+    if (!currentMarker && !bodyText) return;
+    const rawBlock = currentMarker
+      ? bodyText
+        ? `${currentMarker}\n${bodyText}`
+        : currentMarker
+      : bodyText;
+    const pageLabel =
+      currentPageNumber !== null ? `صفحة ${currentPageNumber}` : 'مقدمة المصدر';
+    pages.push({
+      pageNumber: currentPageNumber,
+      pageLabel,
+      markerLine: currentMarker,
+      bodyText,
+      rawBlock,
+      index: pages.length,
+    });
+  };
+
+  for (const line of lines) {
+    const match = line.match(BOOK_PAGE_HEADER_LINE_REGEX);
+    if (match) {
+      flushBlock();
+      const parsed = Number.parseInt(toAsciiPageDigits(match[1]), 10);
+      currentPageNumber = Number.isFinite(parsed) ? parsed : null;
+      currentMarker = line.trim();
+      buffer = [];
+    } else {
+      buffer.push(line);
+    }
+  }
+  flushBlock();
+
+  return pages;
+}
+
+export interface RequestedPageCriteria {
+  explicitPages: Set<number>;
+  explicitRanges: Array<{ start: number; end: number }>;
+  chapterNumbers: Set<number>;
+}
+
+export function parseRequestedPageCriteria(text: string): RequestedPageCriteria {
+  const ascii = toAsciiPageDigits(text || '');
+  const explicitPages = new Set<number>();
+  const explicitRanges: Array<{ start: number; end: number }> = [];
+  const chapterNumbers = new Set<number>();
+
+  // Explicit page ranges: "من صفحة 40 إلى 55", "صفحات 12-20", "pages 30 to 45"
+  const rangeRegex =
+    /(?:من\s+)?(?:صفح(?:ة|ات)|ص|pages?|pp?\.?)\s*[:.]?\s*(\d{1,4})\s*(?:إلى|الى|حتى|to|and|[-–—:])\s*(?:صفحة\s*|ص\s*)?(\d{1,4})/gi;
+  let match: RegExpExecArray | null;
+  while ((match = rangeRegex.exec(ascii)) !== null) {
+    const a = Number.parseInt(match[1], 10);
+    const b = Number.parseInt(match[2], 10);
+    if (Number.isFinite(a) && Number.isFinite(b) && a >= 1 && b >= 1) {
+      const start = Math.min(a, b);
+      const end = Math.max(a, b);
+      if (end - start <= 120) {
+        explicitRanges.push({ start, end });
+        for (let p = start; p <= end; p += 1) {
+          explicitPages.add(p);
+        }
+      }
+    }
+  }
+
+  // Standalone page mentions: "صفحة 120", "ص 120", "page 120", "p. 120"
+  const singlePageRegex = /(?:صفح(?:ة|ات)|ص|pages?|p\.?)\s*[:.]?\s*(\d{1,4})\b/gi;
+  while ((match = singlePageRegex.exec(ascii)) !== null) {
+    const p = Number.parseInt(match[1], 10);
+    if (Number.isFinite(p) && p >= 1) {
+      explicitPages.add(p);
+    }
+  }
+
+  // Chapter / Unit / Part numeric mentions: "الفصل 11", "الوحدة 5", "chapter 8"
+  const chapterNumRegex =
+    /(?:الفصل|الوحدة|الباب|المحور|الدرس|chapter|unit|module|part)\s*[:.#-]?\s*(\d{1,3})\b/gi;
+  while ((match = chapterNumRegex.exec(ascii)) !== null) {
+    const c = Number.parseInt(match[1], 10);
+    if (Number.isFinite(c) && c >= 1) {
+      chapterNumbers.add(c);
+    }
+  }
+
+  const normText = normalizeSearchText(ascii);
+  for (const [ordLabel, ordVal] of ARABIC_ORDINALS_MAP) {
+    const normOrd = normalizeSearchText(ordLabel);
+    if (
+      normOrd &&
+      new RegExp(
+        `(?:الفصل|الوحده|الباب|المحور|الدرس)\\s+${normOrd}\\b`,
+        'i'
+      ).test(normText)
+    ) {
+      chapterNumbers.add(ordVal);
+    }
+  }
+
+  return { explicitPages, explicitRanges, chapterNumbers };
+}
+
+function isFullBookOverviewRequest(params: {
+  explicitFullBookReview?: boolean;
+  hasSearchTarget: boolean;
+  cleanLesson: string;
+  cleanBranch: string;
+  cleanQuery: string;
+}): boolean {
+  const { explicitFullBookReview, hasSearchTarget, cleanLesson, cleanBranch, cleanQuery } =
+    params;
+
+  if (!hasSearchTarget) return true;
+
+  const combined = `${cleanBranch} ${cleanLesson} ${cleanQuery}`.trim();
+  const explicitMultiChapterOrWholeBook =
+    /(?:الكتاب\s*كامل|كامل\s*الكتاب|الكتاب\s*بأكمله|الكتاب\s*كله|المنهج\s*كامل|كل\s*الفصول|جميع\s*الفصول|كل\s*الوحدات|جميع\s*الوحدات|كل\s*الأبواب|كل\s*الابواب|جميع\s*الأبواب|جميع\s*الابواب|كل\s*الدروس|جميع\s*الدروس|مراجع[هة]\s*(?:شامل[هة]\s*(?:علي|على)\s*)?الكتاب|ملخص\s*الكتاب|امتحان\s*(?:علي|على)\s*الكتاب|فصول\s*الكتاب|من\s*الغلاف|all\s*chapters|entire\s*book|whole\s*book|full\s*book|all\s*units|chapters?\s*\d+\s*[-–toإلى]+\s*\d+|(?:الفصل|الوحدة|الباب)\s*(?:\d+|الأول|الاول)\s*(?:إلى|الى|حتى|-|–)\s*(?:\d+|الأخير|الاخير))/i.test(
+      toAsciiPageDigits(combined)
+    );
+
+  if (explicitMultiChapterOrWholeBook) {
+    return true;
+  }
+
+  const branchMeansAll =
+    !cleanBranch ||
+    /^(?:الكل|كل\s*الفروع|جميع\s*الفروع|كل\s*الوحدات|جميع\s*الوحدات|الكتاب\s*كامل)$/i.test(
+      cleanBranch
+    );
+
+  if (explicitFullBookReview && branchMeansAll && !cleanLesson) {
+    return true;
+  }
+
+  return false;
+}
+
 interface CandidateWindow {
   start: number;
   end: number;
@@ -666,14 +868,211 @@ function isLikelyTocWindow(rawSlice: string): boolean {
     .filter(Boolean);
   if (lines.length < 4) return false;
   const dotLeaderLines = lines.filter((l) => /\.{3,}\s*\d+/.test(l)).length;
-  if (dotLeaderLines >= 3 || dotLeaderLines / lines.length >= 0.4) {
+  if (dotLeaderLines >= 3 || dotLeaderLines / lines.length >= 0.35) {
     return true;
   }
   const hasTocHeading = lines.some((l) =>
-    /^(?:table of contents|contents|فهرس|المحتويات)$/i.test(l)
+    /^(?:table of contents|contents|فهرس(?:\s+الكتاب)?|المحتويات)$/i.test(l)
   );
   const shortLineRatio = lines.filter((l) => l.length <= 48).length / lines.length;
-  return hasTocHeading && shortLineRatio > 0.7;
+  return hasTocHeading && shortLineRatio > 0.65;
+}
+
+function isLikelyChapterStartPage(bodyText: string): boolean {
+  const head = bodyText.split(/\r?\n/).slice(0, 6).join('\n');
+  return /(?:^|\n)\s*(?:#{1,4}\s*)?(?:الفصل|الوحدة|الباب|المحور|chapter|unit|module|part)\s+(?:[0-9٠-٩IVX]+|الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|الحادي\s+عشر|الثاني\s+عشر|الثالث\s+عشر)/i.test(
+    head
+  );
+}
+
+function trimTextPreservingLines(text: string, maxChars: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  const slice = clean.slice(0, maxChars);
+  const lastBreak = slice.lastIndexOf('\n');
+  if (lastBreak > maxChars * 0.55) {
+    return slice.slice(0, lastBreak).trim();
+  }
+  return slice.trim();
+}
+
+function samplePaginatedBookProportionally(params: {
+  pages: BookPageBlock[];
+  budgetChars: number;
+  keywords: string[];
+}): {
+  text: string;
+  sampledPages: BookPageBlock[];
+} {
+  const { pages, budgetChars, keywords } = params;
+  if (pages.length === 0) {
+    return { text: '', sampledPages: [] };
+  }
+
+  // If the whole paginated book already fits comfortably inside budget, return all pages!
+  const joinedFull = pages.map((p) => p.rawBlock).join('\n\n');
+  if (joinedFull.length <= budgetChars) {
+    return { text: joinedFull, sampledPages: pages };
+  }
+
+  const selectedIdxSet = new Set<number>();
+
+  // 1. Always capture opening / TOC pages (first 2 non-empty pages or TOC-looking early pages)
+  const earlyLimit = Math.min(pages.length, 4);
+  let tocIncluded = 0;
+  for (let i = 0; i < earlyLimit; i += 1) {
+    const p = pages[i];
+    if (!p.bodyText.trim()) continue;
+    if (i === 0 || isLikelyTocWindow(p.bodyText)) {
+      selectedIdxSet.add(i);
+      tocIncluded += 1;
+      if (tocIncluded >= 2) break;
+    }
+  }
+
+  // 2. Capture detected chapter-opening pages across the entire book
+  const chapterStartIndices: number[] = [];
+  for (let i = 0; i < pages.length; i += 1) {
+    const body = pages[i].bodyText;
+    if (!body.trim()) continue;
+    if (!isLikelyTocWindow(body) && isLikelyChapterStartPage(body)) {
+      chapterStartIndices.push(i);
+    }
+  }
+
+  const maxSlots = Math.max(6, Math.min(28, Math.floor(budgetChars / 950)));
+  if (chapterStartIndices.length > 0) {
+    const step =
+      chapterStartIndices.length <= maxSlots
+        ? 1
+        : chapterStartIndices.length / Math.max(1, maxSlots - 2);
+    for (let cursor = 0; cursor < chapterStartIndices.length; cursor += step) {
+      selectedIdxSet.add(chapterStartIndices[Math.floor(cursor)]);
+    }
+    // Always include last detected chapter as well
+    selectedIdxSet.add(chapterStartIndices[chapterStartIndices.length - 1]);
+  }
+
+  // 3. Always partition the entire book into proportional positional buckets from page 1 to last page
+  // so every early, middle, and final chapter/section is guaranteed representation.
+  const bucketCount = Math.min(
+    pages.length,
+    Math.max(6, Math.min(18, Math.floor(budgetChars / 1400)))
+  );
+  for (let b = 0; b < bucketCount; b += 1) {
+    const startIdx = Math.floor((b * pages.length) / bucketCount);
+    const endIdx = Math.max(
+      startIdx + 1,
+      Math.floor(((b + 1) * pages.length) / bucketCount)
+    );
+
+    let bestIdx = startIdx;
+    let bestScore = -1;
+    for (let idx = startIdx; idx < Math.min(pages.length, endIdx); idx += 1) {
+      const p = pages[idx];
+      const len = p.bodyText.trim().length;
+      if (len === 0) continue;
+      let score = Math.min(len, 1600) / 100;
+      if (selectedIdxSet.has(idx)) score += 30;
+      if (isLikelyChapterStartPage(p.bodyText)) score += 12;
+      if (keywords.length > 0) {
+        const norm = normalizeSearchText(p.bodyText);
+        for (const kw of keywords) {
+          if (kw && norm.includes(kw)) score += 10;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = idx;
+      }
+    }
+
+    // If bucket has no representative yet, add bestIdx
+    let bucketCovered = false;
+    for (let idx = startIdx; idx < Math.min(pages.length, endIdx); idx += 1) {
+      if (selectedIdxSet.has(idx)) {
+        bucketCovered = true;
+        break;
+      }
+    }
+    if (!bucketCovered && pages[bestIdx]?.bodyText.trim()) {
+      selectedIdxSet.add(bestIdx);
+    }
+  }
+
+  // Ensure the final non-empty page is represented if nothing near the tail was included
+  const lastIdx = pages.length - 1;
+  const hasTailCoverage = Array.from(selectedIdxSet).some(
+    (idx) => idx >= Math.floor(pages.length * 0.85)
+  );
+  if (!hasTailCoverage && pages[lastIdx]?.bodyText.trim()) {
+    selectedIdxSet.add(lastIdx);
+  }
+
+  let orderedIndices = Array.from(selectedIdxSet).sort((a, b) => a - b);
+  // Enforce hard slot cap evenly if chapterStarts + buckets exceeded maxSlots + 4
+  if (orderedIndices.length > maxSlots + 4) {
+    const reduced: number[] = [];
+    const totalTarget = maxSlots + 4;
+    for (let i = 0; i < totalTarget; i += 1) {
+      const pick = orderedIndices[Math.min(orderedIndices.length - 1, Math.floor((i * orderedIndices.length) / totalTarget))];
+      if (reduced[reduced.length - 1] !== pick) reduced.push(pick);
+    }
+    if (reduced[reduced.length - 1] !== orderedIndices[orderedIndices.length - 1]) {
+      reduced.push(orderedIndices[orderedIndices.length - 1]);
+    }
+    orderedIndices = reduced;
+  }
+
+  const chosenPages = orderedIndices.map((idx) => pages[idx]);
+  const separatorCost = chosenPages.length * 14;
+  const availableBodyBudget = Math.max(1200, budgetChars - separatorCost);
+  const perPageCap = Math.max(550, Math.floor(availableBodyBudget / chosenPages.length));
+
+  const renderedBlocks = chosenPages.map((p) => {
+    const header = p.markerLine || `--- [${p.pageLabel}] ---`;
+    const body = trimTextPreservingLines(p.bodyText, perPageCap);
+    return body ? `${header}\n${body}` : header;
+  });
+
+  return {
+    text: renderedBlocks.join('\n\n'),
+    sampledPages: chosenPages,
+  };
+}
+
+function sampleUnpaginatedProportionally(
+  cleanBody: string,
+  budgetChars: number
+): string {
+  const clean = cleanBody.trim();
+  if (clean.length <= budgetChars) return clean;
+
+  const sliceCount = Math.max(4, Math.min(8, Math.floor(budgetChars / 2200)));
+  const overhead = sliceCount * 42;
+  const perSlice = Math.max(450, Math.floor((budgetChars - overhead) / sliceCount));
+  const slices: string[] = [];
+  const totalLen = clean.length;
+
+  for (let i = 0; i < sliceCount; i += 1) {
+    const approxStart =
+      i === sliceCount - 1
+        ? Math.max(0, totalLen - perSlice)
+        : Math.floor((i * Math.max(0, totalLen - perSlice)) / Math.max(1, sliceCount - 1));
+    const snapped = snapRangeToLines(clean, approxStart, approxStart + perSlice);
+    const segment = clean.slice(snapped.start, snapped.end).trim();
+    if (!segment) continue;
+    const pct = Math.round((approxStart / Math.max(1, totalLen)) * 100);
+    const tag =
+      i === 0
+        ? '[بداية المصدر]'
+        : i === sliceCount - 1
+          ? '[نهاية المصدر]'
+          : `[مقطع ~${pct}% من المصدر]`;
+    slices.push(`${tag}\n${segment}`);
+  }
+
+  return slices.join('\n\n');
 }
 
 function detectPageLabelNearIndex(content: string, startIndex: number, endIndex: number): string {
@@ -681,7 +1080,7 @@ function detectPageLabelNearIndex(content: string, startIndex: number, endIndex:
   const beforeSlice = content.slice(lookbackStart, startIndex);
   const insideSlice = content.slice(startIndex, endIndex);
 
-  const pageRegex = /---\s*\[?\s*(?:صفحة|page)\s*([٠-٩\d]+)\s*\]?\s*---/gi;
+  const pageRegex = /---\s*\[?\s*(?:صفحة|الصفحة|page)\s*([0-9٠-٩۰-۹]+)\s*\]?\s*---/gi;
   const pagesFound = new Set<string>();
 
   let lastBeforePage = '';
@@ -824,9 +1223,119 @@ function collectMatchedImages(params: {
   return scored.slice(0, maxImages).map((s) => s.item);
 }
 
+function scoreBookPageRelevance(params: {
+  page: BookPageBlock;
+  fullLessonNorm: string;
+  coreLessonNorm: string;
+  lessonKeywords: string[];
+  fullBranchNorm: string;
+  coreBranchNorm: string;
+  branchKeywords: string[];
+  queryKeywords: string[];
+  pageCriteria: RequestedPageCriteria;
+}): number {
+  const {
+    page,
+    fullLessonNorm,
+    coreLessonNorm,
+    lessonKeywords,
+    fullBranchNorm,
+    coreBranchNorm,
+    branchKeywords,
+    queryKeywords,
+    pageCriteria,
+  } = params;
+
+  const rawSlice = page.bodyText || page.rawBlock;
+  const normSlice = normalizeSearchText(rawSlice);
+  const headNorm = normalizeSearchText(rawSlice.split(/\r?\n/).slice(0, 5).join(' '));
+  let score = 0;
+
+  // Explicit page number or page-range match has top priority anywhere in the book (e.g. page 5 or page 250)
+  if (page.pageNumber !== null && pageCriteria.explicitPages.has(page.pageNumber)) {
+    score += 240;
+  }
+
+  // Chapter / Unit number boost
+  if (pageCriteria.chapterNumbers.size > 0) {
+    const asciiNorm = toAsciiPageDigits(normSlice);
+    for (const chNum of pageCriteria.chapterNumbers) {
+      const chRegex = new RegExp(
+        `(?:الفصل|الوحده|الباب|المحور|الدرس|chapter|unit|module|part)\\s*${chNum}\\b`,
+        'i'
+      );
+      if (chRegex.test(asciiNorm)) {
+        score += 95;
+        if (chRegex.test(toAsciiPageDigits(headNorm))) {
+          score += 45;
+        }
+      }
+    }
+  }
+
+  if (fullLessonNorm && fullLessonNorm.length >= 3 && normSlice.includes(fullLessonNorm)) {
+    score += 135;
+    if (headNorm.includes(fullLessonNorm)) {
+      score += 40;
+    }
+  }
+  if (coreLessonNorm && coreLessonNorm.length >= 3 && normSlice.includes(coreLessonNorm)) {
+    score += 95;
+    if (headNorm.includes(coreLessonNorm)) {
+      score += 25;
+    }
+  }
+
+  if (lessonKeywords.length > 0) {
+    let hits = 0;
+    for (const kw of lessonKeywords) {
+      if (normSlice.includes(kw)) hits += 1;
+    }
+    if (hits > 0) {
+      const ratio = hits / lessonKeywords.length;
+      score += ratio * 60;
+      if (hits === lessonKeywords.length) {
+        score += 28;
+      }
+    }
+  }
+
+  if (fullBranchNorm && fullBranchNorm.length >= 3 && normSlice.includes(fullBranchNorm)) {
+    score += 36;
+  } else if (coreBranchNorm && coreBranchNorm.length >= 3 && normSlice.includes(coreBranchNorm)) {
+    score += 26;
+  } else if (branchKeywords.length > 0) {
+    let bHits = 0;
+    for (const kw of branchKeywords) {
+      if (normSlice.includes(kw)) bHits += 1;
+    }
+    score += (bHits / branchKeywords.length) * 18;
+  }
+
+  if (queryKeywords.length > 0) {
+    let qHits = 0;
+    for (const kw of queryKeywords) {
+      if (normSlice.includes(kw)) qHits += 1;
+    }
+    score += (qHits / queryKeywords.length) * 32;
+  }
+
+  // Down-weight Table of Contents noise unless it matched an explicit page request
+  if (
+    score > 0 &&
+    !(page.pageNumber !== null && pageCriteria.explicitPages.has(page.pageNumber)) &&
+    isLikelyTocWindow(rawSlice)
+  ) {
+    score *= 0.25;
+  }
+
+  return score;
+}
+
 /**
- * Searches active sources for the selected Lesson title, Branch title, and user query,
- * returning the highest-scoring sections/pages and matching multimodal images.
+ * Searches active sources across ALL pages (splitting by `--- [صفحة X] ---` when present)
+ * for the selected Lesson title, Branch title, explicit page ranges, or full-book review,
+ * returning top-matching or proportionally sampled pages up to `maxTotalChars` (default 35,000).
  */
 export function extractRelevantSourceExcerpts(params: {
   activeSources: SourceItem[];
@@ -836,15 +1345,17 @@ export function extractRelevantSourceExcerpts(params: {
   maxTotalChars?: number;
   maxImages?: number;
   arabicOnlyLabels?: boolean;
+  isFullBookReview?: boolean;
 }): RelevantSourceExcerptsResult {
   const {
     activeSources,
     lessonTitle = '',
     branchTitle = '',
     userQuery = '',
-    maxTotalChars = 24000,
+    maxTotalChars = DEFAULT_STUDY_SOURCE_MAX_CHARS,
     maxImages = 4,
     arabicOnlyLabels = false,
+    isFullBookReview,
   } = params;
 
   if (!activeSources || activeSources.length === 0) {
@@ -870,6 +1381,9 @@ export function extractRelevantSourceExcerpts(params: {
   const branchKeywords = extractSearchKeywords(cleanBranch);
 
   const queryKeywords = extractSearchKeywords(cleanQuery);
+  const pageCriteria = parseRequestedPageCriteria(
+    `${cleanBranch} ${cleanLesson} ${cleanQuery}`
+  );
   const allKeywords = Array.from(
     new Set([...lessonKeywords, ...branchKeywords, ...queryKeywords])
   );
@@ -879,8 +1393,18 @@ export function extractRelevantSourceExcerpts(params: {
       coreLessonNorm ||
       lessonKeywords.length > 0 ||
       fullBranchNorm ||
-      queryKeywords.length > 0
+      queryKeywords.length > 0 ||
+      pageCriteria.explicitPages.size > 0 ||
+      pageCriteria.chapterNumbers.size > 0
   );
+
+  const fullBookMode = isFullBookOverviewRequest({
+    explicitFullBookReview: isFullBookReview,
+    hasSearchTarget,
+    cleanLesson,
+    cleanBranch,
+    cleanQuery,
+  });
 
   // Filter out bare URL-only video sources lacking any extracted transcript/images
   const usableSources = activeSources.filter((src) => {
@@ -902,40 +1426,106 @@ export function extractRelevantSourceExcerpts(params: {
     };
   }
 
-  // If no lesson/branch/query selected, return balanced leading slices + leading images
-  if (!hasSearchTarget) {
-    const perSource = Math.max(2500, Math.floor(maxTotalChars / usableSources.length));
-    const text = usableSources
-      .map((s, idx) => {
-        const cleanBody =
-          s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
-        const urlNote = !arabicOnlyLabels && s.sourceUrl ? ` · ${s.sourceUrl}` : '';
-        const imgCount = Array.isArray(s.images) ? s.images.length : 0;
-        const imgNote = imgCount > 0 ? ` · يحتوي على ${imgCount} صور مرفقة` : '';
-        return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote}${imgNote})]\n${cleanBody.slice(0, perSource)}`;
-      })
-      .join('\n\n');
+  const buildProportionalMultiSourceResult = (options: {
+    asFallback: boolean;
+    includeFullBookNote: boolean;
+  }): RelevantSourceExcerptsResult => {
+    const perSourceBudget = Math.max(
+      2500,
+      Math.floor(maxTotalChars / usableSources.length)
+    );
+    let totalSampledCount = 0;
+    const matchedSources: RelevantSourceMatchSummary[] = [];
+    const imageOrdering: Array<{ source: SourceItem; pageLabels: string[] }> = [];
+    let anyTruncatedOrSampled = false;
+
+    const blocks = usableSources.map((s, idx) => {
+      const cleanBody =
+        s.type === 'web_article'
+          ? sanitizeWebSourceContent(s.content || '')
+          : (s.content || '').trim();
+      const pages = splitSourceIntoBookPages(cleanBody);
+      const explicitPagesCount = pages.filter((p) => p.pageNumber !== null).length;
+
+      let sampledBody = '';
+      let pageLabels: string[] = [];
+
+      if (explicitPagesCount >= 2) {
+        const sampled = samplePaginatedBookProportionally({
+          pages,
+          budgetChars: perSourceBudget,
+          keywords: allKeywords,
+        });
+        sampledBody = sampled.text;
+        pageLabels = sampled.sampledPages.map((p) => p.pageLabel);
+        totalSampledCount += sampled.sampledPages.length;
+        if (sampled.sampledPages.length < pages.length || cleanBody.length > perSourceBudget) {
+          anyTruncatedOrSampled = true;
+        }
+      } else if (cleanBody.length > perSourceBudget) {
+        sampledBody = sampleUnpaginatedProportionally(cleanBody, perSourceBudget);
+        totalSampledCount += 1;
+        anyTruncatedOrSampled = true;
+      } else {
+        sampledBody = cleanBody;
+        if (sampledBody) totalSampledCount += 1;
+      }
+
+      if (pageLabels.length > 0 || !options.asFallback) {
+        matchedSources.push({
+          title: s.title,
+          matchCount: Math.max(1, pageLabels.length),
+          pages: pageLabels.slice(0, 12),
+        });
+      }
+      imageOrdering.push({ source: s, pageLabels });
+
+      const urlNote = !arabicOnlyLabels && s.sourceUrl ? ` · ${s.sourceUrl}` : '';
+      const imgCount = Array.isArray(s.images) ? s.images.length : 0;
+      const imgNote = imgCount > 0 ? ` · يحتوي على ${imgCount} صور مرفقة` : '';
+      const fallbackTag = options.asFallback
+        ? ' — مقتطف ممثل من كامل المصدر للمرجعية'
+        : explicitPagesCount >= 2
+          ? ` — تغطية متوازنة لجميع الفصول (${explicitPagesCount} صفحة متاحة)`
+          : '';
+      return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote}${imgNote})${fallbackTag}]\n${sampledBody}`;
+    });
+
+    const headerNotice =
+      options.includeFullBookNote || anyTruncatedOrSampled
+        ? `${FULL_BOOK_SAMPLING_NOTE}\n\n`
+        : '';
+
     const matchedImages = collectMatchedImages({
-      orderedSources: usableSources.map((source) => ({ source })),
+      orderedSources: imageOrdering,
       keywords: allKeywords,
       maxImages,
     });
+
     return {
-      excerptsText: text,
-      matchedCount: 0,
-      matchedSources: [],
+      excerptsText: `${headerNotice}${blocks.join('\n\n')}`,
+      matchedCount: options.asFallback ? 0 : totalSampledCount,
+      matchedSources: options.asFallback ? [] : matchedSources,
       matchedImages,
-      usedFallback: true,
+      usedFallback: options.asFallback,
     };
+  };
+
+  // Full-Book Overview / Review Mode or no narrowing target: proportionally sample ALL chapters
+  if (!hasSearchTarget || fullBookMode) {
+    return buildProportionalMultiSourceResult({
+      asFallback: !hasSearchTarget,
+      includeFullBookNote: true,
+    });
   }
 
+  // Targeted Lesson / Chapter / Page-Range Mode across the ENTIRE book
   const WINDOW_SIZE = 1500;
   const WINDOW_STEP = 750;
   const perSourceHits: Array<{
     source: SourceItem;
-    normalizedContent: string;
     sourceIdx: number;
-    ranges: Array<{ start: number; end: number; score: number; pageLabel: string }>;
+    snippets: Array<{ text: string; score: number; pageLabel: string; orderKey: number }>;
   }> = [];
 
   for (let sIdx = 0; sIdx < usableSources.length; sIdx += 1) {
@@ -947,7 +1537,91 @@ export function extractRelevantSourceExcerpts(params: {
     const hasAttachedImages = Array.isArray(src.images) && src.images.length > 0;
     if (!content.trim() && !hasAttachedImages) continue;
 
-    // Short sources (including short transcripts and image-only sources) match on title + content
+    const pages = splitSourceIntoBookPages(content);
+    const explicitPagesCount = pages.filter((p) => p.pageNumber !== null).length;
+
+    // 1) Page-by-Page Search across the ENTIRE book when `--- [صفحة X] ---` markers exist
+    if (explicitPagesCount >= 2) {
+      const scoredPages = pages
+        .map((page) => ({
+          page,
+          score: scoreBookPageRelevance({
+            page,
+            fullLessonNorm,
+            coreLessonNorm,
+            lessonKeywords,
+            fullBranchNorm,
+            coreBranchNorm,
+            branchKeywords,
+            queryKeywords,
+            pageCriteria,
+          }),
+        }))
+        .filter((entry) => entry.score >= 18);
+
+      if (scoredPages.length > 0) {
+        // Rank descending by relevance so page 250 matches beat minor page 5 mentions,
+        // then expand immediate next continuation page when helpful and sort in book order.
+        scoredPages.sort((a, b) => b.score - a.score);
+        const topEntries = scoredPages.slice(0, 14);
+        const selectedMap = new Map<number, { page: BookPageBlock; score: number }>();
+
+        for (const entry of topEntries) {
+          selectedMap.set(entry.page.index, entry);
+          // Pull immediate next page as continuation context if it isn't tiny/empty
+          const nextPage = pages[entry.page.index + 1];
+          if (
+            nextPage &&
+            !selectedMap.has(nextPage.index) &&
+            nextPage.bodyText.trim().length > 80 &&
+            selectedMap.size < 18
+          ) {
+            selectedMap.set(nextPage.index, {
+              page: nextPage,
+              score: Math.max(18, entry.score * 0.55),
+            });
+          }
+        }
+
+        // Fit within per-source character budget prioritizing highest-scoring pages first
+        const perSourceTarget = Math.max(
+          8000,
+          Math.floor((maxTotalChars * 0.92) / Math.max(1, usableSources.length))
+        );
+        const byPriority = Array.from(selectedMap.values()).sort(
+          (a, b) => b.score - a.score
+        );
+        const chosen: Array<{ page: BookPageBlock; score: number }> = [];
+        let accLen = 0;
+
+        for (const item of byPriority) {
+          const textLen = item.page.rawBlock.length;
+          if (chosen.length === 0 || accLen + textLen <= perSourceTarget) {
+            chosen.push(item);
+            accLen += textLen + 16;
+          }
+        }
+
+        // Restore book page order for clean reading
+        chosen.sort((a, b) => a.page.index - b.page.index);
+
+        perSourceHits.push({
+          source: src,
+          sourceIdx: sIdx,
+          snippets: chosen.map((item) => ({
+            text: item.page.rawBlock,
+            score: item.score,
+            pageLabel: item.page.pageLabel,
+            orderKey: item.page.index,
+          })),
+        });
+        continue;
+      }
+      // If paginated book had zero keyword/page hits, continue loop -> triggers smart fallback
+      continue;
+    }
+
+    // 2) Short or image-only sources match on title + content + image labels
     if (content.length <= 5000) {
       const searchableText = `${src.title || ''} ${content} ${(src.images || []).map((img) => img.label || '').join(' ')}`;
       const norm = normalizeSearchText(searchableText);
@@ -963,14 +1637,13 @@ export function extractRelevantSourceExcerpts(params: {
         const pageLabel = detectPageLabelNearIndex(content, 0, content.length);
         perSourceHits.push({
           source: src,
-          normalizedContent: content || src.title,
           sourceIdx: sIdx,
-          ranges: [
+          snippets: [
             {
-              start: 0,
-              end: (content || src.title).length,
+              text: content || src.title,
               score: 100,
               pageLabel,
+              orderKey: 0,
             },
           ],
         });
@@ -978,6 +1651,7 @@ export function extractRelevantSourceExcerpts(params: {
       continue;
     }
 
+    // 3) Long unpaginated sources: sliding-window scoring across the ENTIRE text
     const candidates: CandidateWindow[] = [];
     for (let pos = 0; pos < content.length; pos += WINDOW_STEP) {
       const winEnd = Math.min(content.length, pos + WINDOW_SIZE);
@@ -1044,12 +1718,10 @@ export function extractRelevantSourceExcerpts(params: {
 
     if (candidates.length === 0) continue;
 
-    // Sort descending by relevance score and expand context around top candidates
     candidates.sort((a, b) => b.score - a.score);
-    const topCandidates = candidates.slice(0, 6);
+    const topCandidates = candidates.slice(0, 8);
 
     const expanded = topCandidates.map((cand) => {
-      // Include surrounding context: 500 chars before heading/match + 2400 chars following explanation
       const snapped = snapRangeToLines(content, cand.start - 500, cand.end + 2400);
       return {
         start: snapped.start,
@@ -1058,7 +1730,6 @@ export function extractRelevantSourceExcerpts(params: {
       };
     });
 
-    // Sort by document position and merge overlapping/close intervals
     expanded.sort((a, b) => a.start - b.start);
     const merged: Array<{ start: number; end: number; score: number }> = [];
     for (const item of expanded) {
@@ -1071,52 +1742,32 @@ export function extractRelevantSourceExcerpts(params: {
       }
     }
 
-    // Keep highest-scoring merged blocks (max 3 blocks per source) in original order
     const topMerged = [...merged]
       .sort((a, b) => b.score - a.score)
-      .slice(0, 3)
-      .sort((a, b) => a.start - b.start)
-      .map((range) => ({
-        ...range,
-        pageLabel: detectPageLabelNearIndex(content, range.start, range.end),
-      }));
+      .slice(0, 5)
+      .sort((a, b) => a.start - b.start);
 
     perSourceHits.push({
       source: src,
-      normalizedContent: content,
       sourceIdx: sIdx,
-      ranges: topMerged,
+      snippets: topMerged.map((range, idx) => ({
+        text: content.slice(range.start, range.end).trim(),
+        score: range.score,
+        pageLabel: detectPageLabelNearIndex(content, range.start, range.end),
+        orderKey: idx,
+      })),
     });
   }
 
-  // Fallback when search found zero matching windows in any active source
+  // Fallback when search found zero matching windows/pages: sample proportionally across all chapters!
   if (perSourceHits.length === 0) {
-    const perSource = Math.max(2500, Math.floor(maxTotalChars / usableSources.length));
-    const text = usableSources
-      .map((s, idx) => {
-        const cleanBody =
-          s.type === 'web_article' ? sanitizeWebSourceContent(s.content) : s.content;
-        const urlNote = !arabicOnlyLabels && s.sourceUrl ? ` · ${s.sourceUrl}` : '';
-        const imgCount = Array.isArray(s.images) ? s.images.length : 0;
-        const imgNote = imgCount > 0 ? ` · يحتوي على ${imgCount} صور مرفقة` : '';
-        return `[مصدر ${idx + 1}: ${s.title} (${SOURCE_TYPE_NAMES[s.type]} · مستوى: ${formatSourceLevelTag(s, arabicOnlyLabels)}${urlNote}${imgNote}) — لم يُعثر على تطابق حرفي لعنوان الدرس، مقتطف افتتاحي للمرجعية]\n${cleanBody.slice(0, perSource)}`;
-      })
-      .join('\n\n');
-    const matchedImages = collectMatchedImages({
-      orderedSources: usableSources.map((source) => ({ source })),
-      keywords: allKeywords,
-      maxImages,
+    return buildProportionalMultiSourceResult({
+      asFallback: true,
+      includeFullBookNote: false,
     });
-    return {
-      excerptsText: text,
-      matchedCount: 0,
-      matchedSources: [],
-      matchedImages,
-      usedFallback: true,
-    };
   }
 
-  // Build final budget-respecting excerpts output
+  // Build final budget-respecting excerpts output (up to maxTotalChars = 35,000)
   let remainingChars = maxTotalChars;
   let totalMatches = 0;
   const matchedSources: RelevantSourceMatchSummary[] = [];
@@ -1128,21 +1779,23 @@ export function extractRelevantSourceExcerpts(params: {
     const pages: string[] = [];
     const blocksForSource: string[] = [];
 
-    for (let rIdx = 0; rIdx < hit.ranges.length; rIdx += 1) {
+    for (let rIdx = 0; rIdx < hit.snippets.length; rIdx += 1) {
       if (remainingChars <= 300) break;
-      const r = hit.ranges[rIdx];
-      const slice = hit.normalizedContent
-        .slice(r.start, Math.min(r.end, r.start + remainingChars))
-        .trim();
+      const snip = hit.snippets[rIdx];
+      const slice =
+        snip.text.length <= remainingChars
+          ? snip.text.trim()
+          : trimTextPreservingLines(snip.text, remainingChars);
       if (!slice) continue;
 
       remainingChars -= slice.length;
       totalMatches += 1;
-      if (r.pageLabel) pages.push(r.pageLabel);
+      if (snip.pageLabel) pages.push(snip.pageLabel);
 
-      const locationTag = r.pageLabel ? ` · ${r.pageLabel}` : '';
+      const locationTag = snip.pageLabel ? ` · ${snip.pageLabel}` : '';
       const levelTag = formatSourceLevelTag(hit.source, arabicOnlyLabels);
-      const urlNote = !arabicOnlyLabels && hit.source.sourceUrl ? ` · ${hit.source.sourceUrl}` : '';
+      const urlNote =
+        !arabicOnlyLabels && hit.source.sourceUrl ? ` · ${hit.source.sourceUrl}` : '';
       const imgCount = Array.isArray(hit.source.images) ? hit.source.images.length : 0;
       const imgNote = imgCount > 0 ? ` · ${imgCount} صور` : '';
       blocksForSource.push(

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SourceItem } from '../types/study.ts';
 import {
+  DEFAULT_STUDY_SOURCE_MAX_CHARS,
+  FULL_BOOK_SAMPLING_NOTE,
   buildYouTubeSearchSelectionDraft,
   extractRelevantSourceExcerpts,
   parseManualCurriculumOutline,
@@ -232,4 +234,88 @@ test('buildYouTubeSearchSelectionDraft populates exact title, URL, and verbatim 
   assert.equal(extractedDraft.autoSaved, false);
   assert.equal(extractedDraft.autoSplitBranches, false);
 });
+
+function build250PageMultiChapterBook(): SourceItem {
+  const pages: string[] = [];
+  pages.push(
+    `--- [صفحة 1] ---\nفهرس الكتاب الكامل\n${Array.from(
+      { length: 13 },
+      (_, idx) => `الفصل ${idx + 1}: موضوع الفصل ${idx + 1} ............ ${idx * 19 + 5}`
+    ).join('\n')}`
+  );
+
+  for (let p = 2; p <= 250; p += 1) {
+    const ch = Math.min(13, Math.max(1, Math.ceil((p - 1) / 19)));
+    const isChapterOpening = (p - 2) % 19 === 0;
+    const chapterHeader = isChapterOpening ? `## الفصل ${ch}: مفاهيم وتطبيقات متقدمة في الفصل رقم ${ch}\n` : '';
+    const uniqueMarker =
+      p === 210
+        ? 'الموضوع التخصصي الحصري: قانون الديناميكا الحرارية المغلق وحساب الشغل المبذول على الغاز.'
+        : p === 242
+          ? 'ملخص الفصل الثالث عشر الختامي: تطبيقات التكامل والحسابات الختامية.'
+          : '';
+    const fillerLine = `شرح تفصيلي في الصفحة ${p} التابعة للفصل ${ch} مع أمثلة ومسائل تدريبية لطلاب الصف الأول الثانوي.\n`;
+    pages.push(`--- [صفحة ${p}] ---\n${chapterHeader}${uniqueMarker}\n${fillerLine.repeat(3)}`);
+  }
+
+  const content = pages.join('\n\n');
+  return {
+    id: 'src_250_book',
+    subjectId: 'science',
+    title: 'كتاب العلوم الشامل 13 فصلاً',
+    type: 'ministry_book',
+    content,
+    pageCount: 250,
+    charCount: content.length,
+    active: true,
+    createdAt: '2026-12-09T00:00:00Z',
+  };
+}
+
+test('extractRelevantSourceExcerpts retrieves late chapters (page 210) and explicit page ranges (240-243) from a 250-page PDF within 35,000 chars', () => {
+  const bigBook = build250PageMultiChapterBook();
+  assert.ok(bigBook.content.length > 60000);
+  assert.equal(DEFAULT_STUDY_SOURCE_MAX_CHARS, 35000);
+
+  const lateTopicResult = extractRelevantSourceExcerpts({
+    activeSources: [bigBook],
+    lessonTitle: 'قانون الديناميكا الحرارية المغلق',
+    maxTotalChars: 35000,
+  });
+
+  assert.equal(lateTopicResult.usedFallback, false);
+  assert.ok(lateTopicResult.matchedCount >= 1);
+  assert.ok(lateTopicResult.excerptsText.includes('--- [صفحة 210] ---'));
+  assert.ok(lateTopicResult.excerptsText.includes('حساب الشغل المبذول على الغاز'));
+  assert.ok(lateTopicResult.excerptsText.length <= 36000);
+
+  const pageRangeResult = extractRelevantSourceExcerpts({
+    activeSources: [bigBook],
+    userQuery: 'اشرحلي من صفحة 240 إلى 243',
+    maxTotalChars: 35000,
+  });
+
+  assert.equal(pageRangeResult.usedFallback, false);
+  assert.ok(pageRangeResult.excerptsText.includes('--- [صفحة 242] ---'));
+  assert.ok(pageRangeResult.excerptsText.includes('ملخص الفصل الثالث عشر الختامي'));
+});
+
+test('extractRelevantSourceExcerpts full-book overview proportionally samples Chapters 1 through 13 and emits required non-omission directive', () => {
+  const bigBook = build250PageMultiChapterBook();
+
+  const fullBookResult = extractRelevantSourceExcerpts({
+    activeSources: [bigBook],
+    userQuery: 'مراجعة الكتاب كامل كل الفصول من الفصل 1 إلى 13',
+    maxTotalChars: 35000,
+    isFullBookReview: true,
+  });
+
+  assert.ok(fullBookResult.excerptsText.includes(FULL_BOOK_SAMPLING_NOTE));
+  assert.ok(fullBookResult.excerptsText.includes('فهرس الكتاب الكامل'));
+  assert.ok(fullBookResult.excerptsText.includes('الفصل 1'));
+  assert.ok(fullBookResult.excerptsText.includes('الفصل 7'));
+  assert.ok(fullBookResult.excerptsText.includes('الفصل 13'));
+  assert.ok(fullBookResult.excerptsText.length <= 36500);
+});
+
 

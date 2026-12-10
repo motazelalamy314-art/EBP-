@@ -14,6 +14,8 @@ import type {
 } from '../types/study.ts';
 import { normalizeGeminiModelId } from './aiResilience.ts';
 import {
+  DEFAULT_STUDY_SOURCE_MAX_CHARS,
+  FULL_BOOK_SAMPLING_NOTE,
   extractRelevantSourceExcerpts,
   isSafeSourceImageDataUrl,
   normalizeSearchText,
@@ -1444,6 +1446,11 @@ export function buildModeSystemPrompt(params: {
     '\n\nملاحظة: الطالب لم يفعّل مصادر مرفوعة لهذه المادة بعد، فاشرح بناءً على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) مع تذكيره بلطف في جملة قصيرة أنه يمكنه رفع مصادر المادة من قسم "مصادر المنهج" لدقة أعلى.';
 
   if (activeSources.length > 0) {
+    const isFullBookReviewMode =
+      (modeId === 'comprehensive_review' || modeId === 'comprehensive_exam') &&
+      (!cleanBranchTarget || cleanBranchTarget === 'الكل') &&
+      !cleanLessonTarget;
+
     const lookup = extractRelevantSourceExcerpts({
       activeSources,
       lessonTitle: isLessonLockedForMode(modeId)
@@ -1451,7 +1458,9 @@ export function buildModeSystemPrompt(params: {
         : cleanLessonTarget || cleanSpecificPart,
       branchTitle: cleanBranchTarget,
       userQuery: combinedLookupQuery || undefined,
+      maxTotalChars: DEFAULT_STUDY_SOURCE_MAX_CHARS,
       arabicOnlyLabels: strictArabic,
+      isFullBookReview: isFullBookReviewMode,
     });
 
     const formatSourceLevelLabel = (lvl: SourceLevel) =>
@@ -1476,9 +1485,14 @@ export function buildModeSystemPrompt(params: {
       ? `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعي مستوى كل مصدر عند الشرح وصياغة الأسئلة.${imageGroundingNote}`
       : `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعِ مستوى كل مصدر (O-Level = مستوى عادي أساسي، A-Level = مستوى رفيع متقدم وموسّع) عند تقديم الشرح وصياغة الأسئلة.${imageGroundingNote}`;
 
+    const fullBookReinforcement =
+      isFullBookReviewMode || lookup.excerptsText.includes(FULL_BOOK_SAMPLING_NOTE)
+        ? `\n${FULL_BOOK_SAMPLING_NOTE}\n`
+        : '';
+
     const targetedDirective = effectiveTarget
       ? strictArabic
-        ? `\n${levelDirective}\nحدد بدقة الجزء الخاص بـ "${effectiveTarget}"${
+        ? `\n${levelDirective}${fullBookReinforcement}\nحدد بدقة الجزء الخاص بـ "${effectiveTarget}"${
             cleanBranchTarget && cleanBranchTarget !== effectiveTarget
               ? ` تحت فرع "${cleanBranchTarget}"`
               : ''
@@ -1487,12 +1501,12 @@ export function buildModeSystemPrompt(params: {
             cleanBranchTarget && cleanBranchTarget !== effectiveTarget
               ? ` under branch '${cleanBranchTarget}'`
               : ''
-          } within the provided source excerpts (including OCR, PDFs, YouTube notes, scraped web articles, and attached images), and directly quote or ground your explanation/questions in them.\n${levelDirective}\nحدد بدقة الجزء الخاص بـ "${effectiveTarget}"${
+          } within the provided source excerpts (including OCR, PDFs, YouTube notes, scraped web articles, and attached images), and directly quote or ground your explanation/questions in them.\n${levelDirective}${fullBookReinforcement}\nحدد بدقة الجزء الخاص بـ "${effectiveTarget}"${
             cleanBranchTarget && cleanBranchTarget !== effectiveTarget
               ? ` تحت فرع "${cleanBranchTarget}"`
               : ''
           } داخل مقتطفات المصادر والمقالات والصور المرفقة التالية، واقتبس منها واستند إليها مباشرة دون الخروج عن المنهج.\n`
-      : `\n${levelDirective}\nاعتمد على النصوص والمقالات والصور المرفقة التالية كمصدر أساسي ورئيسي واقتبس منها مباشرة في شرحك:\n`;
+      : `\n${levelDirective}${fullBookReinforcement}\nاعتمد على النصوص والمقالات والصور المرفقة التالية كمصدر أساسي ورئيسي واقتبس منها مباشرة في شرحك:\n`;
 
     sourcesContext = `\n\n--- المصادر النشطة والموثوقة للمادة (${activeSources.length} مصدر) ---${targetedDirective}${lookup.excerptsText}`;
   }
@@ -1834,7 +1848,7 @@ ${STRICT_ARABIC_SYSTEM_INSTRUCTION}
       lessonTitle: cleanLesson,
       branchTitle: cleanBranch,
       userQuery: latestUserQuery,
-      maxTotalChars: 18000,
+      maxTotalChars: DEFAULT_STUDY_SOURCE_MAX_CHARS,
       arabicOnlyLabels: strictArabic,
     });
 

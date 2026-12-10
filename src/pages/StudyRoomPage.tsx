@@ -35,7 +35,11 @@ import {
   isLessonRequiredForMode,
   validateStudyRoomInput,
 } from '../utils/studyLogic';
-import { extractRelevantSourceExcerpts } from '../utils/sourceLookup';
+import {
+  DEFAULT_STUDY_SOURCE_MAX_CHARS,
+  FULL_BOOK_SAMPLING_NOTE,
+  extractRelevantSourceExcerpts,
+} from '../utils/sourceLookup';
 import { generateStudyContent } from '../utils/aiClient';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 
@@ -206,13 +210,25 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     ? ''
     : selectedLessonTitle || customTopic.trim();
 
+  const isFullBookReviewMode =
+    (selectedMode === 'comprehensive_review' || selectedMode === 'comprehensive_exam') &&
+    (!selectedBranchTitle || selectedBranchTitle.trim() === 'الكل') &&
+    !activeLessonTarget;
+
   const sourceLookupPreview = useMemo(() => {
-    if (activeSources.length === 0 || (!activeLessonTarget && !selectedBranchTitle)) {
+    const trimmedQuery = userQuestion.trim();
+    if (
+      activeSources.length === 0 ||
+      (!activeLessonTarget &&
+        !selectedBranchTitle &&
+        !trimmedQuery &&
+        !isFullBookReviewMode)
+    ) {
       return null;
     }
     const combinedQuery = [
       isSpecificMode ? customTopic.trim() : '',
-      userQuestion.trim(),
+      trimmedQuery,
     ]
       .filter(Boolean)
       .join(' ');
@@ -221,6 +237,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       lessonTitle: activeLessonTarget,
       branchTitle: selectedBranchTitle,
       userQuery: combinedQuery,
+      maxTotalChars: DEFAULT_STUDY_SOURCE_MAX_CHARS,
+      isFullBookReview: isFullBookReviewMode,
     });
   }, [
     activeSources,
@@ -229,6 +247,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     isSpecificMode,
     customTopic,
     userQuestion,
+    isFullBookReviewMode,
   ]);
 
   const currentModeMeta =
@@ -777,7 +796,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         </div>
 
         {/* Live Smart Source Lookup Status */}
-        {sourceLookupPreview && (activeLessonTarget || selectedBranchTitle) && (
+        {sourceLookupPreview && (
           <div className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
             <span
               className={
@@ -786,9 +805,16 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   : 'text-slate-500 dark:text-slate-400'
               }
             >
-              {sourceLookupPreview.matchedCount > 0
-                ? `البحث الذكي في المصادر: تم استخراج ${sourceLookupPreview.matchedCount} مقتطفات ذات صلة بـ "${activeLessonTarget || selectedBranchTitle}"`
-                : `لم يُعثر على تطابق مباشر لـ "${activeLessonTarget || selectedBranchTitle}" — سيتم استخدام مقتطفات عامة من المصادر المفعّلة`}
+              {sourceLookupPreview.excerptsText.includes(FULL_BOOK_SAMPLING_NOTE) &&
+              sourceLookupPreview.matchedCount > 0
+                ? `البحث الذكي في المصادر: تم تجهيز تغطية متوازنة لجميع فصول الكتاب (${sourceLookupPreview.matchedCount} صفحات/مقتطفات ممثلة حتى 35,000 حرف)`
+                : sourceLookupPreview.matchedCount > 0
+                  ? `البحث الذكي في المصادر: تم استخراج ${sourceLookupPreview.matchedCount} صفحات/مقتطفات ذات صلة بـ "${
+                      activeLessonTarget || selectedBranchTitle || userQuestion.trim()
+                    }"`
+                  : `لم يُعثر على تطابق مباشر لـ "${
+                      activeLessonTarget || selectedBranchTitle || userQuestion.trim()
+                    }" — تم تجهيز مقتطفات ممثلة من جميع فصول المصادر المفعّلة`}
             </span>
             {sourceLookupPreview.matchedSources.length > 0 && (
               <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">

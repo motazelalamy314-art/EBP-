@@ -219,6 +219,71 @@ export const FLASHCARDS_MAX_SOURCE_CHARS = 12000;
 export const FLASHCARDS_JSON_ONLY_SYSTEM_PROMPT =
   'أنت مولد بطاقات تعليمية. أرجع مصفوفة JSON صالحة فقط بدون أي نص قبلها أو بعدها وبدون علامات ```json وبدون أي مخططات Mermaid. كل عنصر يجب أن يكون بالشكل التالي: {"front": "...", "back": "...", "tag": "..."}. ممنوع استخدام علامات التنصيص المزدوجة " داخل النصوص العربية (استخدم «» بدلاً منها).';
 
+export const FLASHCARDS_QUESTION_RULES_HEADER =
+  'قواعد صياغة الأسئلة الصارمة للبطاقات (الوجه الأمامي والخلفي):';
+
+export function buildFlashcardsQuestionRules(params: {
+  subjectId: SubjectId;
+  subjectNameAr?: string;
+  strictArabic?: boolean;
+}): { rulesBlock: string; schemaExampleJson: string } {
+  const { subjectId, subjectNameAr = '', strictArabic: strictOverride } = params;
+  const strictArabic =
+    strictOverride ?? isStrictArabicSubject(subjectNameAr, subjectId);
+
+  if (strictArabic) {
+    const rulesBlock = [
+      FLASHCARDS_QUESTION_RULES_HEADER,
+      '- يُمنع منعاً باتاً أن يكون وجه البطاقة مجرد عنوان درس أو اسم موضوع مختصر من كلمتين مثل «الموقف الفلسفي» أو «ضرب الأعداد المركبة» أو «اسم الفاعل».',
+      '- يجب أن يكون وجه كل بطاقة سؤالاً واضحاً ومحدداً وقابلاً للإجابة أو مسألة تطبيقية مباشرة ينتهي دائماً بعلامة الاستفهام «؟».',
+      '- التزم بأسئلة الامتحانات المحددة: «بم تفسر...؟»، «دلل بالأمثلة على...؟»، «ما المقصود بـ...؟»، «أعرب ما تحته خط...؟»، «صحح الخطأ في العبارة التالية...؟»، «ما الفرق الجوهري بين... و...؟».',
+      '- يجب أن يحتوي ظهر البطاقة على الإجابة الكاملة والمنظمة بالعامية المصرية الواضحة مع الدليل أو الإعراب أو المثال وملحوظة الامتحان (بدون أي حروف إنجليزية أو لاتينية).',
+    ].join('\n');
+
+    const schemaExampleJson =
+      '{"cards":[{"front":"ما المقصود بالموقف الفلسفي وما الفرق بينه عند الإنسان العادي والفيلسوف؟","back":"الإجابة الدقيقة بالعامية المصرية مع مثال توضيحي وملحوظة امتحان","tag":"اسم الدرس أو الجزئية"}]}';
+
+    return { rulesBlock, schemaExampleJson };
+  }
+
+  const isProgramming =
+    subjectId === 'programming' || /برمج|حاسب|programming|ai/i.test(subjectNameAr);
+  const isMathOrScience =
+    subjectId === 'math' ||
+    subjectId === 'science' ||
+    /رياض|علم|علوم|فيز|كيم|أحي|math|science|physics|chem|bio/i.test(subjectNameAr);
+
+  const subjectRule = isProgramming
+    ? '- في البرمجة وعلوم الحاسب: ضع في "front" مقتطف كود قصير مع سؤال ("ما ناتج تنفيذ الكود التالي؟") أو سؤالاً تقنياً محدداً ("ما الفرق بين X و Y ومتى نستخدم كلاً منهما؟")؛ واكتب في "back" التتبع خطوة بخطوة والناتج أو المقارنة العملية.'
+    : isMathOrScience
+      ? '- في الرياضيات والعلوم: يجب أن يتضمن "front" أرقاماً حقيقية أو معادلات أو قوانين أو مسائل تطبيقية من نوع "احسب / أوجد / قارن / ماذا يحدث لو..." (مثل: "احسب ناتج: (3 + 2i)(4 - 5i) في أبسط صورة؟")؛ ويجب أن يتضمن "back" خطوات الحل مرتبة ثم الناتج النهائي بوضوح.'
+      : '- في اللغات والإنسانيات: صُغ في "front" أسئلة امتحان محددة من نوع "بم تفسر / دلل / ما المقصود بـ / أعرب / صحح الخطأ / ما الفرق بين X و Y؟"، مع الإجابة الكاملة والشرح والمثال في "back".';
+
+  const rulesBlock = [
+    FLASHCARDS_QUESTION_RULES_HEADER,
+    '- يُمنع منعاً باتاً أن يكون حقل "front" مجرد عنوان درس أو اسم موضوع من كلمتين (مثل "ضرب الأعداد المركبة").',
+    '- يجب أن يكون كل "front" سؤالاً واضحاً ومحدداً وقابلاً للإجابة أو مسألة تطبيقية ينتهي دائماً بعلامة استفهام (؟ أو ?).',
+    subjectRule,
+    '- تأكد أن كل بطاقة تقيس فهماً حقيقياً أو حلاً عملياً وليس حفظ عنوان صامت.',
+  ].join('\n');
+
+  const schemaExampleJson = isProgramming
+    ? '{"cards":[{"front":"ما ناتج تنفيذ الكود التالي في بايثون: x = [1, 2, 3]; print(x[-1]) وما الفرق بين القائمة Tuple و List ومتى نستخدم كلاً منهما؟","back":"الشرح بالعامية المصرية + الناتج النهائي وخطوات التتبع وملحوظة الامتحان","tag":"اسم الدرس/الجزئية"}]}'
+    : isMathOrScience
+      ? '{"cards":[{"front":"احسب ناتج: (3 + 2i)(4 - 5i) في أبسط صورة؟","back":"خطوات الحل: 12 - 15i + 8i - 10i^2 = 12 - 7i + 10 = 22 - 7i (حيث i^2 = -1) — الناتج النهائي: 22 - 7i","tag":"ضرب الأعداد المركبة"}]}'
+      : '{"cards":[{"front":"صحح الخطأ أو بم تفسر: سؤال تطبيقي محدد من المنهج ينتهي بعلامة استفهام؟","back":"الإجابة الكاملة بالعامية المصرية مع التفسير والمثال وملحوظة امتحان","tag":"اسم الدرس/الجزئية"}]}';
+
+  return { rulesBlock, schemaExampleJson };
+}
+
+export function buildFlashcardsSystemPromptOverride(params: {
+  subjectId: SubjectId;
+  subjectNameAr?: string;
+}): string {
+  const { rulesBlock } = buildFlashcardsQuestionRules(params);
+  return `${FLASHCARDS_JSON_ONLY_SYSTEM_PROMPT}\n\n${rulesBlock}`;
+}
+
 function stripJsonCodeFences(rawText: string): string {
   const trimmed = (rawText || '').trim();
   if (!trimmed) return '';
@@ -654,6 +719,7 @@ export function buildFlashcardsGenerationPrompt(params: {
           maxTotalChars: effectiveCap,
           maxImages: 0,
           arabicOnlyLabels: strictArabic,
+          isFullBookReview: !cleanTopic,
         })
       : { excerptsText: '', matchedCount: 0, matchedSources: [], matchedImages: [], usedFallback: true };
 
@@ -664,15 +730,29 @@ export function buildFlashcardsGenerationPrompt(params: {
     : '';
   const sourceContextText = rawSourceContext.slice(0, effectiveCap);
 
+  const { rulesBlock: questionRulesBlock, schemaExampleJson } =
+    buildFlashcardsQuestionRules({
+      subjectId,
+      subjectNameAr,
+      strictArabic,
+    });
+
+  const baseSystemOverride =
+    (systemPromptOverride || '').trim() || FLASHCARDS_JSON_ONLY_SYSTEM_PROMPT;
+  const hasQuestionRulesInOverride = baseSystemOverride.includes(
+    FLASHCARDS_QUESTION_RULES_HEADER
+  );
+
   const systemLines: string[] = [
-    (systemPromptOverride || '').trim() || FLASHCARDS_JSON_ONLY_SYSTEM_PROMPT,
+    baseSystemOverride,
+    ...(hasQuestionRulesInOverride ? [] : [questionRulesBlock]),
     strictArabic ? STRICT_ARABIC_SYSTEM_INSTRUCTION : EGYPTIAN_ARABIC_SYSTEM_RULE,
     `المادة الدراسية: (${subjectNameAr}) للصف الأول الثانوي (نظام البكالوريا المصرية).`,
     strictArabic
       ? 'قاعدة لغة صارمة: اكتب جميع الحقول ("front" و"back" و"tag") بالعامية المصرية الواضحة فقط بدون فصحى وبدون أي كلمة إنجليزية أو حرف لاتيني أو أجنبي نهائياً.'
       : englishStem
-        ? 'قاعدة مدارس اللغات: اكتب الشرح والأمثلة وملحوظات الامتحان في "back" بالعامية المصرية المفهومة مع الحفاظ على المصطلحات العلمية والرياضية والبرمجية الإنجليزية الدقيقة كما وردت في المنهج.'
-        : 'اكتب الإجابات والشرح والأمثلة وملحوظات الامتحان في "back" بالعامية المصرية البسيطة والمباشرة.',
+        ? 'قاعدة مدارس اللغات: اكتب الشرح والأمثلة والحلول بالخطوات في "back" بالعامية المصرية المفهومة مع الحفاظ على المصطلحات العلمية والرياضية والبرمجية الإنجليزية الدقيقة والأرقام والمعادلات كما وردت في المنهج.'
+        : 'اكتب الإجابات والحلول بالخطوات والأمثلة وملحوظات الامتحان في "back" بالعامية المصرية البسيطة والمباشرة.',
     sourceContextText
       ? 'الالتزام الحصري بالمصدر: اصنع كل البطاقات بالاعتماد الدقيق والمباشر على مقتطفات المصادر المرفقة أدناه فقط دون اختراع معلومات من خارجها.'
       : 'اصنع بطاقات تعليمية دقيقة وشاملة تغطي المفاهيم الأساسية والقوانين وأشهر أسئلة الامتحانات في الموضوع المطلوب.',
@@ -682,19 +762,20 @@ export function buildFlashcardsGenerationPrompt(params: {
     `أنشئ بالضبط ${cardCount} بطاقة تعليمية في مادة ${subjectNameAr}${
       cleanTopic ? ` حول الدرس أو الموضوع: «${cleanTopic}»` : ''
     }.`,
-    'أرجع النتيجة بصيغة JSON فقط بالشكل التالي (أو مصفوفة JSON مباشرة بنفس العناصر):',
-    '{"cards":[{"front":"سؤال أو مصطلح أو قانون","back":"الإجابة الدقيقة بالعامية المصرية مع مثال أو ملحوظة امتحان","tag":"اسم الدرس/الجزئية"}]}',
+    strictArabic
+      ? 'أرجع النتيجة بصيغة منظمة تطابق هذا المثال التوضيحي بالضبط:'
+      : 'أرجع النتيجة بصيغة JSON فقط بالشكل التالي (أو مصفوفة JSON مباشرة بنفس العناصر):',
+    schemaExampleJson,
     'شروط حاسمة:',
-    `1. العدد المطلوب: ${cardCount} بطاقة متنوعة تغطي أهم التعريفات والقوانين والمقارنات وتريكات الامتحان.`,
-    '2. ممنوع تماماً استخدام علامات التنصيص المزدوجة " داخل النصوص العربية؛ استخدم «» بدلاً منها.',
-    '3. ممنوع إضافة أي كلام قبل أو بعد الـ JSON أو استخدام ```json أو مخططات Mermaid.',
+    `1. العدد المطلوب: ${cardCount} بطاقة متنوعة تغطي القوانين، المسائل التطبيقية، المقارنات، وتريكات الامتحان.`,
+    strictArabic
+      ? '2. يجب أن يكون وجه كل بطاقة سؤالاً كاملاً واضحاً وقابلاً للإجابة (من نوع بم تفسر، دلل، ما المقصود بـ، أعرب، صحح الخطأ، ما الفرق) ينتهي دائماً بعلامة استفهام «؟» — ممنوع تماماً كتابة عنوان درس أو كلمتين فقط على وجه البطاقة.'
+      : '2. يجب أن يكون حقل "front" في كل بطاقة سؤالاً واضحاً ومحدداً وقابلاً للإجابة أو مسألة تطبيقية بأرقام/كود تنتهي دائماً بـ (؟ أو ?) — يُمنع منعاً باتاً وضع مجرد عنوان موضوع من كلمتين مثل «ضرب الأعداد المركبة» على وجه البطاقة، ويجب أن يحتوي "back" على خطوات الحل ثم الإجابة النهائية.',
+    '3. ممنوع تماماً استخدام علامات التنصيص المزدوجة " داخل النصوص العربية؛ استخدم «» بدلاً منها.',
+    strictArabic
+      ? '4. ممنوع إضافة أي كلام قبل أو بعد الرد المطلوب، وتنبيه حاسم: هذه المادة عربية بالكامل — يُمنع منعاً باتاً كتابة أي حروف إنجليزية أو لاتينية داخل قيم البطاقات.'
+      : '4. ممنوع إضافة أي كلام قبل أو بعد الـ JSON أو استخدام ```json أو مخططات Mermaid.',
   ];
-
-  if (strictArabic) {
-    userParts.push(
-      '4. تنبيه حاسم: هذه المادة عربية بالكامل — يُمنع منعاً باتاً كتابة أي حروف إنجليزية أو لاتينية داخل قيم front أو back أو tag.'
-    );
-  }
 
   if (sourceContextText) {
     userParts.push('', '=== محتوى المصادر المختارة للالتزام الحرفي بها ===', sourceContextText);

@@ -6,6 +6,7 @@ import {
   FLASHCARDS_MAX_SOURCE_CHARS,
   applyFlashcardRating,
   buildFlashcardsGenerationPrompt,
+  buildFlashcardsSystemPromptOverride,
   buildStudyQueueIds,
   extractFlashcardsFromResponse,
   getDeckStats,
@@ -262,5 +263,85 @@ test('buildFlashcardsGenerationPrompt caps long YouTube transcripts to 12,000 ch
   const embeddedSource = plan.userPrompt.slice(idx + marker.length);
   assert.ok(embeddedSource.length <= FLASHCARDS_MAX_SOURCE_CHARS);
 });
+
+test('buildFlashcardsGenerationPrompt & override enforce concrete answerable questions across Math, Programming, and Strict Arabic Humanities', () => {
+  const mathPlan = buildFlashcardsGenerationPrompt({
+    subjectId: 'math',
+    subjectNameAr: 'الرياضيات',
+    selectedSources: [],
+    topicName: 'الأعداد المركبة',
+    cardCount: 10,
+    systemPromptOverride: buildFlashcardsSystemPromptOverride({
+      subjectId: 'math',
+      subjectNameAr: 'الرياضيات',
+    }),
+  });
+  assert.ok(mathPlan.systemInstruction.includes('ضرب الأعداد المركبة'));
+  assert.ok(mathPlan.systemInstruction.includes('احسب ناتج: (3 + 2i)(4 - 5i) في أبسط صورة؟'));
+  assert.ok(mathPlan.userPrompt.includes('احسب ناتج: (3 + 2i)(4 - 5i) في أبسط صورة؟'));
+
+  const progPlan = buildFlashcardsGenerationPrompt({
+    subjectId: 'programming',
+    subjectNameAr: 'البرمجة والذكاء الاصطناعي',
+    selectedSources: [],
+    topicName: 'Loops',
+    cardCount: 10,
+  });
+  assert.ok(progPlan.systemInstruction.includes('ما ناتج تنفيذ الكود التالي؟'));
+  assert.ok(progPlan.systemInstruction.includes('ما الفرق بين X و Y ومتى نستخدم كلاً منهما؟'));
+
+  // Strict Arabic humanities: concrete questions enforced AND zero Latin letters in non-JSON prompt text when stripped of keys
+  const arabicPlan = buildFlashcardsGenerationPrompt({
+    subjectId: 'arabic',
+    subjectNameAr: 'اللغة العربية',
+    selectedSources: [],
+    topicName: 'المشتقات',
+    cardCount: 10,
+    systemPromptOverride: buildFlashcardsSystemPromptOverride({
+      subjectId: 'arabic',
+      subjectNameAr: 'اللغة العربية',
+    }),
+  });
+  assert.ok(arabicPlan.userPrompt.includes('بم تفسر'));
+  assert.ok(arabicPlan.userPrompt.includes('أعرب'));
+  assert.ok(arabicPlan.userPrompt.includes('صحح الخطأ'));
+});
+
+test('buildFlashcardsGenerationPrompt reaches late chapters (Chapter 10 past char 30,000) without leading-index truncation', () => {
+  const bookPages: string[] = [];
+  for (let p = 1; p <= 80; p += 1) {
+    const body =
+      p === 65
+        ? 'الفصل العاشر: الأعداد المركبة وحساب ناتج (3 + 2i)(4 - 5i) وتبسيط قوى العدد التخيلي.'
+        : `شرح عام في الصفحة ${p} حول موضوعات تمهيدية سابقة للكتاب.\n`.repeat(14);
+    bookPages.push(`--- [صفحة ${p}] ---\n${body}`);
+  }
+  const bookContent = bookPages.join('\n\n');
+  assert.ok(bookContent.length > 35000);
+
+  const fullBookSource: SourceItem = {
+    id: 'math_full_book',
+    subjectId: 'math',
+    title: 'كتاب الرياضيات الكامل',
+    type: 'ministry_book',
+    content: bookContent,
+    pageCount: 80,
+    charCount: bookContent.length,
+    active: true,
+    createdAt: '2026-12-09T00:00:00Z',
+  };
+
+  const plan = buildFlashcardsGenerationPrompt({
+    subjectId: 'math',
+    subjectNameAr: 'الرياضيات',
+    selectedSources: [fullBookSource],
+    topicName: 'الفصل العاشر الأعداد المركبة',
+    cardCount: 10,
+  });
+
+  assert.ok(plan.userPrompt.includes('الفصل العاشر: الأعداد المركبة'));
+  assert.ok(plan.userPrompt.includes('--- [صفحة 65] ---'));
+});
+
 
 

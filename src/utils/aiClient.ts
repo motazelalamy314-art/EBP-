@@ -35,6 +35,7 @@ import {
   type ExtractedBranch,
 } from './sourceAnalysis';
 import {
+  DEFAULT_STUDY_SOURCE_MAX_CHARS,
   extractRelevantSourceExcerpts,
   isSafeSourceImageDataUrl,
   type MatchedSourceImage,
@@ -1089,6 +1090,7 @@ function resolveAttachedImages(params: {
       lessonTitle: params.lessonTitle,
       branchTitle: params.branchTitle,
       userQuery: params.userQuery,
+      maxTotalChars: DEFAULT_STUDY_SOURCE_MAX_CHARS,
       maxImages,
       arabicOnlyLabels: Boolean(params.strictArabic),
     }).matchedImages;
