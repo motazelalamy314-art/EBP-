@@ -1,5 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
 import type { SourceItem } from '../types/study.ts';
 import {
   FLASHCARDS_JSON_ONLY_SYSTEM_PROMPT,
@@ -12,6 +18,7 @@ import {
   getDeckStats,
   getTomorrowDateKey,
   isCardDueForReview,
+  normalizeFlashcardMathMarkdown,
   parseFlashcardsJsonResponse,
   type FlashcardDeck,
 } from './flashcardsLogic.ts';
@@ -277,8 +284,10 @@ test('buildFlashcardsGenerationPrompt & override enforce concrete answerable que
     }),
   });
   assert.ok(mathPlan.systemInstruction.includes('ضرب الأعداد المركبة'));
-  assert.ok(mathPlan.systemInstruction.includes('احسب ناتج: (3 + 2i)(4 - 5i) في أبسط صورة؟'));
-  assert.ok(mathPlan.userPrompt.includes('احسب ناتج: (3 + 2i)(4 - 5i) في أبسط صورة؟'));
+  assert.ok(mathPlan.systemInstruction.includes('احسب ناتج: $(3 + 2i)(4 - 5i)$ في أبسط صورة؟'));
+  assert.ok(mathPlan.userPrompt.includes('احسب ناتج: $(3 + 2i)(4 - 5i)$ في أبسط صورة؟'));
+  assert.ok(mathPlan.systemInstruction.includes('$ ... $'));
+  assert.ok(mathPlan.systemInstruction.includes('$$ ... $$'));
 
   const progPlan = buildFlashcardsGenerationPrompt({
     subjectId: 'programming',
@@ -342,6 +351,29 @@ test('buildFlashcardsGenerationPrompt reaches late chapters (Chapter 10 past cha
   assert.ok(plan.userPrompt.includes('الفصل العاشر: الأعداد المركبة'));
   assert.ok(plan.userPrompt.includes('--- [صفحة 65] ---'));
 });
+
+test('normalizeFlashcardMathMarkdown and KaTeX render $L$, $$x^2 - kx + 4k = 0$$, and (L - M) cleanly without raw dollar signs', () => {
+  const normalized = normalizeFlashcardMathMarkdown(
+    'إذا كان $ L $ و \\(M\\) جذري المعادلة $$x^2 - kx + 4k = 0$$ فأوجد قيمة \\(\\frac{1}{L} - \\frac{1}{M}\\) وكذلك \u000crac{1}{2}'
+  );
+  assert.ok(normalized.includes('$L$'));
+  assert.ok(normalized.includes('$M$'));
+  assert.ok(normalized.includes('$$x^2 - kx + 4k = 0$$'));
+  assert.ok(normalized.includes('$\\frac{1}{L} - \\frac{1}{M}$'));
+  assert.ok(normalized.includes('\\frac{1}{2}'));
+
+  const html = renderToStaticMarkup(
+    React.createElement(
+      ReactMarkdown,
+      { remarkPlugins: [remarkGfm, remarkMath], rehypePlugins: [rehypeKatex] },
+      normalized
+    )
+  );
+  assert.ok(html.includes('class="katex"'));
+  const htmlWithoutMathMlAnnotation = html.replace(/<annotation[^>]*>[\s\S]*?<\/annotation>/g, '');
+  assert.equal(htmlWithoutMathMlAnnotation.includes('$'), false);
+});
+
 
 
 

@@ -6,6 +6,7 @@ import {
   YOUTUBE_EXTRACT_PROMPT,
   YOUTUBE_NO_CAPTIONS_MESSAGE,
   YouTubeTranscriptError,
+  buildYoutubeChunkOffsets,
   extractYouTubeFree,
   extractYouTubePlaylistId,
   extractYouTubeTranscriptTwoTier,
@@ -14,6 +15,7 @@ import {
   extractYouTubeWithGeminiDirect,
   fetchYouTubePlaylist,
   fetchYouTubeTranscript,
+  isGeminiTokenLimitError,
   parseYouTubeJinaReaderOutput,
   parseYouTubePlaylistXmlFeed,
   parseYouTubePlaylistYtInitialData,
@@ -838,4 +840,219 @@ test('extractYouTubeTranscriptTwoTier prioritizes instant Tier 1 captions and fa
   assert.equal(tier2Res.model, 'gemini-3.5-flash-lite');
   assert.equal(tier2MediaResolution, 'MEDIA_RESOLUTION_LOW');
   assert.ok(tier2Res.content.includes('تفريغ كامل للمسائل'));
+});
+
+test('extractYouTubeTranscriptTwoTier Tier-1 falls back from ANDROID to watch ytInitialPlayerResponse and supports English auto-captions (Upstream B2)', async () => {
+  let geminiCalled = false;
+  let watchAcceptLang = '';
+
+  const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.startsWith(GEMINI_API_BASE)) {
+      geminiCalled = true;
+      return new Response('', { status: 500 });
+    }
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(
+        JSON.stringify({
+          videoDetails: {
+            title: 'Upstream B2 Unit 3 Revision',
+            lengthSeconds: '14400',
+          },
+          captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/watch?')) {
+      const headers = (init?.headers || {}) as Record<string, string>;
+      watchAcceptLang = headers['Accept-Language'] || '';
+      const playerJson = JSON.stringify({
+        videoDetails: {
+          title: 'Upstream B2 Complete Marathon Revision',
+          lengthSeconds: '14400',
+        },
+        captions: {
+          playerCaptionsTracklistRenderer: {
+            captionTracks: [
+              {
+                baseUrl: 'https://www.youtube.com/api/timedtext?v=UpB2Rev1234&lang=en&kind=asr',
+                languageCode: 'en',
+                kind: 'asr',
+                vssId: 'a.en',
+              },
+            ],
+          },
+        },
+      });
+      return new Response(
+        `<html><script>var ytInitialPlayerResponse = ${playerJson};</script></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.includes('timedtext?v=UpB2Rev1234&lang=en&kind=asr&fmt=json3')) {
+      return new Response(
+        JSON.stringify({
+          events: [
+            { segs: [{ utf8: 'Welcome to Upstream B2 complete revision covering vocabulary and grammar.' }] },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const res = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=UpB2Rev1234',
+    geminiApiKey: 'AIzaShouldNotCall',
+    fetchFn: mockFetch,
+  });
+
+  assert.equal(geminiCalled, false);
+  assert.equal(watchAcceptLang, 'ar,en;q=0.9');
+  assert.equal(res.source, 'youtube-captions');
+  assert.equal(res.languageCode, 'en');
+  assert.equal(res.lengthSeconds, 14400);
+  assert.ok(res.transcript.includes('Upstream B2 complete revision'));
+});
+
+test('buildYoutubeChunkOffsets & Gemini 60-minute videoMetadata chunking handles 4+ hour videos and 400 token-limit fallback cleanly', async () => {
+  assert.deepEqual(buildYoutubeChunkOffsets(14400), [
+    { chunkIndex: 1, startSec: 0, endSec: 3600 },
+    { chunkIndex: 2, startSec: 3600, endSec: 7200 },
+    { chunkIndex: 3, startSec: 7200, endSec: 10800 },
+    { chunkIndex: 4, startSec: 10800, endSec: 14400 },
+  ]);
+  assert.equal(buildYoutubeChunkOffsets(25000).length, 5);
+  assert.equal(buildYoutubeChunkOffsets(undefined).length, 5);
+
+  assert.equal(
+    isGeminiTokenLimitError(
+      new YouTubeTranscriptError(
+        400,
+        'Gemini API (400): The input token count exceeds the maximum number of tokens allowed (1048576).'
+      )
+    ),
+    true
+  );
+
+  // Case A: Proactive 4-hour (14400s) chunking when lengthSeconds > 5400 and no captions exist
+  const chunkRequests: Array<{ startOffset?: string; endOffset?: string; fileUri?: string }> = [];
+  const proactiveFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(
+        JSON.stringify({
+          videoDetails: {
+            title: 'مراجعة ليلة الامتحان - 4 ساعات كاملة',
+            lengthSeconds: '14400',
+          },
+          captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/watch?')) {
+      return new Response('<html><script>var ytInitialPlayerResponse = {};</script></html>', {
+        status: 200,
+      });
+    }
+    if (u.startsWith(GEMINI_API_BASE)) {
+      const body = JSON.parse(String(init?.body)) as {
+        contents?: Array<{
+          parts?: Array<{
+            fileData?: { fileUri?: string };
+            videoMetadata?: { startOffset?: string; endOffset?: string };
+          }>;
+        }>;
+        generationConfig?: { mediaResolution?: string };
+      };
+      assert.equal(body.generationConfig?.mediaResolution, 'MEDIA_RESOLUTION_LOW');
+      const part0 = body.contents?.[0]?.parts?.[0];
+      chunkRequests.push({
+        fileUri: part0?.fileData?.fileUri,
+        startOffset: part0?.videoMetadata?.startOffset,
+        endOffset: part0?.videoMetadata?.endOffset,
+      });
+      const idx = chunkRequests.length;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: `محتوى الساعة رقم ${idx} بالتفصيل الكامل.` }],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const res4h = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=LongVid1234',
+    geminiApiKey: 'AIzaLong4HoursKey',
+    fetchFn: proactiveFetch,
+  });
+
+  assert.equal(chunkRequests.length, 4);
+  assert.deepEqual(chunkRequests, [
+    { fileUri: 'https://www.youtube.com/watch?v=LongVid1234', startOffset: '0s', endOffset: '3600s' },
+    { fileUri: 'https://www.youtube.com/watch?v=LongVid1234', startOffset: '3600s', endOffset: '7200s' },
+    { fileUri: 'https://www.youtube.com/watch?v=LongVid1234', startOffset: '7200s', endOffset: '10800s' },
+    { fileUri: 'https://www.youtube.com/watch?v=LongVid1234', startOffset: '10800s', endOffset: '14400s' },
+  ]);
+  assert.equal(res4h.chunksCount, 4);
+  assert.equal(res4h.lengthSeconds, 14400);
+  assert.ok(res4h.content.includes('[الجزء 1]'));
+  assert.ok(res4h.content.includes('[الجزء 4]'));
+
+  // Case B: Automatic fallback when single-call returns 400 token-limit error and duration was unknown
+  let calls = 0;
+  const fallback400Fetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.startsWith(GEMINI_API_BASE)) {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: 'The input token count exceeds the maximum number of tokens allowed (1048576).',
+            },
+          }),
+          { status: 400 }
+        );
+      }
+      if (calls === 2 || calls === 3) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ text: `تفريغ المقطع ${calls - 1}` }] } },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      // Out-of-range slice stops loop gracefully once >= 1 chunk succeeded
+      return new Response(
+        JSON.stringify({ error: { message: 'startOffset exceeds video duration' } }),
+        { status: 400 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const fallbackRes = await extractYouTubeVideoWithGemini({
+    apiKey: 'AIzaFallback400Key',
+    youtubeUrl: 'https://www.youtube.com/watch?v=UnknownLen1',
+    title: 'محاضرة طويلة بدون مدة',
+    fetchFn: fallback400Fetch,
+  });
+
+  assert.equal(fallbackRes.chunksCount, 2);
+  assert.ok(fallbackRes.content.includes('[الجزء 1]\nتفريغ المقطع 1'));
+  assert.ok(fallbackRes.content.includes('[الجزء 2]\nتفريغ المقطع 2'));
 });

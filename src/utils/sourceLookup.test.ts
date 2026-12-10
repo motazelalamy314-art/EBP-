@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SourceItem } from '../types/study.ts';
 import {
+  DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
   DEFAULT_STUDY_SOURCE_MAX_CHARS,
   FULL_BOOK_SAMPLING_NOTE,
   buildYouTubeSearchSelectionDraft,
   extractRelevantSourceExcerpts,
+  fetchYouTubeTranscriptFromApi,
   parseManualCurriculumOutline,
 } from './sourceLookup.ts';
 
@@ -316,6 +318,36 @@ test('extractRelevantSourceExcerpts full-book overview proportionally samples Ch
   assert.ok(fullBookResult.excerptsText.includes('الفصل 7'));
   assert.ok(fullBookResult.excerptsText.includes('الفصل 13'));
   assert.ok(fullBookResult.excerptsText.length <= 36500);
+});
+
+test('fetchYouTubeTranscriptFromApi uses extended timeout (>= 480s) for long chunked videos and preserves lengthSeconds/chunksCount', async () => {
+  assert.ok(DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS >= 480_000);
+
+  const mockFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: true,
+        title: 'مراجعة نهائية 4 ساعات',
+        content: '[الجزء 1]\nمقدمة\n\n[الجزء 4]\nخاتمة',
+        url: 'https://www.youtube.com/watch?v=LongVid1234',
+        videoId: 'LongVid1234',
+        languageCode: 'ar',
+        lengthSeconds: 14400,
+        chunksCount: 4,
+        model: 'gemini-3.5-flash-lite',
+        provider: 'Google Gemini API',
+        source: 'gemini-video',
+      }),
+      { status: 200 }
+    )) as typeof fetch;
+
+  const result = await fetchYouTubeTranscriptFromApi(
+    'https://www.youtube.com/watch?v=LongVid1234',
+    mockFetch
+  );
+  assert.equal(result.lengthSeconds, 14400);
+  assert.equal(result.chunksCount, 4);
+  assert.ok(result.content.includes('[الجزء 4]'));
 });
 
 

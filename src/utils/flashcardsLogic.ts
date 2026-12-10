@@ -256,21 +256,25 @@ export function buildFlashcardsQuestionRules(params: {
   const subjectRule = isProgramming
     ? '- في البرمجة وعلوم الحاسب: ضع في "front" مقتطف كود قصير مع سؤال ("ما ناتج تنفيذ الكود التالي؟") أو سؤالاً تقنياً محدداً ("ما الفرق بين X و Y ومتى نستخدم كلاً منهما؟")؛ واكتب في "back" التتبع خطوة بخطوة والناتج أو المقارنة العملية.'
     : isMathOrScience
-      ? '- في الرياضيات والعلوم: يجب أن يتضمن "front" أرقاماً حقيقية أو معادلات أو قوانين أو مسائل تطبيقية من نوع "احسب / أوجد / قارن / ماذا يحدث لو..." (مثل: "احسب ناتج: (3 + 2i)(4 - 5i) في أبسط صورة؟")؛ ويجب أن يتضمن "back" خطوات الحل مرتبة ثم الناتج النهائي بوضوح.'
+      ? '- في الرياضيات والعلوم: يجب أن يتضمن "front" أرقاماً حقيقية أو معادلات أو قوانين أو مسائل تطبيقية من نوع "احسب / أوجد / قارن / ماذا يحدث لو..." (مثل: "احسب ناتج: $(3 + 2i)(4 - 5i)$ في أبسط صورة؟")؛ ويجب أن يتضمن "back" خطوات الحل مرتبة بالـ LaTeX ثم الناتج النهائي بوضوح.\n- تنسيق المعادلات والرموز (إلزامي): استخدم صيغة LaTeX المضمنة `$ ... $` لكل المتغيرات والمعادلات والأسس والكسور داخل الجمل العربية (مثل `$L$` و `$M$` و `$(L - M)$` و `$x^2 - kx + 4k = 0$` و `$\\frac{a}{b}$`)، وتجنب تماماً وضع `$$ ... $$` في منتصف الجملة العربية (يُسمح بـ `$$ ... $$` فقط في سطر مستقل عند كتابة النتيجة النهائية أو قانون طويل في "back"). تأكد داخل JSON من مضاعفة الشرطة المائلة للخلف مثل `\\\\frac` و `\\\\sqrt` حتى لا تتلف المعادلات.'
       : '- في اللغات والإنسانيات: صُغ في "front" أسئلة امتحان محددة من نوع "بم تفسر / دلل / ما المقصود بـ / أعرب / صحح الخطأ / ما الفرق بين X و Y؟"، مع الإجابة الكاملة والشرح والمثال في "back".';
+
+  const mathInlineRule = isMathOrScience
+    ? ''
+    : '\n- عند وجود أي معادلة أو رمز رياضي أو كيميائي في البطاقة، اكتبه بصيغة LaTeX المضمنة `$ ... $` داخل الجملة العربية وتجنب وضع `$$ ... $$` في منتصف الجملة.';
 
   const rulesBlock = [
     FLASHCARDS_QUESTION_RULES_HEADER,
     '- يُمنع منعاً باتاً أن يكون حقل "front" مجرد عنوان درس أو اسم موضوع من كلمتين (مثل "ضرب الأعداد المركبة").',
     '- يجب أن يكون كل "front" سؤالاً واضحاً ومحدداً وقابلاً للإجابة أو مسألة تطبيقية ينتهي دائماً بعلامة استفهام (؟ أو ?).',
-    subjectRule,
+    subjectRule + mathInlineRule,
     '- تأكد أن كل بطاقة تقيس فهماً حقيقياً أو حلاً عملياً وليس حفظ عنوان صامت.',
   ].join('\n');
 
   const schemaExampleJson = isProgramming
     ? '{"cards":[{"front":"ما ناتج تنفيذ الكود التالي في بايثون: x = [1, 2, 3]; print(x[-1]) وما الفرق بين القائمة Tuple و List ومتى نستخدم كلاً منهما؟","back":"الشرح بالعامية المصرية + الناتج النهائي وخطوات التتبع وملحوظة الامتحان","tag":"اسم الدرس/الجزئية"}]}'
     : isMathOrScience
-      ? '{"cards":[{"front":"احسب ناتج: (3 + 2i)(4 - 5i) في أبسط صورة؟","back":"خطوات الحل: 12 - 15i + 8i - 10i^2 = 12 - 7i + 10 = 22 - 7i (حيث i^2 = -1) — الناتج النهائي: 22 - 7i","tag":"ضرب الأعداد المركبة"}]}'
+      ? '{"cards":[{"front":"احسب ناتج: $(3 + 2i)(4 - 5i)$ في أبسط صورة؟ وإذا كان $L$ و $M$ جذري المعادلة $x^2 - kx + 4k = 0$ فأوجد قيمة $(L - M)^2$؟","back":"خطوات الحل:\\n1. $(3 + 2i)(4 - 5i) = 12 - 15i + 8i - 10i^2 = 22 - 7i$ (حيث $i^2 = -1$).\\n2. مجموع الجذرين $L + M = k$ وحاصل ضربهما $LM = 4k$، إذن $(L - M)^2 = (L + M)^2 - 4LM = k^2 - 16k$.\\nالناتج النهائي: $22 - 7i$ و $k^2 - 16k$.","tag":"ضرب الأعداد المركبة"}]}'
       : '{"cards":[{"front":"صحح الخطأ أو بم تفسر: سؤال تطبيقي محدد من المنهج ينتهي بعلامة استفهام؟","back":"الإجابة الكاملة بالعامية المصرية مع التفسير والمثال وملحوظة امتحان","tag":"اسم الدرس/الجزئية"}]}';
 
   return { rulesBlock, schemaExampleJson };
@@ -282,6 +286,65 @@ export function buildFlashcardsSystemPromptOverride(params: {
 }): string {
   const { rulesBlock } = buildFlashcardsQuestionRules(params);
   return `${FLASHCARDS_JSON_ONLY_SYSTEM_PROMPT}\n\n${rulesBlock}`;
+}
+
+export function recoverControlEscapedLatex(input: string): string {
+  if (!input) return '';
+  // Recover LaTeX commands corrupted when AI outputs single-backslash \frac, \beta, \theta inside JSON strings
+  let out = input
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u000c(?=[A-Za-z])/g, '\\f')
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u0008(?=[A-Za-z])/g, '\\b');
+
+  // Inside $...$ or $$...$$ math segments, also restore \t and \r control chars before command letters (\theta, \times, \tan, \right, \rho)
+  out = out.replace(/(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g, (mathSeg) =>
+    mathSeg
+      .replace(/\t(?=[A-Za-z])/g, '\\t')
+      .replace(/\r(?=[A-Za-z])/g, '\\r')
+  );
+
+  return out;
+}
+
+export function normalizeFlashcardMathMarkdown(rawText: string): string {
+  if (!rawText) return '';
+  let text = recoverControlEscapedLatex(rawText);
+
+  // Split by fenced code blocks and inline code spans so code snippets stay untouched
+  const parts = text.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  text = parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+
+      // Convert \( ... \) -> $...$ and \[ ... \] -> block $$...$$
+      let seg = part
+        .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `\n\n$$\n${inner.trim()}\n$$\n\n`)
+        .replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner: string) => `$${inner.trim()}$`);
+
+      // Trim inner whitespace inside inline $ ... $ (when not currency-like) so KaTeX parses reliably
+      seg = seg.replace(/\$([ \t]+[^$\n]*?[ \t]*|[ \t]*[^$\n]*?[ \t]+)\$/g, (full, inner: string) => {
+        const trimmed = inner.trim();
+        if (!trimmed) return full;
+        if (/^\d+(?:[.,]\d+)?\s+[a-z]{2,}/i.test(trimmed) && !/[=+\-*/^_{}\\]/.test(trimmed)) {
+          return full;
+        }
+        return `$${trimmed}$`;
+      });
+
+      // Preserve intentional single line breaks in flashcard prose (e.g. step-by-step solutions)
+      // without touching display-math $$...$$ blocks.
+      const subParts = seg.split(/(\$\$[\s\S]*?\$\$)/g);
+      return subParts
+        .map((sub, subIdx) => {
+          if (subIdx % 2 === 1) return sub;
+          return sub.replace(/([^\n ])\n(?!\n)/g, '$1  \n');
+        })
+        .join('');
+    })
+    .join('');
+
+  return text;
 }
 
 function stripJsonCodeFences(rawText: string): string {
@@ -605,7 +668,7 @@ export function extractFlashcardsFromResponse(
   const rawArray = extractRawCardObjects(rawText);
 
   const cleanText = (val: unknown): string => {
-    const str = typeof val === 'string' ? val.trim() : '';
+    const str = typeof val === 'string' ? recoverControlEscapedLatex(val).trim() : '';
     if (!str) return '';
     return strictArabic
       ? sanitizeStrictArabicOutput(str)

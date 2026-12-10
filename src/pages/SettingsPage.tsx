@@ -52,6 +52,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const [isTesting, setIsTesting] = useState<boolean>(false);
   const [showGeminiKey, setShowGeminiKey] = useState<boolean>(false);
+  const [showMistralKey, setShowMistralKey] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [backupNotice, setBackupNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
@@ -88,9 +89,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         modelId: 'gemini-3.8-flash',
       });
     } else if (provider === 'openai_compatible') {
-      const preset = OPENAI_PRESETS[settings.openAiPreset];
+      const safePresetKey: OpenAiPreset =
+        settings.openAiPreset === 'groq' ? 'openrouter' : settings.openAiPreset;
+      const preset = OPENAI_PRESETS[safePresetKey];
       onUpdateSettings({
         provider,
+        openAiPreset: safePresetKey,
         openAiBaseUrl: preset.baseUrl,
         modelId: preset.defaultModel,
       });
@@ -282,10 +286,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed" dir="ltr">
-                  Free Models: openrouter/free → google/gemma-3-27b-it:free → meta-llama/llama-3.3-70b-instruct:free
-                  <br />
-                  Direct Fallbacks: Gemini Direct → Groq → Cerebras
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  OpenRouter Free (openrouter/free → gemma-3-27b-it:free → llama-3.3-70b-instruct:free) → Gemini Direct (gemini-3.5-flash-lite) → Mistral (اختياري)
                 </p>
               </div>
             </div>
@@ -354,6 +356,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         )}
 
+        {(settings.provider === 'openrouter_backend' || settings.provider === 'gemini') && (
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <label
+              htmlFor="custom-mistral-key"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+            >
+              مفتاح MISTRAL_API_KEY (اختياري — احتياطي عند تعذر OpenRouter و Gemini Direct)
+            </label>
+            <div className="relative flex items-center">
+              <input
+                id="custom-mistral-key"
+                type={showMistralKey ? 'text' : 'password'}
+                dir="ltr"
+                autoComplete="off"
+                spellCheck={false}
+                value={settings.customMistralApiKey || ''}
+                onChange={(e) => onUpdateSettings({ customMistralApiKey: e.target.value })}
+                placeholder="اختياري — اتركه فارغاً إذا لم تكن تستخدم Mistral"
+                className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowMistralKey((prev) => !prev)}
+                aria-label={showMistralKey ? 'إخفاء مفتاح Mistral API' : 'إظهار مفتاح Mistral API'}
+                className="absolute left-2.5 p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
+              >
+                {showMistralKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              يُحفظ محلياً في متصفحك ويُستخدم فقط في المرحلة الثالثة من التحويل التلقائي (mistral-small-latest) عند توفره.
+            </p>
+          </div>
+        )}
+
         {settings.provider === 'openai_compatible' && (
           <div className="space-y-4">
             <div>
@@ -361,7 +398,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 إعداد سريع للمزود (Presets)
               </span>
               <div className="flex flex-wrap gap-2">
-                {(Object.keys(OPENAI_PRESETS) as OpenAiPreset[]).map((presetKey) => (
+                {(['openrouter', 'mistral', 'custom'] as OpenAiPreset[]).map((presetKey) => (
                   <button
                     key={presetKey}
                     type="button"

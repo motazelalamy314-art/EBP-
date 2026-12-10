@@ -18,6 +18,7 @@ export const PAGE_LABELS_AR: Record<PageId, string> = {
   sources: 'مصادر المنهج',
   scheduler: 'الجدول الذكي',
   notes: 'مكتبة الملخصات',
+  themes: 'المظاهر والألوان',
   'export-backup': 'تصدير الملخصات والنسخ الاحتياطي',
   settings: 'الإعدادات',
 };
@@ -153,6 +154,27 @@ const PAGE_ALIASES: Array<{ page: PageId; tokens: string[] }> = [
       'اتكلم مع المدرس',
       'المدرس',
       'المحادثة',
+    ],
+  },
+  {
+    page: 'themes',
+    tokens: [
+      'themes',
+      'theme',
+      'colors',
+      'color',
+      'palette',
+      'appearance',
+      'المظاهر والألوان',
+      'المظاهر',
+      'مظاهر',
+      'الالوان',
+      'الألوان',
+      'لون الموقع',
+      'تغيير اللون',
+      'غير لون الموقع',
+      'تخصيص الألوان',
+      'ثيم',
     ],
   },
   {
@@ -656,6 +678,9 @@ export function describeWebsiteCommandEgyptian(cmd: WebsiteControlCommand): stri
     if (resolvedPage === 'export-backup') {
       return 'تمام يا بطل! فتحتلك صفحة تصدير الملخصات والنسخ الاحتياطي دلوقتي عشان تطبع أو تحول ملخصاتك إلى PDF وWord وصور أو تحفظ نسخة احتياطية كاملة.';
     }
+    if (resolvedPage === 'themes') {
+      return 'تمام يا بطل! فتحتلك صفحة المظاهر والألوان دلوقتي عشان تختار مظهر جاهز أو تغير ألوان الموقع براحتك.';
+    }
     return `تمام! نفذت طلبك وفتحتلك "${cmd.target}".`;
   }
 
@@ -698,6 +723,9 @@ export function describeWebsiteCommandStrictEgyptian(cmd: WebsiteControlCommand)
     }
     if (resolvedPage === 'export-backup') {
       return 'تمام يا بطل! فتحتلك صفحة تصدير الملخصات والنسخ الاحتياطي دلوقتي عشان تطبع ملخصاتك أو تحفظ نسخة احتياطية شاملة.';
+    }
+    if (resolvedPage === 'themes') {
+      return 'تمام يا بطل! فتحتلك صفحة المظاهر والألوان دلوقتي عشان تختار الشكل والألوان اللي تريح عينك.';
     }
     return 'تمام! نفذت طلبك وفتحتلك القسم المطلوب دلوقتي.';
   }

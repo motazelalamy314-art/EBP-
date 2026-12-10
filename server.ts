@@ -34,8 +34,7 @@ export interface CreateAppOptions {
   includeFrontend?: boolean;
   openRouterApiKey?: string;
   geminiApiKey?: string;
-  groqApiKey?: string;
-  cerebrasApiKey?: string;
+  mistralApiKey?: string;
 }
 
 function resolveRequestAppUrl(req: Request): string | undefined {
@@ -91,25 +90,27 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
     options.geminiApiKey !== undefined
       ? options.geminiApiKey
       : process.env.GEMINI_API_KEY;
-  const resolveGroqApiKey = () =>
-    options.groqApiKey !== undefined
-      ? options.groqApiKey
-      : options.openRouterApiKey !== undefined && options.geminiApiKey !== undefined
-      ? ''
-      : process.env.GROQ_API_KEY;
-  const resolveCerebrasApiKey = () =>
-    options.cerebrasApiKey !== undefined
-      ? options.cerebrasApiKey
-      : options.openRouterApiKey !== undefined && options.geminiApiKey !== undefined
-      ? ''
-      : process.env.CEREBRAS_API_KEY;
+  const resolveMistralApiKey = (requestKey?: unknown) => {
+    if (typeof requestKey === 'string' && requestKey.trim()) {
+      const trimmed = requestKey.trim();
+      if (trimmed.length <= 256) {
+        return trimmed;
+      }
+    }
+    if (options.mistralApiKey !== undefined) {
+      return options.mistralApiKey;
+    }
+    if (options.openRouterApiKey !== undefined && options.geminiApiKey !== undefined) {
+      return '';
+    }
+    return process.env.MISTRAL_API_KEY;
+  };
 
   const isAnyAiKeyConfigured = () =>
     Boolean(
       (resolveApiKey() || '').trim() ||
         (resolveGeminiApiKey() || '').trim() ||
-        (resolveGroqApiKey() || '').trim() ||
-        (resolveCerebrasApiKey() || '').trim()
+        (resolveMistralApiKey() || '').trim()
     );
 
   targetApp.disable('x-powered-by');
@@ -184,11 +185,15 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         typeof req.query?.model === 'string' ? req.query.model : undefined;
       const requestedModel = (bodyModel || queryModel || '').trim() || undefined;
 
+      const bodyMistralKey =
+        req.body && typeof req.body === 'object' && typeof req.body.mistralApiKey === 'string'
+          ? req.body.mistralApiKey
+          : undefined;
+
       const result = await testOpenRouterConnection({
         apiKey: resolveApiKey(),
         geminiApiKey: resolveGeminiApiKey(),
-        groqApiKey: resolveGroqApiKey(),
-        cerebrasApiKey: resolveCerebrasApiKey(),
+        mistralApiKey: resolveMistralApiKey(bodyMistralKey),
         model: requestedModel,
         appUrl: resolveRequestAppUrl(req),
       });
@@ -223,6 +228,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         maxTokens?: unknown;
         jsonMode?: unknown;
         enableWebsiteControl?: unknown;
+        mistralApiKey?: unknown;
       };
 
       const messages = validateChatMessages(body.messages);
@@ -239,8 +245,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       const result = await callOpenRouterChat({
         apiKey: resolveApiKey(),
         geminiApiKey: resolveGeminiApiKey(),
-        groqApiKey: resolveGroqApiKey(),
-        cerebrasApiKey: resolveCerebrasApiKey(),
+        mistralApiKey: resolveMistralApiKey(body.mistralApiKey),
         messages,
         model,
         temperature,
@@ -317,6 +322,12 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
 
   const handleYouTubeTranscript = async (req: Request, res: Response) => {
     try {
+      if (typeof req.setTimeout === 'function') {
+        req.setTimeout(600_000);
+      }
+      if (typeof res.setTimeout === 'function') {
+        res.setTimeout(600_000);
+      }
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
         url?: unknown;
       };
@@ -334,6 +345,8 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         url: result.url,
         videoId: result.videoId,
         languageCode: result.languageCode,
+        lengthSeconds: result.lengthSeconds,
+        chunksCount: result.chunksCount,
         model: result.model,
         provider: result.provider,
         source: result.source,

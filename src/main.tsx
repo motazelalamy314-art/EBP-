@@ -2,6 +2,12 @@ import { createRoot } from 'react-dom/client';
 import 'katex/dist/katex.min.css';
 import App from './App.tsx';
 import './index.css';
+import {
+  applyThemeConfigToDocument,
+  loadThemeConfigFromStorage,
+} from './utils/themeManager';
+
+applyThemeConfigToDocument(loadThemeConfigFromStorage());
 
 const VITE_PRELOAD_RELOAD_KEY = 'meridian_vite_preload_reloaded_v1';
 

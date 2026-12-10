@@ -111,7 +111,7 @@ export const CONTROL_WEBSITE_TOOL_DEFINITION = {
   function: {
     name: 'control_website',
     description:
-      'Controls the MERIDIAN educational platform UI in real time: navigate between pages/tabs, open a study tool (calculator, scheduler, study-room, flashcards, snap-solve, sources, notes, export-backup, settings), or create/pre-fill a study task.',
+      'Controls the MERIDIAN educational platform UI in real time: navigate between pages/tabs, open a study tool (calculator, scheduler, study-room, flashcards, snap-solve, sources, notes, themes, export-backup, settings), or create/pre-fill a study task.',
     parameters: {
       type: 'object',
       properties: {
@@ -119,12 +119,12 @@ export const CONTROL_WEBSITE_TOOL_DEFINITION = {
           type: 'string',
           enum: ['navigate', 'open_tool', 'create_task'],
           description:
-            'Use "navigate" to switch pages/tabs, "open_tool" to open a platform tool (calculator, scheduler, study-room, flashcards, snap-solve, sources, notes, export-backup, settings), or "create_task" to add or pre-fill a study task.',
+            'Use "navigate" to switch pages/tabs, "open_tool" to open a platform tool (calculator, scheduler, study-room, flashcards, snap-solve, sources, notes, themes, export-backup, settings), or "create_task" to add or pre-fill a study task.',
         },
         target: {
           type: 'string',
           description:
-            'Page or tool identifier/name (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, export-backup, settings) or target subject/tool for create_task.',
+            'Page or tool identifier/name (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, themes, export-backup, settings) or target subject/tool for create_task.',
         },
         value: {
           type: 'string',
@@ -718,8 +718,8 @@ const GEMINI_DIRECT_ENDPOINT =
   `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_DIRECT_MODEL}:generateContent`;
 const GEMINI_DIRECT_FALLBACK_ENDPOINT =
   `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_DIRECT_FALLBACK_MODEL}:generateContent`;
-const GROQ_DIRECT_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
-const CEREBRAS_DIRECT_ENDPOINT = 'https://api.cerebras.ai/v1/chat/completions';
+export const MISTRAL_DIRECT_ENDPOINT = 'https://api.mistral.ai/v1/chat/completions';
+export const MISTRAL_DIRECT_MODEL = 'mistral-small-latest';
 
 function toOpenAiCompatibleFallbackMessages(
   messages: OpenRouterMessage[]
@@ -967,8 +967,7 @@ async function callDirectOpenAiCompatibleFallback(params: {
 export async function callOpenRouterChat(params: {
   apiKey: string | undefined;
   geminiApiKey?: string;
-  groqApiKey?: string;
-  cerebrasApiKey?: string;
+  mistralApiKey?: string;
   messages: OpenRouterMessage[];
   model?: string;
   temperature?: number;
@@ -988,10 +987,9 @@ export async function callOpenRouterChat(params: {
 }> {
   const apiKey = (params.apiKey || '').trim();
   const geminiKey = (params.geminiApiKey || '').trim();
-  const groqKey = (params.groqApiKey || '').trim();
-  const cerebrasKey = (params.cerebrasApiKey || '').trim();
+  const mistralKey = (params.mistralApiKey || '').trim();
 
-  if (!apiKey && !geminiKey && !groqKey && !cerebrasKey) {
+  if (!apiKey && !geminiKey && !mistralKey) {
     throw new OpenRouterError(
       'مفتاح OPENROUTER_API_KEY غير مُعدّ على الخادم. يرجى إضافته في متغيرات البيئة.',
       503
@@ -1333,13 +1331,13 @@ export async function callOpenRouterChat(params: {
     }
   }
 
-  if (groqKey) {
+  if (mistralKey) {
     try {
       return await callDirectOpenAiCompatibleFallback({
-        endpoint: GROQ_DIRECT_ENDPOINT,
-        apiKey: groqKey,
-        model: 'llama-3.3-70b-versatile',
-        providerLabel: 'Groq (Direct)',
+        endpoint: MISTRAL_DIRECT_ENDPOINT,
+        apiKey: mistralKey,
+        model: MISTRAL_DIRECT_MODEL,
+        providerLabel: 'Mistral (Direct)',
         messages: basePrepared.messages,
         temperature: basePrepared.temperature,
         topP: basePrepared.top_p,
@@ -1352,32 +1350,7 @@ export async function callOpenRouterChat(params: {
         err instanceof OpenRouterError
           ? err
           : new OpenRouterError(
-              err instanceof Error ? err.message : 'تعذر الاتصال بـ Groq Direct.',
-              502
-            );
-    }
-  }
-
-  if (cerebrasKey) {
-    try {
-      return await callDirectOpenAiCompatibleFallback({
-        endpoint: CEREBRAS_DIRECT_ENDPOINT,
-        apiKey: cerebrasKey,
-        model: 'llama-3.3-70b',
-        providerLabel: 'Cerebras (Direct)',
-        messages: basePrepared.messages,
-        temperature: basePrepared.temperature,
-        topP: basePrepared.top_p,
-        maxTokens: directMaxTokens,
-        jsonMode: params.jsonMode,
-        fetchFn: fetchImpl,
-      });
-    } catch (err) {
-      lastOpenRouterError =
-        err instanceof OpenRouterError
-          ? err
-          : new OpenRouterError(
-              err instanceof Error ? err.message : 'تعذر الاتصال بـ Cerebras Direct.',
+              err instanceof Error ? err.message : 'تعذر الاتصال بـ Mistral Direct.',
               502
             );
     }
@@ -1395,8 +1368,7 @@ export async function callOpenRouterChat(params: {
 export async function testOpenRouterConnection(params: {
   apiKey: string | undefined;
   geminiApiKey?: string;
-  groqApiKey?: string;
-  cerebrasApiKey?: string;
+  mistralApiKey?: string;
   model?: string;
   appUrl?: string;
   fetchFn?: typeof fetch;
@@ -1414,8 +1386,7 @@ export async function testOpenRouterConnection(params: {
   const result = await callOpenRouterChat({
     apiKey: params.apiKey,
     geminiApiKey: params.geminiApiKey,
-    groqApiKey: params.groqApiKey,
-    cerebrasApiKey: params.cerebrasApiKey,
+    mistralApiKey: params.mistralApiKey,
     model: requestedModel,
     appUrl: params.appUrl,
     fetchFn: params.fetchFn,

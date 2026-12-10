@@ -1,3 +1,5 @@
+import type { ThemeConfig } from '../utils/themeManager';
+
 export type PageId =
   | 'dashboard'
   | 'study-room'
@@ -8,6 +10,7 @@ export type PageId =
   | 'sources'
   | 'scheduler'
   | 'notes'
+  | 'themes'
   | 'export-backup'
   | 'settings';
 
@@ -182,6 +185,7 @@ export interface AppSettings {
   modelId: string;
   customModelId: string;
   customGeminiApiKey: string;
+  customMistralApiKey?: string;
   openAiPreset: OpenAiPreset;
   openAiBaseUrl: string;
   openAiApiKey: string;
@@ -214,4 +218,5 @@ export interface AppState {
   studyDates: string[]; // YYYY-MM-DD dates with completed focus sessions
   quizAttempts: QuizAttempt[];
   settings: AppSettings;
+  themeConfig?: ThemeConfig;
 }

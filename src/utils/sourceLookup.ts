@@ -25,6 +25,8 @@ export interface YouTubeTranscriptLookupResult {
   url: string;
   videoId?: string;
   languageCode?: string;
+  lengthSeconds?: number;
+  chunksCount?: number;
   model?: string;
   provider?: string;
   source?: string;
@@ -51,7 +53,7 @@ export interface YouTubePlaylistLookupResult {
   videos: YouTubeVideoListItem[];
 }
 
-const DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS = 180_000;
+export const DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS = 480_000;
 
 function normalizeSafeYouTubeItem(raw: unknown): YouTubeVideoListItem | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -123,7 +125,10 @@ export async function fetchYouTubeTranscriptFromApi(
       err instanceof Error &&
       (err.name === 'AbortError' || /abort/i.test(err.message))
     ) {
-      throw new Error('انتهت مهلة استخراج شرح الفيديو (180 ثانية).');
+      const timeoutSeconds = Math.round(timeoutMs / 1000);
+      throw new Error(
+        `انتهت مهلة استخراج شرح الفيديو (${timeoutSeconds} ثانية). للفيديوهات الطويلة جداً تأكد من توفر ترجمة أو ارفع ملخص الدرس بصيغة PDF.`
+      );
     }
     throw err;
   } finally {
@@ -159,6 +164,8 @@ export async function fetchYouTubeTranscriptFromApi(
     url: (data?.url || url).trim(),
     videoId: data?.videoId,
     languageCode: data?.languageCode,
+    lengthSeconds: data?.lengthSeconds,
+    chunksCount: data?.chunksCount,
     model: data?.model,
     provider: data?.provider,
     source: data?.source,

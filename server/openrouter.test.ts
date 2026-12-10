@@ -797,38 +797,79 @@ test('callOpenRouterChat treats HTTP 402 as retryable across :free models and fa
   assert.equal(resGemini404Fallback.model, 'gemini-3-flash');
   assert.equal(resGemini404Fallback.text, 'رد مباشر من gemini-3-flash البديل');
 
-  // 3) OpenRouter 402 + Gemini 429 -> Groq succeeds; Groq fails -> Cerebras succeeds
-  const groqCerebrasUrls: string[] = [];
-  const groqToCerebrasFetch = (async (url: string | URL | Request) => {
+  // 3) OpenRouter 402/502/503 + Gemini 404/503 -> skips Mistral when absent, succeeds via Mistral Direct when key is provided
+  const noMistralUrls: string[] = [];
+  await assert.rejects(
+    () =>
+      callOpenRouterChat({
+        apiKey: 'or-key',
+        geminiApiKey: 'gem-key',
+        messages: [{ role: 'user', content: 'اختبار بدون ميسترال' }],
+        fetchFn: (async (url: string | URL | Request) => {
+          const u = String(url);
+          noMistralUrls.push(u);
+          if (u.includes('openrouter.ai')) {
+            return new Response(JSON.stringify({ error: { message: 'Service unavailable' } }), {
+              status: 503,
+            });
+          }
+          if (u.includes('gemini-3.5-flash-lite')) {
+            return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+          }
+          return new Response(JSON.stringify({ error: { message: 'Overloaded' } }), { status: 502 });
+        }) as typeof fetch,
+      }),
+    (err: unknown) => err instanceof OpenRouterError && err.status === 502
+  );
+  assert.equal(noMistralUrls.some((u) => u.includes('api.mistral.ai')), false);
+
+  const mistralChainUrls: string[] = [];
+  let mistralAuth = '';
+  const mistralBody: { model?: string; max_tokens?: number } = {};
+  const mistralFallbackFetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const u = String(url);
-    groqCerebrasUrls.push(u);
-    if (u.includes('cerebras.ai')) {
+    mistralChainUrls.push(u);
+    if (u.includes('api.mistral.ai')) {
+      const headers = init?.headers as Record<string, string>;
+      mistralAuth = headers.Authorization || '';
+      const parsedBody = JSON.parse(String(init?.body || '{}')) as {
+        model?: string;
+        max_tokens?: number;
+      };
+      mistralBody.model = parsedBody.model;
+      mistralBody.max_tokens = parsedBody.max_tokens;
       return new Response(
         JSON.stringify({
-          model: 'llama-3.3-70b',
-          choices: [{ message: { content: 'رد من Cerebras المباشر' } }],
+          model: 'mistral-small-latest',
+          choices: [{ message: { content: 'رد مباشر من Mistral البديل' } }],
         }),
         { status: 200 }
       );
     }
+    if (u.includes('openrouter.ai')) {
+      return new Response(JSON.stringify({ error: { message: 'Credits exhausted' } }), { status: 402 });
+    }
+    if (u.includes('gemini-3.5-flash-lite')) {
+      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+    }
     return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 });
   }) as typeof fetch;
 
-  const resCerebras = await callOpenRouterChat({
+  const resMistral = await callOpenRouterChat({
     apiKey: 'or-key',
     geminiApiKey: 'gem-key',
-    groqApiKey: 'groq-key',
-    cerebrasApiKey: 'cerebras-key',
-    messages: [{ role: 'user', content: 'اختبار التحويل' }],
-    fetchFn: groqToCerebrasFetch,
+    mistralApiKey: 'mistral-user-key',
+    messages: [{ role: 'user', content: 'اختبار التحويل لميسترال' }],
+    fetchFn: mistralFallbackFetch,
   });
-  assert.ok(groqCerebrasUrls.some((u) => u.includes('api.groq.com')));
-  assert.ok(groqCerebrasUrls.some((u) => u.includes('api.cerebras.ai')));
-  assert.equal(resCerebras.provider, 'Cerebras (Direct)');
-  assert.equal(resCerebras.text, 'رد من Cerebras المباشر');
+  assert.ok(mistralChainUrls.some((u) => u.includes('openrouter.ai')));
+  assert.ok(mistralChainUrls.some((u) => u.includes('gemini-3.5-flash-lite:generateContent')));
+  assert.ok(mistralChainUrls.some((u) => u.includes('gemini-3-flash:generateContent')));
+  assert.ok(mistralChainUrls.some((u) => u.includes('https://api.mistral.ai/v1/chat/completions')));
+  assert.equal(mistralAuth, 'Bearer mistral-user-key');
+  assert.equal(mistralBody.model, 'mistral-small-latest');
+  assert.equal(mistralBody.max_tokens, 4096);
+  assert.equal(resMistral.provider, 'Mistral (Direct)');
+  assert.equal(resMistral.model, 'mistral-small-latest');
+  assert.equal(resMistral.text, 'رد مباشر من Mistral البديل');
 });
-
-
-
-
-

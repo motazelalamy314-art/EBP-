@@ -61,6 +61,7 @@ import {
   validateSourceSubmission,
 } from '../utils/studyLogic';
 import {
+  DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
   YOUTUBE_EXTRACTION_ERROR,
   buildYouTubeSearchSelectionDraft,
   fetchYouTubePlaylistFromApi,
@@ -381,7 +382,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       setIsScrapingUrl(true);
       try {
         const yt = await fetchYouTubeTranscriptFromApi(cleanUrl, fetch, {
-          timeoutMs: 180_000,
+          timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
         });
         setSourceType('video_link');
         if (!title.trim()) {
@@ -389,8 +390,12 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         }
         setRawText(yt.content);
         setScrapedSourceUrl(yt.url);
+        const chunksInfo =
+          yt.chunksCount && yt.chunksCount > 1
+            ? ` (على ${yt.chunksCount} أجزاء زمنية)`
+            : '';
         setStatusMessage(
-          `تم تفريغ محتوى فيديو اليوتيوب ("${yt.title}") بنجاح بعدد ${yt.content.length.toLocaleString('en-US')} حرف. اضغط "حفظ المصدر وتفعيله" لحفظه وشرحه بالعامية المصرية عبر OpenRouter.`
+          `تم تفريغ محتوى فيديو اليوتيوب ("${yt.title}")${chunksInfo} بنجاح بعدد ${yt.content.length.toLocaleString('en-US')} حرف. اضغط "حفظ المصدر وتفعيله" لحفظه وشرحه بالعامية المصرية.`
         );
       } catch (err) {
         const msg =
@@ -480,7 +485,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
         try {
           const yt = await fetchYouTubeTranscriptFromApi(video.url, fetch, {
-            timeoutMs: 180_000,
+            timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
           });
           const nextId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           const finalTitle = (yt.title || '').trim() || video.title;
@@ -576,7 +581,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setExtractingSearchVideoId(video.videoId);
     try {
       const yt = await fetchYouTubeTranscriptFromApi(video.url, fetch, {
-        timeoutMs: 180_000,
+        timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
       });
       const populatedDraft = buildYouTubeSearchSelectionDraft(video, yt);
       setSourceType(populatedDraft.sourceType);
@@ -588,8 +593,12 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       setExtractedSearchVideoIds((prev) =>
         prev.includes(video.videoId) ? prev : [...prev, video.videoId]
       );
+      const chunksInfo =
+        yt.chunksCount && yt.chunksCount > 1
+          ? ` (على ${yt.chunksCount} أجزاء زمنية)`
+          : '';
       setStatusMessage(
-        `تم تفريغ النص الحرفي لفيديو "${populatedDraft.title}" (${populatedDraft.rawText.length.toLocaleString('en-US')} حرف) داخل خانة محتوى المصدر. راجعه أو عدّله واختر المادة/الدرس ثم اضغط "حفظ المصدر وتفعيله".`
+        `تم تفريغ النص الحرفي لفيديو "${populatedDraft.title}"${chunksInfo} (${populatedDraft.rawText.length.toLocaleString('en-US')} حرف) داخل خانة محتوى المصدر. راجعه أو عدّله واختر المادة/الدرس ثم اضغط "حفظ المصدر وتفعيله".`
       );
     } catch (err) {
       const msg =
@@ -862,7 +871,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
           setIsScrapingUrl(true);
           try {
             const yt = await fetchYouTubeTranscriptFromApi(trimmedInput, fetch, {
-              timeoutMs: 180_000,
+              timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
             });
             effectiveType = 'video_link';
             effectiveTitle = effectiveTitle || yt.title;
@@ -1610,10 +1619,15 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
               <div
                 role="status"
                 aria-live="polite"
-                className="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/30 text-xs font-semibold text-indigo-700 dark:text-indigo-300 flex items-center gap-2"
+                className="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/30 text-xs font-semibold text-indigo-700 dark:text-indigo-300 flex items-start gap-2"
               >
-                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                <span>جاري جلب النص المفرغ من الفيديو...</span>
+                <Loader2 className="w-4 h-4 animate-spin shrink-0 mt-0.5" />
+                <div>
+                  <p>جاري جلب النص المفرغ من الفيديو...</p>
+                  <p className="text-[11px] font-normal opacity-85 mt-0.5">
+                    للمراجعات الطويلة (أكثر من 90 دقيقة بدون ترجمة)، يتم تقسيم التفريغ تلقائياً إلى أجزاء كل منها 60 دقيقة وقد يستغرق عدة دقائق.
+                  </p>
+                </div>
               </div>
             )}
 

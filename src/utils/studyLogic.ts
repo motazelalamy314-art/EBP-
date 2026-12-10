@@ -12,6 +12,12 @@ import type {
   SubjectData,
   SubjectId,
 } from '../types/study.ts';
+import {
+  createDefaultThemeConfig,
+  createThemeConfigFromPreset,
+  isLightColor,
+  sanitizeThemeConfig,
+} from './themeManager.ts';
 import { normalizeGeminiModelId } from './aiResilience.ts';
 import {
   DEFAULT_STUDY_SOURCE_MAX_CHARS,
@@ -660,6 +666,7 @@ export function createDefaultSettings(): AppSettings {
     modelId: 'openrouter/free',
     customModelId: '',
     customGeminiApiKey: '',
+    customMistralApiKey: '',
     openAiPreset: 'openrouter',
     openAiBaseUrl: OPENAI_PRESETS.openrouter.baseUrl,
     openAiApiKey: '',
@@ -694,6 +701,7 @@ export function createInitialState(): AppState {
     studyDates: [],
     quizAttempts: [],
     settings,
+    themeConfig: createDefaultThemeConfig(),
   };
 }
 
@@ -2085,6 +2093,16 @@ export function validateAndParseBackup(rawJson: string): AppState {
     mergedSettings.customModelId = '';
   }
 
+  mergedSettings.customMistralApiKey =
+    typeof mergedSettings.customMistralApiKey === 'string'
+      ? mergedSettings.customMistralApiKey
+      : '';
+
+  if (mergedSettings.openAiPreset === 'groq') {
+    mergedSettings.openAiPreset = 'openrouter';
+    mergedSettings.openAiBaseUrl = OPENAI_PRESETS.openrouter.baseUrl;
+  }
+
   if (mergedSettings.provider === 'openrouter_backend') {
     mergedSettings.modelId = OPENROUTER_BACKEND_MODELS.some(
       (m) => m.id === mergedSettings.modelId
@@ -2144,6 +2162,16 @@ export function validateAndParseBackup(rawJson: string): AppState {
     branches: normalizeBranchTree(sub?.branches),
   }));
 
+  const normalizedThemeConfig = parsed.themeConfig
+    ? sanitizeThemeConfig(parsed.themeConfig, mergedSettings.theme === 'light')
+    : createThemeConfigFromPreset(
+        mergedSettings.theme === 'light' ? 'clean-light' : 'meridian-dark'
+      );
+
+  mergedSettings.theme = isLightColor(normalizedThemeConfig.colors.bgMain)
+    ? 'light'
+    : 'dark';
+
   return {
     version: typeof parsed.version === 'number' ? parsed.version : 1,
     subjects: normalizedSubjects,
@@ -2155,5 +2183,6 @@ export function validateAndParseBackup(rawJson: string): AppState {
     studyDates: Array.isArray(parsed.studyDates) ? parsed.studyDates : [],
     quizAttempts: Array.isArray(parsed.quizAttempts) ? parsed.quizAttempts : [],
     settings: mergedSettings,
+    themeConfig: normalizedThemeConfig,
   };
 }

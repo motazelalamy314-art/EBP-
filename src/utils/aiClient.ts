@@ -12,6 +12,7 @@ import {
   EGYPTIAN_ARABIC_SYSTEM_RULE,
   OFFICIAL_SUBJECTS,
   OPENROUTER_BACKEND_MODELS,
+  STORAGE_KEY,
   STRICT_ARABIC_ONLY_SUBJECTS,
   STRICT_ARABIC_SYSTEM_INSTRUCTION,
   STUDY_MODES,
@@ -134,6 +135,19 @@ export function resolveEffectiveModel(settings: AppSettings): string {
   return rawModel || 'gpt-4o-mini';
 }
 
+function readSavedMistralApiKeyFromStorage(): string | undefined {
+  if (typeof window === 'undefined' || !window.localStorage) return undefined;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { settings?: { customMistralApiKey?: unknown } };
+    const key = parsed?.settings?.customMistralApiKey;
+    return typeof key === 'string' && key.trim() ? key.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function shouldUseBackendOpenRouter(settings: AppSettings): boolean {
   if (settings.provider === 'openrouter_backend') {
     return true;
@@ -189,7 +203,7 @@ export function appendUserEventsToSystemPrompt(
 }
 
 const WEBSITE_CONTROL_SYSTEM_RULE =
-  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, export-backup, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
+  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, themes, export-backup, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
 
 const WEBSITE_CONTROL_STRICT_ARABIC_RULE =
   'ملاحظة للنظام: لو الطالب طلب يفتح قسم جوا المنصة أو أداة مذاكرة أو يضيف مهمة مذاكرة، نفّذ الطلب وأكّدله ده بالعامية المصرية البسيطة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).';
@@ -483,6 +497,8 @@ async function callBackendOpenRouterWithTools(params: {
       : msg
   );
 
+  const mistralApiKey = readSavedMistralApiKeyFromStorage();
+
   const resp = await fetch('/api/ai/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -492,6 +508,7 @@ async function callBackendOpenRouterWithTools(params: {
       messages: normalizedMessages,
       temperature: params.temperature ?? DEFAULT_CHAT_TEMPERATURE,
       top_p: params.top_p ?? DEFAULT_CHAT_TOP_P,
+      ...(mistralApiKey ? { mistralApiKey } : {}),
     }),
   });
 
@@ -860,10 +877,15 @@ export async function testAiConnection(
   if (shouldUseBackendOpenRouter(settings)) {
     try {
       const backendModel = resolveBackendModel(settings);
+      const mistralApiKey =
+        (settings.customMistralApiKey || '').trim() || readSavedMistralApiKeyFromStorage();
       let resp = await fetch('/api/ai/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: backendModel }),
+        body: JSON.stringify({
+          model: backendModel,
+          ...(mistralApiKey ? { mistralApiKey } : {}),
+        }),
       });
 
       if (resp.status === 405) {

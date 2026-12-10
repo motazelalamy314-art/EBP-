@@ -47,11 +47,21 @@ import { SchedulerPage } from './pages/SchedulerPage';
 import { NotesLibraryPage } from './pages/NotesLibraryPage';
 import { ExportBackupPage } from './pages/ExportBackupPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { ThemesPage } from './pages/ThemesPage';
 import { attachInteractiveCards } from './utils/cardInteractivity.js';
 import {
   clearAllPdfBlobs,
   deletePdfBlobForSource,
 } from './utils/pdfExtractor';
+import {
+  applyThemeConfigToDocument,
+  createThemeConfigFromPreset,
+  isLightColor,
+  loadThemeConfigFromStorage,
+  resetThemeConfigToDefault,
+  saveThemeConfigToStorage,
+  type ThemeConfig,
+} from './utils/themeManager';
 
 function loadPersistedState(): AppState {
   if (typeof window === 'undefined') {
@@ -59,8 +69,32 @@ function loadPersistedState(): AppState {
   }
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createInitialState();
-    return validateAndParseBackup(raw);
+    if (!raw) {
+      const initial = createInitialState();
+      const storedTheme = loadThemeConfigFromStorage(initial.settings.theme);
+      return {
+        ...initial,
+        themeConfig: storedTheme,
+        settings: {
+          ...initial.settings,
+          theme: isLightColor(storedTheme.colors.bgMain) ? 'light' : 'dark',
+        },
+      };
+    }
+    const parsed = validateAndParseBackup(raw);
+    const hasDedicatedTheme = Boolean(window.localStorage.getItem('meridian_theme_config'));
+    if (hasDedicatedTheme) {
+      const storedTheme = loadThemeConfigFromStorage(parsed.settings.theme);
+      return {
+        ...parsed,
+        themeConfig: storedTheme,
+        settings: {
+          ...parsed.settings,
+          theme: isLightColor(storedTheme.colors.bgMain) ? 'light' : 'dark',
+        },
+      };
+    }
+    return parsed;
   } catch {
     return createInitialState();
   }
@@ -80,6 +114,9 @@ export default function App() {
       }
       if (path.includes('export-backup') || hash === '#export-backup') {
         return 'export-backup';
+      }
+      if (path.includes('themes') || hash === '#themes') {
+        return 'themes';
       }
     }
     return 'dashboard';
@@ -163,15 +200,17 @@ export default function App() {
     }
   }, [state]);
 
-  // Sync dark/light class on <html>
+  // Sync active theme variables & dark/light class on <html>
+  const activeThemeConfig =
+    state.themeConfig ??
+    createThemeConfigFromPreset(
+      state.settings.theme === 'light' ? 'clean-light' : 'meridian-dark'
+    );
+
   useEffect(() => {
-    const root = document.documentElement;
-    if (state.settings.theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-  }, [state.settings.theme]);
+    applyThemeConfigToDocument(activeThemeConfig);
+    saveThemeConfigToStorage(activeThemeConfig);
+  }, [activeThemeConfig]);
 
   const setLessonCompletionState = useCallback(
     (subjectId: SubjectId, branchId: string, lessonId: string, completed: boolean) => {
@@ -498,24 +537,75 @@ export default function App() {
   }, []);
 
   const handleUpdateSettings = useCallback((partial: Partial<AppSettings>) => {
-    setState((prev) => ({
-      ...prev,
-      settings: {
+    setState((prev) => {
+      const nextSettings: AppSettings = {
         ...prev.settings,
         ...partial,
+      };
+      let nextThemeConfig = prev.themeConfig;
+      if (partial.theme && partial.theme !== prev.settings.theme) {
+        nextThemeConfig = createThemeConfigFromPreset(
+          partial.theme === 'light' ? 'clean-light' : 'meridian-dark'
+        );
+      }
+      return {
+        ...prev,
+        settings: nextSettings,
+        themeConfig: nextThemeConfig,
+      };
+    });
+  }, []);
+
+  const handleChangeThemeConfig = useCallback((nextConfig: ThemeConfig) => {
+    saveThemeConfigToStorage(nextConfig);
+    applyThemeConfigToDocument(nextConfig);
+    const derivedMode = isLightColor(nextConfig.colors.bgMain) ? 'light' : 'dark';
+    setState((prev) => ({
+      ...prev,
+      themeConfig: nextConfig,
+      settings: {
+        ...prev.settings,
+        theme: derivedMode,
+      },
+    }));
+  }, []);
+
+  const handleResetTheme = useCallback(() => {
+    const def = resetThemeConfigToDefault();
+    setState((prev) => ({
+      ...prev,
+      themeConfig: def,
+      settings: {
+        ...prev.settings,
+        theme: 'dark',
       },
     }));
   }, []);
 
   const handleImportBackup = useCallback((restored: AppState) => {
-    setState(restored);
+    const nextTheme =
+      restored.themeConfig ??
+      createThemeConfigFromPreset(
+        restored.settings.theme === 'light' ? 'clean-light' : 'meridian-dark'
+      );
+    saveThemeConfigToStorage(nextTheme);
+    applyThemeConfigToDocument(nextTheme);
+    setState({
+      ...restored,
+      themeConfig: nextTheme,
+    });
   }, []);
 
   const handleResetAllData = useCallback(() => {
     const fresh = createInitialState();
-    setState(fresh);
+    const defTheme = resetThemeConfigToDefault();
+    const freshWithTheme: AppState = {
+      ...fresh,
+      themeConfig: defTheme,
+    };
+    setState(freshWithTheme);
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(freshWithTheme));
     } catch {
       // Ignore
     }
@@ -700,6 +790,14 @@ export default function App() {
                 setExportPrefillNoteId(noteId);
                 setActivePage('export-backup');
               }}
+            />
+          )}
+
+          {activePage === 'themes' && (
+            <ThemesPage
+              themeConfig={activeThemeConfig}
+              onChangeThemeConfig={handleChangeThemeConfig}
+              onResetTheme={handleResetTheme}
             />
           )}
 

@@ -601,6 +601,7 @@ export function mergeWorkspaceBackups(
         ...incoming.appState.settings,
         ...current.state.settings,
       },
+      themeConfig: current.state.themeConfig ?? incoming.appState.themeConfig,
     },
     mergedDecks: Array.from(deckMap.values()),
   };

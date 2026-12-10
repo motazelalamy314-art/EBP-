@@ -10,6 +10,7 @@ import {
   CalendarClock,
   BookmarkCheck,
   FileOutput,
+  Palette,
   Settings,
   X,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ const NAV_ITEMS: Array<{
   { id: 'sources', label: 'مصادر المنهج', icon: FolderUp },
   { id: 'scheduler', label: 'الجدول الذكي', icon: CalendarClock },
   { id: 'notes', label: 'مكتبة الملخصات', icon: BookmarkCheck },
+  { id: 'themes', label: 'المظاهر', icon: Palette },
   { id: 'export-backup', label: 'تصدير والنسخ الاحتياطي', icon: FileOutput },
   { id: 'settings', label: 'الإعدادات', icon: Settings },
 ];

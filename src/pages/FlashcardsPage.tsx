@@ -1,4 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
 import {
   BookOpen,
   CheckCircle2,
@@ -11,10 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AppState, PageId, SubjectId } from '../types/study';
-import {
-  getSubjectDisplayName,
-  isStrictArabicSubject,
-} from '../utils/studyLogic';
+import { getSubjectDisplayName, isStrictArabicSubject } from '../utils/studyLogic';
 import { generateFlashcardsDeck } from '../utils/aiClient';
 import { recordUserEvent } from '../utils/eventTracker';
 import {
@@ -25,6 +26,7 @@ import {
   getDeckStats,
   getLocalDateKey,
   loadSavedDecksFromStorage,
+  normalizeFlashcardMathMarkdown,
   saveDecksToStorage,
   type FlashcardCountOption,
   type FlashcardDeck,
@@ -55,6 +57,140 @@ function shuffleArray<T>(items: T[]): T[] {
   }
   return copy;
 }
+
+interface FlashcardMathTextProps {
+  text: string;
+  variant: 'front' | 'back';
+  dir: 'rtl' | 'auto';
+}
+
+const FlashcardMathText: React.FC<FlashcardMathTextProps> = ({ text, variant, dir }) => {
+  const normalizedMarkdown = useMemo(() => normalizeFlashcardMathMarkdown(text), [text]);
+
+  const markdownComponents = useMemo(
+    () => ({
+      p: ({ children }: { children?: React.ReactNode }) => (
+        <p className="mb-2.5 last:mb-0 leading-relaxed">{children}</p>
+      ),
+      ul: ({ children }: { children?: React.ReactNode }) => (
+        <ul className="list-disc list-inside space-y-1.5 my-2 text-right">{children}</ul>
+      ),
+      ol: ({ children }: { children?: React.ReactNode }) => (
+        <ol className="list-decimal list-inside space-y-1.5 my-2 text-right">{children}</ol>
+      ),
+      li: ({ children }: { children?: React.ReactNode }) => (
+        <li className="leading-relaxed">{children}</li>
+      ),
+      strong: ({ children }: { children?: React.ReactNode }) => (
+        <strong className="font-extrabold text-slate-950 dark:text-white">{children}</strong>
+      ),
+      pre: ({ children }: { children?: React.ReactNode }) => (
+        <pre
+          dir="ltr"
+          className="my-2.5 p-3 rounded-xl bg-slate-900 text-slate-100 border border-slate-700 overflow-x-auto text-xs sm:text-sm font-mono text-left leading-relaxed"
+        >
+          {children}
+        </pre>
+      ),
+      code: ({
+        className: codeClass,
+        children,
+        ...props
+      }: React.ComponentPropsWithoutRef<'code'>) => {
+        const isBlock = Boolean(codeClass && codeClass.includes('language-'));
+        if (isBlock) {
+          return (
+            <code className={codeClass} {...props}>
+              {children}
+            </code>
+          );
+        }
+        return (
+          <code
+            dir="ltr"
+            style={{ unicodeBidi: 'isolate' }}
+            className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 font-mono text-xs sm:text-sm"
+            {...props}
+          >
+            {children}
+          </code>
+        );
+      },
+      span: ({
+        className: spanClass,
+        style,
+        children,
+        ...props
+      }: React.ComponentPropsWithoutRef<'span'>) => {
+        const tokens = typeof spanClass === 'string' ? spanClass.split(/\s+/) : [];
+        const isKatex = tokens.includes('katex') || tokens.includes('katex-display');
+        if (isKatex) {
+          return (
+            <span
+              {...props}
+              dir="ltr"
+              className={spanClass}
+              style={{ ...style, direction: 'ltr', unicodeBidi: 'isolate' }}
+            >
+              {children}
+            </span>
+          );
+        }
+        return (
+          <span className={spanClass} style={style} {...props}>
+            {children}
+          </span>
+        );
+      },
+      div: ({
+        className: divClass,
+        style,
+        children,
+        ...props
+      }: React.ComponentPropsWithoutRef<'div'>) => {
+        const tokens = typeof divClass === 'string' ? divClass.split(/\s+/) : [];
+        const isKatex = tokens.includes('katex') || tokens.includes('katex-display');
+        if (isKatex) {
+          return (
+            <div
+              {...props}
+              dir="ltr"
+              className={divClass}
+              style={{ ...style, direction: 'ltr', unicodeBidi: 'isolate' }}
+            >
+              {children}
+            </div>
+          );
+        }
+        return (
+          <div className={divClass} style={style} {...props}>
+            {children}
+          </div>
+        );
+      },
+    }),
+    []
+  );
+
+  return (
+    <div
+      dir={dir}
+      className={
+        variant === 'front'
+          ? 'flashcard-math-content my-6 text-center text-lg sm:text-2xl font-extrabold leading-relaxed text-slate-900 dark:text-white'
+          : 'flashcard-math-content my-5 text-center text-base sm:text-xl font-semibold leading-relaxed text-slate-900 dark:text-slate-100'
+      }
+    >
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
+        components={markdownComponents}
+      >
+        {normalizedMarkdown}
+      </ReactMarkdown>
+    </div>
+  );
+};
 
 export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigate }) => {
   const languageSchoolMode = state.settings.languageSchoolMode ?? true;
@@ -366,9 +502,12 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
     return '__all_active__';
   }, [selectedSourceIds]);
 
-  const activeDeckStrictArabic = activeDeck
-    ? isStrictArabicSubject(activeDeck.subjectName, activeDeck.subjectId)
+  const activeDeckIsForeignLanguage = activeDeck
+    ? activeDeck.subjectId === 'english' ||
+      activeDeck.subjectId === 'german' ||
+      /إنجليز|ألمان|فرنس|english|german|french/i.test(activeDeck.subjectName)
     : false;
+  const activeDeckDir: 'rtl' | 'auto' = activeDeckIsForeignLanguage ? 'auto' : 'rtl';
 
   return (
     <div className="space-y-6">
@@ -728,13 +867,20 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
             <div className="space-y-5">
               {/* 3D Flip Card Stage */}
               <div className="flashcard-perspective max-w-3xl mx-auto">
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   data-testid="flashcard-flip-button"
                   onClick={() => setIsFlipped((prev) => !prev)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      setIsFlipped((prev) => !prev);
+                    }
+                  }}
                   aria-pressed={isFlipped}
                   aria-label={isFlipped ? 'العودة لوجه السؤال' : 'اقلب البطاقة لعرض الإجابة'}
-                  className="w-full min-h-[270px] sm:min-h-[310px] text-right focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-2xl block"
+                  className="w-full min-h-[270px] sm:min-h-[310px] text-right cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-2xl block"
                 >
                   <div className={`flashcard-inner min-h-[270px] sm:min-h-[310px] ${isFlipped ? 'is-flipped' : ''}`}>
                     {/* Front Face */}
@@ -746,12 +892,11 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
                         <span>{MASTERY_LABELS_AR[currentCard.mastery]}</span>
                       </div>
 
-                      <div
-                        dir={activeDeckStrictArabic ? 'rtl' : 'auto'}
-                        className="my-6 text-center text-lg sm:text-2xl font-extrabold leading-relaxed text-slate-900 dark:text-white"
-                      >
-                        {currentCard.front}
-                      </div>
+                      <FlashcardMathText
+                        text={currentCard.front}
+                        variant="front"
+                        dir={activeDeckDir}
+                      />
 
                       <div className="text-center text-xs text-slate-500 dark:text-slate-400">
                         اضغط على البطاقة أو زر المسافة لعرض الإجابة
@@ -767,19 +912,18 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
                         <span>{MASTERY_LABELS_AR[currentCard.mastery]}</span>
                       </div>
 
-                      <div
-                        dir={activeDeckStrictArabic ? 'rtl' : 'auto'}
-                        className="my-5 text-center text-base sm:text-xl font-semibold leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap"
-                      >
-                        {currentCard.back}
-                      </div>
+                      <FlashcardMathText
+                        text={currentCard.back}
+                        variant="back"
+                        dir={activeDeckDir}
+                      />
 
                       <div className="text-center text-xs text-slate-500 dark:text-slate-400">
                         قيّم حفظك من الأزرار بالأسفل (1 صعب · 2 متوسط · 3 سهل)
                       </div>
                     </div>
                   </div>
-                </button>
+                </div>
               </div>
 
               {/* Flip Helper + 3 Mastery Rating Buttons */}
