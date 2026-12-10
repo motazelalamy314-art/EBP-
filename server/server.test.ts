@@ -86,6 +86,13 @@ test('All /api/* routes return application/json before HTML fallback and unknown
     });
     assert.equal(ytBadUrl.status, 400);
     assert.match(ytBadUrl.headers.get('content-type') || '', /application\/json/i);
+    const ytBadUrlJson = (await ytBadUrl.json()) as {
+      ok?: boolean;
+      error?: string;
+      details?: string;
+    };
+    assert.equal(ytBadUrlJson.ok, false);
+    assert.ok(ytBadUrlJson.details && ytBadUrlJson.details === ytBadUrlJson.error);
 
     const ytMissingKey = await fetch(`${baseUrl}/api/youtube-transcript`, {
       method: 'POST',
@@ -96,9 +103,14 @@ test('All /api/* routes return application/json before HTML fallback and unknown
     assert.match(ytMissingKey.headers.get('content-type') || '', /application\/json/i);
     if (ytMissingKey.status !== 200) {
       assert.equal(ytMissingKey.status, 503);
-      const ytMissingKeyJson = (await ytMissingKey.json()) as { ok?: boolean; error?: string };
+      const ytMissingKeyJson = (await ytMissingKey.json()) as {
+        ok?: boolean;
+        error?: string;
+        details?: string;
+      };
       assert.equal(ytMissingKeyJson.ok, false);
       assert.ok(ytMissingKeyJson.error?.includes('GEMINI_API_KEY'));
+      assert.ok(ytMissingKeyJson.details?.includes('GEMINI_API_KEY'));
     }
 
     const ytWrongMethod = await fetch(`${baseUrl}/api/youtube-transcript`);

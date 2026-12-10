@@ -356,14 +356,19 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       const status = err instanceof YouTubeTranscriptError ? err.status : 500;
       const captionsDisabled =
         err instanceof YouTubeTranscriptError ? err.captionsDisabled : false;
-      const message =
+      const rawDetails =
         err instanceof Error && err.message
-          ? err.message
-          : 'تعذر استخراج شرح الفيديو. تأكد من أن الرابط عام وصالح أو ارفع ملف PDF / ملخص الدرس.';
+          ? err.message.trim()
+          : String(err || 'خطأ غير متوقع أثناء استخراج شرح الفيديو.');
+      console.error('[youtube-transcript] extraction failed:', {
+        status,
+        details: rawDetails,
+      });
       res.status(status).json({
         ok: false,
         captionsDisabled,
-        error: message,
+        error: rawDetails,
+        details: rawDetails,
       });
     }
   };

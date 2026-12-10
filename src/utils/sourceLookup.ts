@@ -136,11 +136,14 @@ export async function fetchYouTubeTranscriptFromApi(
   }
 
   const rawText = await resp.text();
-  let data: (Partial<YouTubeTranscriptLookupResult> & { error?: string }) | null = null;
+  let data:
+    | (Partial<YouTubeTranscriptLookupResult> & { error?: string; details?: string })
+    | null = null;
   if (rawText.trim()) {
     try {
       data = JSON.parse(rawText) as Partial<YouTubeTranscriptLookupResult> & {
         error?: string;
+        details?: string;
       };
     } catch {
       data = null;
@@ -148,12 +151,29 @@ export async function fetchYouTubeTranscriptFromApi(
   }
 
   if (!resp.ok) {
-    throw new Error(data?.error?.trim() || YOUTUBE_EXTRACTION_ERROR);
+    const errMsg = data?.error?.trim();
+    const detailsMsg = data?.details?.trim();
+    if (errMsg && detailsMsg && !errMsg.includes(detailsMsg)) {
+      throw new Error(`${errMsg} — ${detailsMsg}`);
+    }
+    if (detailsMsg || errMsg) {
+      throw new Error(detailsMsg || errMsg);
+    }
+    const rawSnippet = rawText.trim().slice(0, 240);
+    throw new Error(
+      rawSnippet
+        ? `فشل استخراج الفيديو من الخادم (HTTP ${resp.status}): ${rawSnippet}`
+        : `فشل استخراج الفيديو من الخادم (HTTP ${resp.status}).`
+    );
   }
 
   const content = (data?.content || '').trim();
   if (!content || isBareUrlOnlySourceContent(content)) {
-    throw new Error(data?.error?.trim() || YOUTUBE_EXTRACTION_ERROR);
+    throw new Error(
+      data?.details?.trim() ||
+        data?.error?.trim() ||
+        'لم يرجع الخادم نصاً مفرغاً للفيديو.'
+    );
   }
 
   return {

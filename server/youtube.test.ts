@@ -330,7 +330,7 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
     contents: [
       {
         parts: [
-          { file_data: { file_uri: ytUrl } },
+          { fileData: { fileUri: ytUrl } },
           { text: YOUTUBE_EXTRACT_PROMPT },
         ],
       },
@@ -406,7 +406,7 @@ test('extractYouTubeFree falls back to direct Google Gemini API with file_data.f
     contents: [
       {
         parts: [
-          { file_data: { file_uri: ytUrl } },
+          { fileData: { fileUri: ytUrl } },
           { text: YOUTUBE_EXTRACT_PROMPT },
         ],
       },
@@ -1055,4 +1055,113 @@ test('buildYoutubeChunkOffsets & Gemini 60-minute videoMetadata chunking handles
   assert.equal(fallbackRes.chunksCount, 2);
   assert.ok(fallbackRes.content.includes('[الجزء 1]\nتفريغ المقطع 1'));
   assert.ok(fallbackRes.content.includes('[الجزء 2]\nتفريغ المقطع 2'));
+});
+
+test('fetchYouTubePlayerMetadata tries IOS (19.29.1) then ANDROID (20.10.38) InnerTube clients and short Gemini calls omit videoMetadata completely', async () => {
+  const playerClientsSeen: Array<{ clientName?: string; clientVersion?: string }> = [];
+
+  const iosThenAndroidFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('youtubei/v1/player')) {
+      const parsed = JSON.parse(String(init?.body)) as {
+        context?: { client?: { clientName?: string; clientVersion?: string } };
+      };
+      const client = parsed.context?.client || {};
+      playerClientsSeen.push({
+        clientName: client.clientName,
+        clientVersion: client.clientVersion,
+      });
+      if (client.clientName === 'IOS') {
+        // Simulate IOS returning empty captions so ANDROID is tried next
+        return new Response(
+          JSON.stringify({
+            videoDetails: { title: 'درس حساب المثلثات', lengthSeconds: '1200' },
+            captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          videoDetails: { title: 'درس حساب المثلثات', lengthSeconds: '1200' },
+          captions: {
+            playerCaptionsTracklistRenderer: {
+              captionTracks: [
+                {
+                  baseUrl: 'https://www.youtube.com/api/timedtext?v=IosAnd12345&lang=ar',
+                  languageCode: 'ar',
+                  vssId: '.ar',
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('timedtext?v=IosAnd12345&lang=ar&fmt=json3')) {
+      return new Response(
+        JSON.stringify({
+          events: [{ segs: [{ utf8: 'قانون الجيب وجيب التمام في حساب المثلثات.' }] }],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const captionRes = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=IosAnd12345',
+    geminiApiKey: 'AIzaUnused',
+    fetchFn: iosThenAndroidFetch,
+  });
+
+  assert.deepEqual(playerClientsSeen, [
+    { clientName: 'IOS', clientVersion: '19.29.1' },
+    { clientName: 'ANDROID', clientVersion: '20.10.38' },
+  ]);
+  assert.equal(captionRes.source, 'youtube-captions');
+  assert.ok(captionRes.transcript.includes('قانون الجيب وجيب التمام'));
+
+  // Under 90 min (1800s): Gemini payload omits videoMetadata completely and puts fileUri directly in fileData
+  let capturedPart0: Record<string, unknown> | null = null;
+  const shortVideoFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(
+        JSON.stringify({
+          videoDetails: { title: 'درس قصير بدون ترجمة', lengthSeconds: '1800' },
+          captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/watch?')) {
+      return new Response('<html></html>', { status: 200 });
+    }
+    if (u.startsWith(GEMINI_API_BASE)) {
+      const parsed = JSON.parse(String(init?.body)) as {
+        contents?: Array<{ parts?: Array<Record<string, unknown>> }>;
+      };
+      capturedPart0 = parsed.contents?.[0]?.parts?.[0] || null;
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'تفريغ الدرس القصير بنجاح.' }] } }],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=ShortVid123',
+    geminiApiKey: 'AIzaShortKey',
+    fetchFn: shortVideoFetch,
+  });
+
+  assert.deepEqual(capturedPart0, {
+    fileData: { fileUri: 'https://www.youtube.com/watch?v=ShortVid123' },
+  });
+  assert.equal('videoMetadata' in (capturedPart0 || {}), false);
 });

@@ -848,10 +848,10 @@ function parseGeminiUpstreamErrorMessage(rawBody: string, status: number): strin
         ? parsed.error.message.trim()
         : '';
     if (status === 401 || status === 403) {
-      return `مفتاح GEMINI_API_KEY غير صالح أو غير مفعّل (${status}). تأكد من إعداد مفتاح Google AI Studio الصحيح في متغيرات البيئة (Secrets).`;
+      return `Gemini API (${status}): ${msg || 'مفتاح GEMINI_API_KEY غير صالح أو غير مفعّل في Secrets.'}`;
     }
     if (status === 429) {
-      return 'تم تجاوز الحد المجاني المسموح حالياً لـ Google Gemini API (429). حاول مرة أخرى بعد لحظات أو ارفع ملخص PDF.';
+      return `Gemini API (429): ${msg || 'تم تجاوز حد الطلبات المسموح حالياً. حاول مرة أخرى بعد لحظات.'}`;
     }
     if (msg) {
       return `Gemini API (${status}): ${msg}`;
@@ -859,7 +859,10 @@ function parseGeminiUpstreamErrorMessage(rawBody: string, status: number): strin
   } catch {
     // Non-JSON error body
   }
-  return `تعذر تحليل الفيديو عبر Google Gemini API (HTTP ${status}).`;
+  const snippet = (rawBody || '').trim().slice(0, 220);
+  return snippet
+    ? `Gemini API (HTTP ${status}): ${snippet}`
+    : `تعذر تحليل الفيديو عبر Google Gemini API (HTTP ${status}).`;
 }
 
 function inferTitleFromNotes(notes: string): string {
@@ -996,11 +999,15 @@ export async function extractYouTubeVideoWithGemini(params: {
       const isAbort =
         fetchErr instanceof Error &&
         (fetchErr.name === 'AbortError' || /abort/i.test(fetchErr.message));
+      const rawReason =
+        fetchErr instanceof Error && fetchErr.message
+          ? fetchErr.message
+          : String(fetchErr || '');
       throw new YouTubeTranscriptError(
         isAbort ? 504 : 502,
         isAbort
-          ? 'استغرق تفريغ الفيديو وقتاً طويلاً عبر Google Gemini API. جرب رابط فيديو أقصر أو ارفع ملخص الدرس بصيغة PDF.'
-          : 'تعذر الاتصال بخادم Google Gemini API لتفريغ الفيديو. تأكد من الاتصال وحاول مرة أخرى.'
+          ? 'استغرق تفريغ الفيديو وقتاً طويلاً عبر Google Gemini API (Timeout). جرب فيديو أقصر أو ارفع ملخص الدرس بصيغة PDF.'
+          : `تعذر الاتصال بخادم Google Gemini API: ${rawReason || 'خطأ في الشبكة'}`
       );
     }
 
@@ -1194,8 +1201,8 @@ export async function extractYouTubeVideoWithGemini(params: {
         {
           parts: [
             {
-              file_data: {
-                file_uri: canonicalUrl,
+              fileData: {
+                fileUri: canonicalUrl,
               },
             },
             {
@@ -1283,35 +1290,32 @@ export async function fetchYouTubePlayerMetadata(params: {
   let lengthSeconds: number | undefined;
   let captionTracks: YouTubeCaptionTrack[] = [];
 
-  // Tier 1A: Fast YouTube Innertube ANDROID player metadata (hl=ar, gl=EG)
-  try {
-    const androidResp = await fetchWithTimeout(
-      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': BROWSER_USER_AGENT,
-          'Accept-Language': 'ar,en;q=0.9',
-        },
-        body: JSON.stringify({
-          context: {
-            client: {
-              clientName: 'ANDROID',
-              clientVersion: '20.10.38',
-              hl: 'ar',
-              gl: 'EG',
-            },
+  const tryInnerTubeClient = async (
+    client: Record<string, unknown>,
+    userAgent: string
+  ) => {
+    try {
+      const resp = await fetchWithTimeout(
+        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': userAgent,
+            'Accept-Language': 'ar,en;q=0.9',
           },
-          videoId: params.videoId,
-        }),
-      },
-      fetchImpl,
-      10_000
-    );
+          body: JSON.stringify({
+            context: { client },
+            videoId: params.videoId,
+          }),
+        },
+        fetchImpl,
+        10_000
+      );
 
-    if (androidResp.ok) {
-      const data = (await androidResp.json()) as {
+      if (!resp.ok) return;
+
+      const data = (await resp.json()) as {
         videoDetails?: {
           title?: string;
           shortDescription?: string;
@@ -1323,23 +1327,52 @@ export async function fetchYouTubePlayerMetadata(params: {
           };
         };
       };
-      if (typeof data?.videoDetails?.title === 'string' && data.videoDetails.title.trim()) {
+      if (!title && typeof data?.videoDetails?.title === 'string' && data.videoDetails.title.trim()) {
         title = data.videoDetails.title.trim();
       }
       if (
+        !description &&
         typeof data?.videoDetails?.shortDescription === 'string' &&
         data.videoDetails.shortDescription.trim()
       ) {
         description = data.videoDetails.shortDescription.trim();
       }
-      lengthSeconds = parseYouTubeDurationSeconds(data?.videoDetails?.lengthSeconds);
+      if (!lengthSeconds) {
+        lengthSeconds = parseYouTubeDurationSeconds(data?.videoDetails?.lengthSeconds);
+      }
       const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-      if (Array.isArray(tracks) && tracks.length > 0) {
+      if (captionTracks.length === 0 && Array.isArray(tracks) && tracks.length > 0) {
         captionTracks = tracks;
       }
+    } catch {
+      // Continue to next InnerTube/watch fallback
     }
-  } catch {
-    // Continue to watch page ytInitialPlayerResponse fallback
+  };
+
+  // Tier 1A: Mobile InnerTube IOS client (reliable captionTracks even from cloud IPs)
+  await tryInnerTubeClient(
+    {
+      clientName: 'IOS',
+      clientVersion: '19.29.1',
+      deviceMake: 'Apple',
+      deviceModel: 'iPhone16,2',
+      hl: 'ar',
+      gl: 'EG',
+    },
+    'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)'
+  );
+
+  // Tier 1B: Mobile InnerTube ANDROID client fallback if IOS lacked captionTracks or duration
+  if (captionTracks.length === 0 || !lengthSeconds) {
+    await tryInnerTubeClient(
+      {
+        clientName: 'ANDROID',
+        clientVersion: '20.10.38',
+        hl: 'ar',
+        gl: 'EG',
+      },
+      'com.google.android.youtube/20.10.38 (Linux; U; Android 14)'
+    );
   }
 
   // Tier 1B: Watch page ytInitialPlayerResponse fallback if ANDROID lacked captionTracks or duration

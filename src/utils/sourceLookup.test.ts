@@ -348,6 +348,34 @@ test('fetchYouTubeTranscriptFromApi uses extended timeout (>= 480s) for long chu
   assert.equal(result.lengthSeconds, 14400);
   assert.equal(result.chunksCount, 4);
   assert.ok(result.content.includes('[الجزء 4]'));
+
+  const detailFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: false,
+        error: 'فشل التحليل',
+        details: 'Gemini API (400): Invalid JSON payload received at file_data',
+      }),
+      { status: 400 }
+    )) as typeof fetch;
+
+  await assert.rejects(
+    () => fetchYouTubeTranscriptFromApi('https://www.youtube.com/watch?v=LongVid1234', detailFetch),
+    (err: unknown) =>
+      err instanceof Error &&
+      err.message.includes('Invalid JSON payload received at file_data')
+  );
+
+  const nonJsonFetch = (async () =>
+    new Response('Gateway Timeout from Upstream', { status: 504 })) as typeof fetch;
+
+  await assert.rejects(
+    () => fetchYouTubeTranscriptFromApi('https://www.youtube.com/watch?v=LongVid1234', nonJsonFetch),
+    (err: unknown) =>
+      err instanceof Error &&
+      err.message.includes('HTTP 504') &&
+      err.message.includes('Gateway Timeout from Upstream')
+  );
 });
 
 

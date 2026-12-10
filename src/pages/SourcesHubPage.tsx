@@ -399,8 +399,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         );
       } catch (err) {
         const msg =
-          err instanceof Error && err.message
-            ? err.message
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : typeof err === 'string' && err.trim()
+            ? err.trim()
             : YOUTUBE_EXTRACTION_ERROR;
         setErrorMsg(msg);
         setSourceContentError(msg);
@@ -510,8 +512,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         } catch (err) {
           failed += 1;
           const reason =
-            err instanceof Error && err.message
-              ? err.message
+            err instanceof Error && err.message.trim()
+              ? err.message.trim()
+              : typeof err === 'string' && err.trim()
+              ? err.trim()
               : YOUTUBE_EXTRACTION_ERROR;
           failures.push(`${video.title}: ${reason}`);
         }
@@ -602,8 +606,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       );
     } catch (err) {
       const msg =
-        err instanceof Error && err.message
-          ? err.message
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : typeof err === 'string' && err.trim()
+          ? err.trim()
           : YOUTUBE_EXTRACTION_ERROR;
       setErrorMsg(msg);
       setSourceContentError(msg);
@@ -880,8 +886,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             shouldAutoRunWebPipeline = true;
           } catch (err) {
             const msg =
-              err instanceof Error && err.message
-                ? err.message
+              err instanceof Error && err.message.trim()
+                ? err.message.trim()
+                : typeof err === 'string' && err.trim()
+                ? err.trim()
                 : YOUTUBE_EXTRACTION_ERROR;
             setSourceContentError(msg);
             setErrorMsg(msg);
