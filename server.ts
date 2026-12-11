@@ -323,19 +323,65 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
   const handleYouTubeTranscript = async (req: Request, res: Response) => {
     try {
       if (typeof req.setTimeout === 'function') {
-        req.setTimeout(600_000);
+        req.setTimeout(120_000);
       }
       if (typeof res.setTimeout === 'function') {
-        res.setTimeout(600_000);
+        res.setTimeout(120_000);
       }
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
         url?: unknown;
+        startSec?: unknown;
+        endSec?: unknown;
+        titleHint?: unknown;
+        durationSeconds?: unknown;
       };
+      const startSec =
+        typeof body.startSec === 'number' && Number.isFinite(body.startSec)
+          ? Math.max(0, Math.floor(body.startSec))
+          : undefined;
+      const endSec =
+        typeof body.endSec === 'number' && Number.isFinite(body.endSec)
+          ? Math.max(0, Math.floor(body.endSec))
+          : undefined;
+      const titleHint =
+        typeof body.titleHint === 'string' && body.titleHint.trim()
+          ? body.titleHint.trim()
+          : undefined;
+      const durationSeconds =
+        typeof body.durationSeconds === 'number' &&
+        Number.isFinite(body.durationSeconds) &&
+        body.durationSeconds > 0
+          ? Math.round(body.durationSeconds)
+          : undefined;
+
       const result = await extractYouTubeTranscriptTwoTier({
         url: body.url,
         geminiApiKey: resolveGeminiApiKey(),
+        supadataApiKey: (process.env.SUPADATA_API_KEY || '').trim(),
+        socialfetchApiKey: (process.env.SOCIALFETCH_API_KEY || '').trim(),
+        startSec,
+        endSec,
+        titleHint,
+        durationSeconds,
+        singleChunkMode: true,
         prompt: YOUTUBE_EXTRACT_PROMPT,
       });
+
+      const nonEmptyTranscript = (result.transcript || '').trim();
+      const nonEmptyContent = (result.content || '').trim();
+      if (!nonEmptyTranscript || !nonEmptyContent) {
+        const emptyMsg =
+          'YouTube blocked server captions and GEMINI_API_KEY returned empty output.';
+        res.status(502).json({
+          ok: false,
+          captionsDisabled: true,
+          error: emptyMsg,
+          details: emptyMsg,
+        });
+        return;
+      }
+
+      const resolvedDuration = result.durationSeconds ?? result.lengthSeconds;
       res.json({
         ok: true,
         title: result.title,
@@ -345,7 +391,11 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         url: result.url,
         videoId: result.videoId,
         languageCode: result.languageCode,
-        lengthSeconds: result.lengthSeconds,
+        durationSeconds: resolvedDuration,
+        lengthSeconds: resolvedDuration,
+        hasMoreChunks: Boolean(result.hasMoreChunks),
+        chunkStartSec: result.chunkStartSec,
+        chunkEndSec: result.chunkEndSec,
         chunksCount: result.chunksCount,
         model: result.model,
         provider: result.provider,
@@ -356,6 +406,8 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       const status = err instanceof YouTubeTranscriptError ? err.status : 500;
       const captionsDisabled =
         err instanceof YouTubeTranscriptError ? err.captionsDisabled : false;
+      const retryDelayMs =
+        err instanceof YouTubeTranscriptError ? err.retryDelayMs : undefined;
       const rawDetails =
         err instanceof Error && err.message
           ? err.message.trim()
@@ -367,6 +419,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       res.status(status).json({
         ok: false,
         captionsDisabled,
+        retryDelayMs,
         error: rawDetails,
         details: rawDetails,
       });

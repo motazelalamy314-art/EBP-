@@ -917,15 +917,14 @@ test('extractYouTubeTranscriptTwoTier Tier-1 falls back from ANDROID to watch yt
   assert.ok(res.transcript.includes('Upstream B2 complete revision'));
 });
 
-test('buildYoutubeChunkOffsets & Gemini 60-minute videoMetadata chunking handles 4+ hour videos and 400 token-limit fallback cleanly', async () => {
-  assert.deepEqual(buildYoutubeChunkOffsets(14400), [
-    { chunkIndex: 1, startSec: 0, endSec: 3600 },
-    { chunkIndex: 2, startSec: 3600, endSec: 7200 },
-    { chunkIndex: 3, startSec: 7200, endSec: 10800 },
-    { chunkIndex: 4, startSec: 10800, endSec: 14400 },
-  ]);
-  assert.equal(buildYoutubeChunkOffsets(25000).length, 5);
-  assert.equal(buildYoutubeChunkOffsets(undefined).length, 5);
+test('buildYoutubeChunkOffsets & Gemini 25-minute (1500s) videoMetadata chunking handles 4+ hour videos, 65s backoff, and 400/429 fallback cleanly', async () => {
+  const chunks4h = buildYoutubeChunkOffsets(14400);
+  assert.equal(chunks4h.length, 10);
+  assert.deepEqual(chunks4h[0], { chunkIndex: 1, startSec: 0, endSec: 1500 });
+  assert.deepEqual(chunks4h[1], { chunkIndex: 2, startSec: 1500, endSec: 3000 });
+  assert.deepEqual(chunks4h[9], { chunkIndex: 10, startSec: 13500, endSec: 14400 });
+  assert.equal(buildYoutubeChunkOffsets(25000).length, 12);
+  assert.equal(buildYoutubeChunkOffsets(undefined).length, 12);
 
   assert.equal(
     isGeminiTokenLimitError(
@@ -936,9 +935,19 @@ test('buildYoutubeChunkOffsets & Gemini 60-minute videoMetadata chunking handles
     ),
     true
   );
+  assert.equal(
+    isGeminiTokenLimitError(
+      new YouTubeTranscriptError(
+        429,
+        'Gemini API (429): Quota exceeded for quota metric generate_content_free_tier_input_token_count, limit: 250000'
+      )
+    ),
+    true
+  );
 
-  // Case A: Proactive 4-hour (14400s) chunking when lengthSeconds > 5400 and no captions exist
+  // Case A: Proactive 4-hour (14400s) chunking when lengthSeconds > 1800 and no captions exist
   const chunkRequests: Array<{ startOffset?: string; endOffset?: string; fileUri?: string }> = [];
+  const recordedSleeps: number[] = [];
   const proactiveFetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const u = String(url);
     if (u.includes('youtubei/v1/player')) {
@@ -981,7 +990,7 @@ test('buildYoutubeChunkOffsets & Gemini 60-minute videoMetadata chunking handles
           candidates: [
             {
               content: {
-                parts: [{ text: `محتوى الساعة رقم ${idx} بالتفصيل الكامل.` }],
+                parts: [{ text: `محتوى الجزء رقم ${idx} بالتفصيل الكامل.` }],
               },
             },
           ],
@@ -995,24 +1004,35 @@ test('buildYoutubeChunkOffsets & Gemini 60-minute videoMetadata chunking handles
   const res4h = await extractYouTubeTranscriptTwoTier({
     url: 'https://www.youtube.com/watch?v=LongVid1234',
     geminiApiKey: 'AIzaLong4HoursKey',
+    supadataApiKey: '',
+    socialfetchApiKey: '',
     fetchFn: proactiveFetch,
+    sleepFn: async (ms) => {
+      recordedSleeps.push(ms);
+    },
   });
 
-  assert.equal(chunkRequests.length, 4);
-  assert.deepEqual(chunkRequests, [
-    { fileUri: 'https://www.youtube.com/watch?v=LongVid1234', startOffset: '0s', endOffset: '3600s' },
-    { fileUri: 'https://www.youtube.com/watch?v=LongVid1234', startOffset: '3600s', endOffset: '7200s' },
-    { fileUri: 'https://www.youtube.com/watch?v=LongVid1234', startOffset: '7200s', endOffset: '10800s' },
-    { fileUri: 'https://www.youtube.com/watch?v=LongVid1234', startOffset: '10800s', endOffset: '14400s' },
-  ]);
-  assert.equal(res4h.chunksCount, 4);
+  assert.equal(chunkRequests.length, 10);
+  assert.deepEqual(chunkRequests[0], {
+    fileUri: 'https://www.youtube.com/watch?v=LongVid1234',
+    startOffset: '0s',
+    endOffset: '1500s',
+  });
+  assert.deepEqual(chunkRequests[9], {
+    fileUri: 'https://www.youtube.com/watch?v=LongVid1234',
+    startOffset: '13500s',
+    endOffset: '14400s',
+  });
+  assert.deepEqual(recordedSleeps, Array(9).fill(65_000));
+  assert.equal(res4h.chunksCount, 10);
   assert.equal(res4h.lengthSeconds, 14400);
   assert.ok(res4h.content.includes('[الجزء 1]'));
-  assert.ok(res4h.content.includes('[الجزء 4]'));
+  assert.ok(res4h.content.includes('[الجزء 10]'));
 
-  // Case B: Automatic fallback when single-call returns 400 token-limit error and duration was unknown
+  // Case B: Automatic fallback when single-call returns 429 250K TPM limit with retryDelay, waiting exact delay then chunking into 25-min parts
   let calls = 0;
-  const fallback400Fetch = (async (url: string | URL | Request) => {
+  const fallbackSleeps: number[] = [];
+  const fallback429Fetch = (async (url: string | URL | Request) => {
     const u = String(url);
     if (u.startsWith(GEMINI_API_BASE)) {
       calls += 1;
@@ -1020,10 +1040,17 @@ test('buildYoutubeChunkOffsets & Gemini 60-minute videoMetadata chunking handles
         return new Response(
           JSON.stringify({
             error: {
-              message: 'The input token count exceeds the maximum number of tokens allowed (1048576).',
+              message:
+                'Quota exceeded for quota metric generate_content_free_tier_input_token_count, limit: 250000. Please retry in 41s.',
+              details: [
+                {
+                  '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+                  retryDelay: '41s',
+                },
+              ],
             },
           }),
-          { status: 400 }
+          { status: 429 }
         );
       }
       if (calls === 2 || calls === 3) {
@@ -1046,13 +1073,17 @@ test('buildYoutubeChunkOffsets & Gemini 60-minute videoMetadata chunking handles
   }) as typeof fetch;
 
   const fallbackRes = await extractYouTubeVideoWithGemini({
-    apiKey: 'AIzaFallback400Key',
+    apiKey: 'AIzaFallback429Key',
     youtubeUrl: 'https://www.youtube.com/watch?v=UnknownLen1',
     title: 'محاضرة طويلة بدون مدة',
-    fetchFn: fallback400Fetch,
+    fetchFn: fallback429Fetch,
+    sleepFn: async (ms) => {
+      fallbackSleeps.push(ms);
+    },
   });
 
   assert.equal(fallbackRes.chunksCount, 2);
+  assert.deepEqual(fallbackSleeps, [42_500, 65_000, 65_000]);
   assert.ok(fallbackRes.content.includes('[الجزء 1]\nتفريغ المقطع 1'));
   assert.ok(fallbackRes.content.includes('[الجزء 2]\nتفريغ المقطع 2'));
 });
@@ -1165,3 +1196,289 @@ test('fetchYouTubePlayerMetadata tries IOS (19.29.1) then ANDROID (20.10.38) Inn
   });
   assert.equal('videoMetadata' in (capturedPart0 || {}), false);
 });
+
+test('extractYouTubeTranscriptTwoTier uses optional Supadata / SocialFetch APIs before calling Gemini', async () => {
+  let geminiCalled = false;
+  let supadataHeader = '';
+
+  const supadataFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.startsWith(GEMINI_API_BASE)) {
+      geminiCalled = true;
+      return new Response('', { status: 500 });
+    }
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(
+        JSON.stringify({
+          videoDetails: { title: 'مراجعة تاريخ شاملة 4 ساعات', lengthSeconds: '14400' },
+          captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/watch?')) {
+      return new Response('<html></html>', { status: 200 });
+    }
+    if (u.startsWith('https://api.supadata.ai/v1/transcript')) {
+      const headers = (init?.headers || {}) as Record<string, string>;
+      supadataHeader = headers['x-api-key'] || '';
+      return new Response(
+        JSON.stringify({
+          content: 'النص الكامل لمراجعة التاريخ المستخرج عبر Supadata API بسرعة فائقة.',
+          lang: 'ar',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const supaRes = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=SupaVid1234',
+    geminiApiKey: 'AIzaShouldSkip',
+    supadataApiKey: 'supa_test_key_123',
+    fetchFn: supadataFetch,
+  });
+
+  assert.equal(geminiCalled, false);
+  assert.equal(supadataHeader, 'supa_test_key_123');
+  assert.equal(supaRes.source, 'supadata');
+  assert.equal(supaRes.provider, 'Supadata API');
+  assert.ok(supaRes.transcript.includes('Supadata API'));
+
+  // Supadata array content: [{ text }]
+  const supadataArrayFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(
+        JSON.stringify({
+          videoDetails: { title: 'درس كيمياء عضوية', lengthSeconds: '7200' },
+          captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/watch?')) return new Response('<html></html>', { status: 200 });
+    if (u.startsWith('https://api.supadata.ai/v1/transcript')) {
+      return new Response(
+        JSON.stringify({
+          content: [
+            { text: 'مقدمة الهيدروكربونات' },
+            { text: 'الألكانات والألكينات' },
+          ],
+          lang: 'ar',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const supaArrayRes = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=SupaArr1234',
+    supadataApiKey: 'supa_arr_key',
+    fetchFn: supadataArrayFetch,
+  });
+  assert.equal(supaArrayRes.source, 'supadata');
+  assert.ok(supaArrayRes.transcript.includes('مقدمة الهيدروكربونات'));
+  assert.ok(supaArrayRes.transcript.includes('الألكانات والألكينات'));
+
+  // Falls through cleanly to SocialFetch (nested data.transcript.plainText + segments)
+  let socialGeminiCalled = false;
+  const socialFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.startsWith(GEMINI_API_BASE)) {
+      socialGeminiCalled = true;
+      return new Response('', { status: 500 });
+    }
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(
+        JSON.stringify({
+          videoDetails: { title: 'English Grammar Marathon', lengthSeconds: '15000' },
+          captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/watch?')) {
+      return new Response('<html></html>', { status: 200 });
+    }
+    if (u.startsWith('https://api.socialfetch.dev/v1/youtube/videos/transcript')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            transcript: {
+              plainText: 'Complete Upstream B2 grammar and vocabulary marathon transcript.',
+              language: 'en',
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const socialRes = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=SocialVid12',
+    geminiApiKey: 'AIzaShouldSkip',
+    socialfetchApiKey: 'social_test_key_456',
+    fetchFn: socialFetch,
+  });
+
+  assert.equal(socialGeminiCalled, false);
+  assert.equal(socialRes.source, 'socialfetch');
+  assert.equal(socialRes.languageCode, 'en');
+  assert.ok(socialRes.transcript.includes('Upstream B2 grammar'));
+
+  // SocialFetch segments fallback
+  const socialSegmentsFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(
+        JSON.stringify({
+          videoDetails: { title: 'Physics Revision', lengthSeconds: '5000' },
+          captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/watch?')) return new Response('<html></html>', { status: 200 });
+    if (u.startsWith('https://api.socialfetch.dev/v1/youtube/videos/transcript')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            transcript: {
+              segments: [{ text: 'First law of thermodynamics.' }, { text: 'Second law entropy.' }],
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const segRes = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=SocialSeg12',
+    socialfetchApiKey: 'social_seg_key',
+    fetchFn: socialSegmentsFetch,
+  });
+  assert.ok(segRes.transcript.includes('First law of thermodynamics.'));
+  assert.ok(segRes.transcript.includes('Second law entropy.'));
+});
+
+test('extractYouTubeTranscriptTwoTier never returns empty output and supports singleChunkMode + explicit startSec/endSec slices', async () => {
+  const emptyGeminiFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(
+        JSON.stringify({
+          videoDetails: { title: 'فيديو فارغ', lengthSeconds: '900' },
+          captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/watch?')) return new Response('<html></html>', { status: 200 });
+    if (u.startsWith(GEMINI_API_BASE)) {
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '   ' }] } }],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      extractYouTubeTranscriptTwoTier({
+        url: 'https://www.youtube.com/watch?v=EmptyOut123',
+        geminiApiKey: 'AIzaTestEmpty',
+        fetchFn: emptyGeminiFetch,
+      }),
+    (err: unknown) =>
+      err instanceof YouTubeTranscriptError &&
+      err.status === 502 &&
+      err.message.includes('GEMINI_API_KEY returned empty output')
+  );
+
+  // singleChunkMode on 4h video returns only 0..1500s immediately without sleeping, with hasMoreChunks: true
+  const recordedPayloads: Array<Record<string, unknown>> = [];
+  let sleepCalled = false;
+  const singleSliceFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('youtubei/v1/player')) {
+      return new Response(
+        JSON.stringify({
+          videoDetails: { title: 'مراجعة جبر 4 ساعات', lengthSeconds: '14400' },
+          captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/watch?')) return new Response('<html></html>', { status: 200 });
+    if (u.startsWith(GEMINI_API_BASE)) {
+      const body = JSON.parse(String(init?.body)) as {
+        contents?: Array<{ parts?: Array<Record<string, unknown>> }>;
+      };
+      const part0 = body.contents?.[0]?.parts?.[0] || {};
+      recordedPayloads.push(part0);
+      const vm = (part0.videoMetadata || {}) as { startOffset?: string; endOffset?: string };
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: `تفريغ الشريحة ${vm.startOffset} - ${vm.endOffset}` }],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const firstPass = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=Chunk4Hr123',
+    geminiApiKey: 'AIzaTestChunk',
+    singleChunkMode: true,
+    fetchFn: singleSliceFetch,
+    sleepFn: async () => {
+      sleepCalled = true;
+    },
+  });
+
+  assert.equal(sleepCalled, false);
+  assert.equal(recordedPayloads.length, 1);
+  assert.deepEqual(recordedPayloads[0], {
+    fileData: { fileUri: 'https://www.youtube.com/watch?v=Chunk4Hr123' },
+    videoMetadata: { startOffset: '0s', endOffset: '1500s' },
+  });
+  assert.equal(firstPass.hasMoreChunks, true);
+  assert.equal(firstPass.durationSeconds, 14400);
+  assert.equal(firstPass.chunkStartSec, 0);
+  assert.equal(firstPass.chunkEndSec, 1500);
+  assert.ok(firstPass.transcript.includes('0s - 1500s'));
+
+  // Subsequent explicit startSec/endSec slice
+  const secondPass = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=Chunk4Hr123',
+    geminiApiKey: 'AIzaTestChunk',
+    startSec: 1500,
+    endSec: 3000,
+    durationSeconds: 14400,
+    titleHint: 'مراجعة جبر 4 ساعات',
+    fetchFn: singleSliceFetch,
+  });
+
+  assert.equal(secondPass.hasMoreChunks, true);
+  assert.equal(secondPass.chunkStartSec, 1500);
+  assert.equal(secondPass.chunkEndSec, 3000);
+  assert.ok(secondPass.transcript.includes('1500s - 3000s'));
+});
+

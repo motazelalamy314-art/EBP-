@@ -23,20 +23,31 @@ export interface YouTubeTranscriptResult {
   url: string;
   videoId: string;
   languageCode: string;
+  durationSeconds?: number;
   lengthSeconds?: number;
   chunksCount?: number;
+  hasMoreChunks?: boolean;
+  chunkStartSec?: number;
+  chunkEndSec?: number;
   sourceType: 'youtube';
 }
 
 export class YouTubeTranscriptError extends Error {
   status: number;
   captionsDisabled: boolean;
+  retryDelayMs?: number;
 
-  constructor(status: number, message: string, captionsDisabled = false) {
+  constructor(
+    status: number,
+    message: string,
+    captionsDisabled = false,
+    retryDelayMs?: number
+  ) {
     super(message);
     this.name = 'YouTubeTranscriptError';
     this.status = status;
     this.captionsDisabled = captionsDisabled;
+    this.retryDelayMs = retryDelayMs;
   }
 }
 
@@ -865,6 +876,67 @@ function parseGeminiUpstreamErrorMessage(rawBody: string, status: number): strin
     : `تعذر تحليل الفيديو عبر Google Gemini API (HTTP ${status}).`;
 }
 
+function parseGeminiRetryDelayMs(rawBody: string): number | undefined {
+  const parseDelayString = (raw: string): number | undefined => {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const minSecMatch = trimmed.match(/^(\d+)m(\d+(?:\.\d+)?)s$/i);
+    if (minSecMatch) {
+      const secs = Number(minSecMatch[1]) * 60 + Number(minSecMatch[2]);
+      if (Number.isFinite(secs) && secs > 0) {
+        return Math.min(Math.max(Math.ceil(secs * 1000) + 1500, 5_000), 120_000);
+      }
+    }
+    const secMatch = trimmed.match(/^(\d+(?:\.\d+)?)s$/i);
+    if (secMatch) {
+      const secs = Number(secMatch[1]);
+      if (Number.isFinite(secs) && secs > 0) {
+        return Math.min(Math.max(Math.ceil(secs * 1000) + 1500, 5_000), 120_000);
+      }
+    }
+    return undefined;
+  };
+
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      error?: {
+        message?: string;
+        details?: Array<{ retryDelay?: unknown }>;
+      };
+    };
+    const details = parsed?.error?.details;
+    if (Array.isArray(details)) {
+      for (const detail of details) {
+        if (detail && typeof detail.retryDelay === 'string') {
+          const parsedMs = parseDelayString(detail.retryDelay);
+          if (parsedMs) return parsedMs;
+        }
+      }
+    }
+    const msg = parsed?.error?.message || '';
+    const msgMatch = msg.match(/retry\s+in\s+(\d+(?:\.\d+)?)\s*s/i);
+    if (msgMatch) {
+      const secs = Number(msgMatch[1]);
+      if (Number.isFinite(secs) && secs > 0) {
+        return Math.min(Math.max(Math.ceil(secs * 1000) + 1500, 5_000), 120_000);
+      }
+    }
+  } catch {
+    // Try regex directly on raw text
+  }
+
+  const rawMatch = (rawBody || '').match(
+    /(?:retryDelay["':\s]+|retry\s+in\s+)(\d+(?:\.\d+)?)\s*s/i
+  );
+  if (rawMatch) {
+    const secs = Number(rawMatch[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(Math.max(Math.ceil(secs * 1000) + 1500, 5_000), 120_000);
+    }
+  }
+  return undefined;
+}
+
 function inferTitleFromNotes(notes: string): string {
   const lines = notes
     .split(/\r?\n/)
@@ -873,9 +945,10 @@ function inferTitleFromNotes(notes: string): string {
   return lines[0] || 'شرح فيديو يوتيوب';
 }
 
-export const YOUTUBE_CHUNK_DURATION_SECONDS = 3600;
-export const YOUTUBE_PROACTIVE_CHUNK_THRESHOLD_SECONDS = 5400;
-export const MAX_YOUTUBE_GEMINI_CHUNKS = 5;
+export const YOUTUBE_CHUNK_DURATION_SECONDS = 1500;
+export const YOUTUBE_PROACTIVE_CHUNK_THRESHOLD_SECONDS = 1800;
+export const MAX_YOUTUBE_GEMINI_CHUNKS = 12;
+export const YOUTUBE_INTER_CHUNK_DELAY_MS = 65_000;
 
 export interface YoutubeVideoChunkRange {
   chunkIndex: number;
@@ -937,11 +1010,14 @@ export function buildYoutubeChunkOffsets(
 
 export function isGeminiTokenLimitError(err: unknown): boolean {
   if (!(err instanceof YouTubeTranscriptError)) return false;
-  if (err.status !== 400) return false;
-  return /exceeds the maximum number of tokens|maximum number of tokens allowed|input token count|1048576|token count|context length/i.test(
+  if (err.status !== 400 && err.status !== 429) return false;
+  return /exceeds the maximum number of tokens|maximum number of tokens allowed|input token count|1048576|250000|input_token_count|generate_content_free_tier_input_token_count|tokens per min|token count|context length/i.test(
     err.message
   );
 }
+
+const defaultSleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export async function extractYouTubeVideoWithGemini(params: {
   apiKey: string | undefined;
@@ -949,8 +1025,13 @@ export async function extractYouTubeVideoWithGemini(params: {
   title?: string;
   videoId?: string;
   lengthSeconds?: number;
+  startSec?: number;
+  endSec?: number;
+  singleChunkMode?: boolean;
+  diagnosticPrefix?: string;
   prompt?: string;
   fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
 }): Promise<
   YouTubeTranscriptResult & {
     model: string;
@@ -959,10 +1040,11 @@ export async function extractYouTubeVideoWithGemini(params: {
   }
 > {
   const apiKey = (params.apiKey || '').trim();
+  const diagPrefix = (params.diagnosticPrefix || '').trim();
   if (!apiKey) {
     throw new YouTubeTranscriptError(
       503,
-      'مفتاح GEMINI_API_KEY غير مُعدّ على الخادم لتفريغ فيديو يوتيوب مباشرة. أضف GEMINI_API_KEY في متغيرات البيئة أو ارفع ملف PDF / ملخص الدرس مكانه.',
+      `${diagPrefix ? `${diagPrefix} — ` : ''}مفتاح GEMINI_API_KEY غير مُعدّ على الخادم لتفريغ فيديو يوتيوب مباشرة.`,
       true
     );
   }
@@ -970,6 +1052,7 @@ export async function extractYouTubeVideoWithGemini(params: {
   const { videoId: extractedId, canonicalUrl } = extractYouTubeVideoId(params.youtubeUrl);
   const videoId = params.videoId || extractedId;
   const fetchImpl = params.fetchFn || fetch;
+  const sleepImpl = params.sleepFn || defaultSleep;
   const basePrompt = params.prompt?.trim() || YOUTUBE_EXTRACT_PROMPT;
 
   const callSingleModel = async (
@@ -1013,9 +1096,13 @@ export async function extractYouTubeVideoWithGemini(params: {
 
     const rawText = await resp.text();
     if (!resp.ok) {
+      const retryDelayMs =
+        resp.status === 429 ? parseGeminiRetryDelayMs(rawText) : undefined;
       throw new YouTubeTranscriptError(
         resp.status,
-        parseGeminiUpstreamErrorMessage(rawText, resp.status)
+        parseGeminiUpstreamErrorMessage(rawText, resp.status),
+        false,
+        retryDelayMs
       );
     }
 
@@ -1029,11 +1116,13 @@ export async function extractYouTubeVideoWithGemini(params: {
       );
     }
 
-    const text = extractGeminiResponseText(data);
+    const text = extractGeminiResponseText(data).trim();
     if (!text) {
       throw new YouTubeTranscriptError(
         502,
-        'لم يُرجع Google Gemini API تفريغاً للفيديو. تأكد أن الفيديو متاح للعامة.'
+        diagPrefix
+          ? `${diagPrefix} and GEMINI_API_KEY returned empty output.`
+          : 'YouTube blocked server captions and GEMINI_API_KEY returned empty output.'
       );
     }
 
@@ -1076,9 +1165,23 @@ export async function extractYouTubeVideoWithGemini(params: {
   const buildSingleResult = (
     rawContent: string,
     modelName: string,
-    chunksCount?: number
+    extras?: {
+      chunksCount?: number;
+      hasMoreChunks?: boolean;
+      chunkStartSec?: number;
+      chunkEndSec?: number;
+    }
   ) => {
-    const content = rawContent.slice(0, MAX_YOUTUBE_TRANSCRIPT_CHARS);
+    const trimmed = rawContent.trim();
+    if (!trimmed) {
+      throw new YouTubeTranscriptError(
+        502,
+        diagPrefix
+          ? `${diagPrefix} and GEMINI_API_KEY returned empty output.`
+          : 'YouTube blocked server captions and GEMINI_API_KEY returned empty output.'
+      );
+    }
+    const content = trimmed.slice(0, MAX_YOUTUBE_TRANSCRIPT_CHARS);
     const finalTitle = (params.title || '').trim() || inferTitleFromNotes(content);
     return {
       title: finalTitle,
@@ -1088,13 +1191,131 @@ export async function extractYouTubeVideoWithGemini(params: {
       url: canonicalUrl,
       videoId,
       languageCode: 'ar',
+      durationSeconds: params.lengthSeconds,
       lengthSeconds: params.lengthSeconds,
-      chunksCount,
+      chunksCount: extras?.chunksCount,
+      hasMoreChunks: extras?.hasMoreChunks,
+      chunkStartSec: extras?.chunkStartSec,
+      chunkEndSec: extras?.chunkEndSec,
       model: modelName,
       provider: 'Google Gemini API',
       source: 'gemini-video' as const,
       sourceType: 'youtube' as const,
     };
+  };
+
+  const callSingleChunkRange = async (
+    startSec: number,
+    endSec: number,
+    chunkIndex = Math.floor(startSec / YOUTUBE_CHUNK_DURATION_SECONDS) + 1
+  ) => {
+    const startMin = Math.floor(startSec / 60);
+    const endMin = Math.floor(endSec / 60);
+    const chunkPrompt = `${basePrompt}\n\nركّز على تفريغ هذا الجزء الزمني فقط من الدقيقة ${startMin} إلى الدقيقة ${endMin} ([الجزء ${chunkIndex}]).`;
+
+    return callWithModelFallback({
+      contents: [
+        {
+          parts: [
+            {
+              fileData: {
+                fileUri: canonicalUrl,
+              },
+              videoMetadata: {
+                startOffset: `${startSec}s`,
+                endOffset: `${endSec}s`,
+              },
+            },
+            {
+              text: chunkPrompt,
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.3,
+        topP: 0.85,
+        mediaResolution: 'MEDIA_RESOLUTION_LOW',
+      },
+    });
+  };
+
+  // Explicit single-slice request (startSec & endSec provided by client loop)
+  if (
+    typeof params.startSec === 'number' &&
+    typeof params.endSec === 'number' &&
+    Number.isFinite(params.startSec) &&
+    Number.isFinite(params.endSec) &&
+    params.startSec >= 0 &&
+    params.endSec > params.startSec
+  ) {
+    const startSec = Math.floor(params.startSec);
+    const endSec = Math.floor(params.endSec);
+    const chunkIdx = Math.floor(startSec / YOUTUBE_CHUNK_DURATION_SECONDS) + 1;
+    const res = await callSingleChunkRange(startSec, endSec, chunkIdx);
+    const cappedTotal =
+      typeof params.lengthSeconds === 'number' && params.lengthSeconds > 0
+        ? Math.min(
+            Math.ceil(params.lengthSeconds),
+            MAX_YOUTUBE_GEMINI_CHUNKS * YOUTUBE_CHUNK_DURATION_SECONDS
+          )
+        : undefined;
+    const hasMore =
+      typeof cappedTotal === 'number' ? endSec < cappedTotal : false;
+    return buildSingleResult(res.text, res.model, {
+      chunksCount: cappedTotal
+        ? buildYoutubeChunkOffsets(cappedTotal).length
+        : 1,
+      hasMoreChunks: hasMore,
+      chunkStartSec: startSec,
+      chunkEndSec: endSec,
+    });
+  }
+
+  // Serverless single-chunk first-pass mode: transcribe only slice 0..1500s when duration > 1500s
+  if (
+    params.singleChunkMode &&
+    typeof params.lengthSeconds === 'number' &&
+    params.lengthSeconds > YOUTUBE_CHUNK_DURATION_SECONDS
+  ) {
+    const endSec = Math.min(
+      Math.ceil(params.lengthSeconds),
+      YOUTUBE_CHUNK_DURATION_SECONDS
+    );
+    const firstSlice = await callSingleChunkRange(0, endSec, 1);
+    const chunks = buildYoutubeChunkOffsets(params.lengthSeconds);
+    return buildSingleResult(firstSlice.text, firstSlice.model, {
+      chunksCount: chunks.length,
+      hasMoreChunks: chunks.length > 1,
+      chunkStartSec: 0,
+      chunkEndSec: endSec,
+    });
+  }
+
+  const callWith429Retry = async (
+    requestBody: Record<string, unknown>,
+    max429Retries = 2
+  ): Promise<{ text: string; model: string }> => {
+    for (let attempt = 0; attempt <= max429Retries; attempt += 1) {
+      try {
+        return await callWithModelFallback(requestBody);
+      } catch (err) {
+        if (
+          err instanceof YouTubeTranscriptError &&
+          err.status === 429 &&
+          attempt < max429Retries
+        ) {
+          const waitMs = err.retryDelayMs || YOUTUBE_INTER_CHUNK_DELAY_MS;
+          await sleepImpl(waitMs);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new YouTubeTranscriptError(
+      429,
+      'تم تجاوز حد التوكنات في الدقيقة على Gemini Free Tier بعد عدة محاولات.'
+    );
   };
 
   const transcribeInChunks = async (knownLengthSeconds?: number) => {
@@ -1106,12 +1327,17 @@ export async function extractYouTubeVideoWithGemini(params: {
     const chunkTexts: Array<{ chunkIndex: number; text: string; model: string }> = [];
 
     for (const chunk of chunks) {
+      // Wait 65 seconds between 25-minute chunks so the 250K TPM bucket resets cleanly
+      if (chunkTexts.length > 0) {
+        await sleepImpl(YOUTUBE_INTER_CHUNK_DELAY_MS);
+      }
+
       const startMin = Math.floor(chunk.startSec / 60);
       const endMin = Math.floor(chunk.endSec / 60);
       const chunkPrompt = `${basePrompt}\n\nركّز على تفريغ هذا الجزء الزمني فقط من الدقيقة ${startMin} إلى الدقيقة ${endMin} ([الجزء ${chunk.chunkIndex}]).`;
 
       try {
-        const res = await callWithModelFallback({
+        const res = await callWith429Retry({
           contents: [
             {
               parts: [
@@ -1157,7 +1383,9 @@ export async function extractYouTubeVideoWithGemini(params: {
     if (chunkTexts.length === 0) {
       throw new YouTubeTranscriptError(
         502,
-        'لم يُرجع Google Gemini API تفريغاً للفيديو. تأكد أن الفيديو متاح للعامة.'
+        diagPrefix
+          ? `${diagPrefix} and GEMINI_API_KEY returned empty output.`
+          : 'YouTube blocked server captions and GEMINI_API_KEY returned empty output.'
       );
     }
 
@@ -1181,14 +1409,14 @@ export async function extractYouTubeVideoWithGemini(params: {
         .join('\n\n');
     }
 
-    return buildSingleResult(
-      combined,
-      chunkTexts[0].model,
-      chunkTexts.length
-    );
+    return buildSingleResult(combined, chunkTexts[0].model, {
+      chunksCount: chunkTexts.length,
+      hasMoreChunks: false,
+    });
   };
 
   if (
+    !params.singleChunkMode &&
     typeof params.lengthSeconds === 'number' &&
     params.lengthSeconds > YOUTUBE_PROACTIVE_CHUNK_THRESHOLD_SECONDS
   ) {
@@ -1217,10 +1445,66 @@ export async function extractYouTubeVideoWithGemini(params: {
         mediaResolution: 'MEDIA_RESOLUTION_LOW',
       },
     });
-    return buildSingleResult(single.text, single.model, 1);
+    return buildSingleResult(single.text, single.model, {
+      chunksCount: 1,
+      hasMoreChunks: false,
+    });
   } catch (err) {
+    if (params.singleChunkMode) {
+      // On 400 token-limit without duration, fall back to a fast single 0..1500s chunk immediately
+      if (
+        err instanceof YouTubeTranscriptError &&
+        err.status === 400 &&
+        isGeminiTokenLimitError(err)
+      ) {
+        const firstSlice = await callSingleChunkRange(
+          0,
+          YOUTUBE_CHUNK_DURATION_SECONDS,
+          1
+        );
+        return buildSingleResult(firstSlice.text, firstSlice.model, {
+          chunksCount: undefined,
+          hasMoreChunks: true,
+          chunkStartSec: 0,
+          chunkEndSec: YOUTUBE_CHUNK_DURATION_SECONDS,
+        });
+      }
+      throw err;
+    }
+
     if (isGeminiTokenLimitError(err)) {
+      if (err instanceof YouTubeTranscriptError && err.status === 429) {
+        await sleepImpl(err.retryDelayMs || YOUTUBE_INTER_CHUNK_DELAY_MS);
+      }
       return transcribeInChunks(params.lengthSeconds);
+    }
+    if (err instanceof YouTubeTranscriptError && err.status === 429) {
+      await sleepImpl(err.retryDelayMs || YOUTUBE_INTER_CHUNK_DELAY_MS);
+      const retriedSingle = await callWithModelFallback({
+        contents: [
+          {
+            parts: [
+              {
+                fileData: {
+                  fileUri: canonicalUrl,
+                },
+              },
+              {
+                text: basePrompt,
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.3,
+          topP: 0.85,
+          mediaResolution: 'MEDIA_RESOLUTION_LOW',
+        },
+      });
+      return buildSingleResult(retriedSingle.text, retriedSingle.model, {
+        chunksCount: 1,
+        hasMoreChunks: false,
+      });
     }
     throw err;
   }
@@ -1236,8 +1520,13 @@ export async function extractYouTubeWithGeminiDirect(params: {
   geminiApiKey?: string;
   title?: string;
   lengthSeconds?: number;
+  startSec?: number;
+  endSec?: number;
+  singleChunkMode?: boolean;
+  diagnosticPrefix?: string;
   prompt?: string;
   fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
 }): Promise<
   YouTubeTranscriptResult & {
     model: string;
@@ -1261,15 +1550,20 @@ export async function extractYouTubeWithGeminiDirect(params: {
     title: resolvedTitle || undefined,
     videoId,
     lengthSeconds: params.lengthSeconds,
+    startSec: params.startSec,
+    endSec: params.endSec,
+    singleChunkMode: params.singleChunkMode,
+    diagnosticPrefix: params.diagnosticPrefix,
     prompt: params.prompt,
     fetchFn: fetchImpl,
+    sleepFn: params.sleepFn,
   });
 }
 
 export interface TwoTierYouTubeTranscriptResult extends YouTubeTranscriptResult {
   model: string;
   provider: string;
-  source: 'youtube-captions' | 'gemini-video';
+  source: 'youtube-captions' | 'supadata' | 'socialfetch' | 'gemini-video';
 }
 
 export interface YouTubePlayerMetadata {
@@ -1628,15 +1922,304 @@ export async function fetchYouTubeInstantCaptions(params: {
   return result;
 }
 
+export function extractSupadataTranscriptText(data: unknown): {
+  transcript: string;
+  languageCode: string;
+} {
+  if (!data || typeof data !== 'object') {
+    return { transcript: '', languageCode: '' };
+  }
+  const obj = data as {
+    content?: unknown;
+    lang?: unknown;
+    language?: unknown;
+  };
+  const languageCode =
+    (typeof obj.lang === 'string' && obj.lang.trim()) ||
+    (typeof obj.language === 'string' && obj.language.trim()) ||
+    '';
+  const raw =
+    typeof obj.content === 'string'
+      ? obj.content
+      : Array.isArray(obj.content)
+      ? obj.content
+          .map((c) =>
+            c && typeof c === 'object' && typeof (c as { text?: unknown }).text === 'string'
+              ? String((c as { text: string }).text)
+              : ''
+          )
+          .filter(Boolean)
+          .join(' ')
+      : '';
+  return {
+    transcript: raw.replace(/\r\n/g, '\n').trim(),
+    languageCode,
+  };
+}
+
+export function extractSocialFetchTranscriptText(data: unknown): {
+  transcript: string;
+  languageCode: string;
+} {
+  if (!data || typeof data !== 'object') {
+    return { transcript: '', languageCode: '' };
+  }
+  const obj = data as {
+    transcript?: unknown;
+    content?: unknown;
+    language?: unknown;
+    lang?: unknown;
+    data?: {
+      language?: unknown;
+      transcript?:
+        | string
+        | {
+            plainText?: unknown;
+            segments?: Array<{ text?: unknown }>;
+            language?: unknown;
+          };
+    };
+  };
+  const languageCode =
+    (typeof obj.data?.transcript === 'object' &&
+      obj.data?.transcript !== null &&
+      typeof obj.data.transcript.language === 'string' &&
+      obj.data.transcript.language.trim()) ||
+    (typeof obj.data?.language === 'string' && obj.data.language.trim()) ||
+    (typeof obj.lang === 'string' && obj.lang.trim()) ||
+    (typeof obj.language === 'string' && obj.language.trim()) ||
+    '';
+
+  const nestedTranscript = obj.data?.transcript;
+  const plainText =
+    nestedTranscript && typeof nestedTranscript === 'object'
+      ? nestedTranscript.plainText
+      : undefined;
+  const segments =
+    nestedTranscript && typeof nestedTranscript === 'object'
+      ? nestedTranscript.segments
+      : undefined;
+
+  const extracted =
+    (typeof plainText === 'string' && plainText.trim()) ||
+    (typeof nestedTranscript === 'string' ? nestedTranscript : '') ||
+    (Array.isArray(segments)
+      ? segments
+          .map((s) => (s && typeof s.text === 'string' ? s.text : ''))
+          .filter(Boolean)
+          .join(' ')
+      : '') ||
+    (typeof obj.transcript === 'string' ? obj.transcript : '') ||
+    (typeof obj.content === 'string' ? obj.content : '');
+
+  return {
+    transcript: extracted.replace(/\r\n/g, '\n').trim(),
+    languageCode,
+  };
+}
+
+export async function fetchYouTubeDedicatedTranscriptApi(params: {
+  canonicalUrl: string;
+  videoId: string;
+  metadata?: YouTubePlayerMetadata;
+  supadataApiKey?: string;
+  socialfetchApiKey?: string;
+  fetchFn?: typeof fetch;
+}): Promise<{
+  result: TwoTierYouTubeTranscriptResult | null;
+  errors: string[];
+}> {
+  const fetchImpl = params.fetchFn || fetch;
+  const supadataKey = (params.supadataApiKey || '').trim();
+  const socialfetchKey = (params.socialfetchApiKey || '').trim();
+  const errors: string[] = [];
+
+  const buildApiResult = (paramsInner: {
+    transcript: string;
+    languageCode: string;
+    source: 'supadata' | 'socialfetch';
+    provider: string;
+    model: string;
+  }): TwoTierYouTubeTranscriptResult => {
+    const cleanTitle = (params.metadata?.title || '').trim() || 'شرح فيديو يوتيوب';
+    const cleanDescription = (params.metadata?.description || '').slice(0, 2000).trim();
+    const finalLang =
+      paramsInner.languageCode ||
+      (/[\u0600-\u06FF]/.test(paramsInner.transcript) ? 'ar' : 'en');
+    const langLabel = finalLang.startsWith('ar')
+      ? 'العربية'
+      : finalLang.startsWith('en')
+      ? 'الإنجليزية'
+      : finalLang;
+
+    const sections = [
+      `عنوان الفيديو: ${cleanTitle}`,
+      cleanDescription ? `وصف الفيديو:\n${cleanDescription}` : '',
+      `النص الكامل لمحتوى الفيديو (${langLabel}):\n${paramsInner.transcript}`,
+    ].filter(Boolean);
+
+    const content = sections.join('\n\n').slice(0, MAX_YOUTUBE_TRANSCRIPT_CHARS);
+    return {
+      title: cleanTitle,
+      description: cleanDescription,
+      transcript: paramsInner.transcript,
+      content,
+      url: params.canonicalUrl,
+      videoId: params.videoId,
+      languageCode: finalLang,
+      durationSeconds: params.metadata?.lengthSeconds,
+      lengthSeconds: params.metadata?.lengthSeconds,
+      chunksCount: 1,
+      hasMoreChunks: false,
+      model: paramsInner.model,
+      provider: paramsInner.provider,
+      source: paramsInner.source,
+      sourceType: 'youtube',
+    };
+  };
+
+  if (supadataKey) {
+    const supadataEndpoints = [
+      `https://api.supadata.ai/v1/transcript?url=${encodeURIComponent(
+        params.canonicalUrl
+      )}&text=true`,
+      `https://api.supadata.ai/v1/youtube/transcript?url=${encodeURIComponent(
+        params.canonicalUrl
+      )}&text=true`,
+    ];
+    for (const endpoint of supadataEndpoints) {
+      try {
+        const resp = await fetchWithTimeout(
+          endpoint,
+          {
+            method: 'GET',
+            headers: {
+              'x-api-key': supadataKey,
+              Accept: 'application/json',
+            },
+          },
+          fetchImpl,
+          15_000
+        );
+        if (!resp.ok) {
+          if (resp.status === 404 && endpoint.includes('/v1/transcript?')) {
+            continue;
+          }
+          const errBody = (await resp.text().catch(() => '')).trim().slice(0, 140);
+          errors.push(`Supadata returned HTTP ${resp.status}${errBody ? `: ${errBody}` : ''}`);
+          break;
+        }
+        const json = (await resp.json()) as unknown;
+        const parsed = extractSupadataTranscriptText(json);
+        if (parsed.transcript && parsed.transcript.trim().length > 0) {
+          return {
+            result: buildApiResult({
+              transcript: parsed.transcript,
+              languageCode: parsed.languageCode,
+              source: 'supadata',
+              provider: 'Supadata API',
+              model: 'supadata-transcript',
+            }),
+            errors,
+          };
+        }
+        errors.push('Supadata returned empty content');
+        break;
+      } catch (err) {
+        errors.push(
+          `Supadata request error: ${err instanceof Error ? err.message : String(err)}`
+        );
+        break;
+      }
+    }
+  }
+
+  if (socialfetchKey) {
+    try {
+      const endpoint = `https://api.socialfetch.dev/v1/youtube/videos/transcript?url=${encodeURIComponent(
+        params.canonicalUrl
+      )}`;
+      const resp = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'GET',
+          headers: {
+            'x-api-key': socialfetchKey,
+            Accept: 'application/json',
+          },
+        },
+        fetchImpl,
+        15_000
+      );
+      if (!resp.ok) {
+        const errBody = (await resp.text().catch(() => '')).trim().slice(0, 140);
+        errors.push(`SocialFetch returned HTTP ${resp.status}${errBody ? `: ${errBody}` : ''}`);
+      } else {
+        const json = (await resp.json()) as unknown;
+        const parsed = extractSocialFetchTranscriptText(json);
+        if (parsed.transcript && parsed.transcript.trim().length > 0) {
+          return {
+            result: buildApiResult({
+              transcript: parsed.transcript,
+              languageCode: parsed.languageCode,
+              source: 'socialfetch',
+              provider: 'SocialFetch API',
+              model: 'socialfetch-transcript',
+            }),
+            errors,
+          };
+        }
+        errors.push('SocialFetch returned empty transcript');
+      }
+    } catch (err) {
+      errors.push(
+        `SocialFetch request error: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  return { result: null, errors };
+}
+
 export async function extractYouTubeTranscriptTwoTier(params: {
   url: unknown;
   geminiApiKey?: string;
+  supadataApiKey?: string;
+  socialfetchApiKey?: string;
+  startSec?: number;
+  endSec?: number;
+  titleHint?: string;
+  durationSeconds?: number;
+  singleChunkMode?: boolean;
   prompt?: string;
   fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
 }): Promise<TwoTierYouTubeTranscriptResult> {
   const fetchImpl = params.fetchFn || fetch;
-  // Validate YouTube URL once up front
-  extractYouTubeVideoId(params.url);
+  const { videoId, canonicalUrl } = extractYouTubeVideoId(params.url);
+
+  // Fast explicit slice path: skip Tier 1/1.5 when browser loop requests chunk N (startSec..endSec)
+  if (
+    typeof params.startSec === 'number' &&
+    typeof params.endSec === 'number' &&
+    Number.isFinite(params.startSec) &&
+    Number.isFinite(params.endSec) &&
+    params.startSec >= 0 &&
+    params.endSec > params.startSec
+  ) {
+    return extractYouTubeWithGeminiDirect({
+      url: params.url,
+      geminiApiKey: params.geminiApiKey,
+      title: params.titleHint || undefined,
+      lengthSeconds: params.durationSeconds,
+      startSec: params.startSec,
+      endSec: params.endSec,
+      singleChunkMode: true,
+      prompt: params.prompt,
+      fetchFn: fetchImpl,
+      sleepFn: params.sleepFn,
+    });
+  }
 
   // Tier 1: Instant caption track extraction (1-3 seconds, zero Gemini tokens)
   const { result: instantCaptions, metadata } =
@@ -1645,17 +2228,52 @@ export async function extractYouTubeTranscriptTwoTier(params: {
       fetchFn: fetchImpl,
     });
   if (instantCaptions) {
-    return instantCaptions;
+    return {
+      ...instantCaptions,
+      durationSeconds: instantCaptions.durationSeconds ?? instantCaptions.lengthSeconds,
+      hasMoreChunks: false,
+    };
   }
 
-  // Tier 2: Low-resolution Gemini fallback (with automatic 60-minute chunking for >90m or 400 token limit)
+  // Tier 1.5: Optional dedicated transcript API (Supadata / SocialFetch) before consuming Gemini tokens
+  const supadataKey =
+    params.supadataApiKey !== undefined
+      ? params.supadataApiKey
+      : process.env.SUPADATA_API_KEY;
+  const socialfetchKey =
+    params.socialfetchApiKey !== undefined
+      ? params.socialfetchApiKey
+      : process.env.SOCIALFETCH_API_KEY;
+
+  const dedicated = await fetchYouTubeDedicatedTranscriptApi({
+    canonicalUrl,
+    videoId,
+    metadata,
+    supadataApiKey: supadataKey,
+    socialfetchApiKey: socialfetchKey,
+    fetchFn: fetchImpl,
+  });
+  if (dedicated.result) {
+    return dedicated.result;
+  }
+
+  const diagnosticParts = [
+    'YouTube blocked or has no server captions',
+    ...dedicated.errors,
+  ];
+  const diagnosticPrefix = diagnosticParts.join('; ');
+
+  // Tier 2: Low-resolution Gemini fallback (single chunk on Vercel / 25-min chunks under 250K TPM)
   return extractYouTubeWithGeminiDirect({
     url: params.url,
     geminiApiKey: params.geminiApiKey,
-    title: metadata.title || undefined,
-    lengthSeconds: metadata.lengthSeconds,
+    title: metadata.title || params.titleHint || undefined,
+    lengthSeconds: metadata.lengthSeconds ?? params.durationSeconds,
+    singleChunkMode: params.singleChunkMode,
+    diagnosticPrefix,
     prompt: params.prompt,
     fetchFn: fetchImpl,
+    sleepFn: params.sleepFn,
   });
 }
 

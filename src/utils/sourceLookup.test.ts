@@ -7,8 +7,10 @@ import {
   FULL_BOOK_SAMPLING_NOTE,
   buildYouTubeSearchSelectionDraft,
   extractRelevantSourceExcerpts,
+  fetchFullYouTubeTranscriptWithChunkProgress,
   fetchYouTubeTranscriptFromApi,
   parseManualCurriculumOutline,
+  type YouTubeChunkProgressInfo,
 } from './sourceLookup.ts';
 
 test('parseManualCurriculumOutline parses markdown headings, bulleted lessons, colon lists, and block outlines', () => {
@@ -376,6 +378,129 @@ test('fetchYouTubeTranscriptFromApi uses extended timeout (>= 480s) for long chu
       err.message.includes('HTTP 504') &&
       err.message.includes('Gateway Timeout from Upstream')
   );
+
+  // Rejects explicit empty transcript even if HTTP 200 returned
+  const emptyTranscriptFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: true,
+        title: 'عنوان فقط',
+        content: 'عنوان الفيديو فقط',
+        transcript: '   ',
+      }),
+      { status: 200 }
+    )) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      fetchYouTubeTranscriptFromApi(
+        'https://www.youtube.com/watch?v=EmptyTr1234',
+        emptyTranscriptFetch
+      ),
+    (err: unknown) =>
+      err instanceof Error && err.message.includes('لم يرجع الخادم نصاً مفرغاً للفيديو.')
+  );
 });
+
+test('fetchFullYouTubeTranscriptWithChunkProgress loops sequentially over 1500s chunks with 65s pauses and progress updates', async () => {
+  const sentBodies: Array<{ startSec?: number; endSec?: number; titleHint?: string }> = [];
+  const sleepCalls: number[] = [];
+  const progressEvents: YouTubeChunkProgressInfo[] = [];
+
+  const chunkedFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}')) as {
+      startSec?: number;
+      endSec?: number;
+      titleHint?: string;
+    };
+    sentBodies.push(body);
+
+    if (typeof body.startSec !== 'number') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          title: 'مراجعة فيزياء شاملة',
+          content: 'تفريغ الفصل الأول',
+          transcript: 'تفريغ الفصل الأول',
+          url: 'https://www.youtube.com/watch?v=Phys3600Sec',
+          videoId: 'Phys3600Sec',
+          languageCode: 'ar',
+          durationSeconds: 3600,
+          hasMoreChunks: true,
+          chunkStartSec: 0,
+          chunkEndSec: 1500,
+          chunksCount: 3,
+          source: 'gemini-video',
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (body.startSec === 1500 && body.endSec === 3000) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          title: body.titleHint || 'مراجعة فيزياء شاملة',
+          content: 'تفريغ الفصل الثاني',
+          transcript: 'تفريغ الفصل الثاني',
+          url: 'https://www.youtube.com/watch?v=Phys3600Sec',
+          videoId: 'Phys3600Sec',
+          durationSeconds: 3600,
+          hasMoreChunks: true,
+          chunkStartSec: 1500,
+          chunkEndSec: 3000,
+          source: 'gemini-video',
+        }),
+        { status: 200 }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        title: body.titleHint || 'مراجعة فيزياء شاملة',
+        content: 'تفريغ الفصل الثالث والأخير',
+        transcript: 'تفريغ الفصل الثالث والأخير',
+        url: 'https://www.youtube.com/watch?v=Phys3600Sec',
+        videoId: 'Phys3600Sec',
+        durationSeconds: 3600,
+        hasMoreChunks: false,
+        chunkStartSec: 3000,
+        chunkEndSec: 3600,
+        source: 'gemini-video',
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const fullResult = await fetchFullYouTubeTranscriptWithChunkProgress(
+    'https://www.youtube.com/watch?v=Phys3600Sec',
+    chunkedFetch,
+    {
+      onProgress: (info) => progressEvents.push(info),
+      sleepFn: async (ms) => {
+        sleepCalls.push(ms);
+      },
+    }
+  );
+
+  assert.deepEqual(sleepCalls, [65_000, 65_000]);
+  assert.equal(sentBodies.length, 3);
+  assert.equal(sentBodies[1].startSec, 1500);
+  assert.equal(sentBodies[1].endSec, 3000);
+  assert.equal(sentBodies[2].startSec, 3000);
+  assert.equal(sentBodies[2].endSec, 3600);
+  assert.ok(
+    progressEvents.some((e) =>
+      e.statusText.includes('جاري تفريغ الجزء 2 من 3... (انتظار 65 ثانية لتجنب حد المجاني)')
+    )
+  );
+  assert.equal(fullResult.chunksCount, 3);
+  assert.equal(fullResult.hasMoreChunks, false);
+  assert.ok(fullResult.content.includes('[الجزء 1]\nتفريغ الفصل الأول'));
+  assert.ok(fullResult.content.includes('[الجزء 2]\nتفريغ الفصل الثاني'));
+  assert.ok(fullResult.content.includes('[الجزء 3]\nتفريغ الفصل الثالث والأخير'));
+});
+
 
 

@@ -1334,7 +1334,7 @@ test('fetchYouTubeTranscriptFromApi extracts full transcript and surfaces Egypti
       ),
     (err: unknown) =>
       err instanceof Error &&
-      err.message.includes('انتهت مهلة استخراج شرح الفيديو (480 ثانية)')
+      err.message.includes('انتهت مهلة استخراج شرح الفيديو (1200 ثانية)')
   );
 
   const disabledFetch = (async () =>

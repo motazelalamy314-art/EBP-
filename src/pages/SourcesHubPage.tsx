@@ -64,11 +64,12 @@ import {
   DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
   YOUTUBE_EXTRACTION_ERROR,
   buildYouTubeSearchSelectionDraft,
+  fetchFullYouTubeTranscriptWithChunkProgress,
   fetchYouTubePlaylistFromApi,
-  fetchYouTubeTranscriptFromApi,
   isBareUrlOnlySourceContent,
   parseManualCurriculumOutline,
   searchYouTubeVideosFromApi,
+  type YouTubeChunkProgressInfo,
   type YouTubePlaylistLookupResult,
   type YouTubeVideoListItem,
 } from '../utils/sourceLookup';
@@ -122,6 +123,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const [externalUrlInput, setExternalUrlInput] = useState<string>('');
   const [scrapedSourceUrl, setScrapedSourceUrl] = useState<string>('');
   const [isScrapingUrl, setIsScrapingUrl] = useState<boolean>(false);
+  const [youtubeChunkProgress, setYoutubeChunkProgress] = useState<YouTubeChunkProgressInfo | null>(null);
   const [sourceContentError, setSourceContentError] = useState<string>('');
   const [pageCount, setPageCount] = useState<number | undefined>(undefined);
   const [attachedImages, setAttachedImages] = useState<SourceImageAttachment[]>([]);
@@ -379,10 +381,12 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       setErrorMsg('');
       setSourceContentError('');
       setStatusMessage('');
+      setYoutubeChunkProgress(null);
       setIsScrapingUrl(true);
       try {
-        const yt = await fetchYouTubeTranscriptFromApi(cleanUrl, fetch, {
+        const yt = await fetchFullYouTubeTranscriptWithChunkProgress(cleanUrl, fetch, {
           timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
+          onProgress: setYoutubeChunkProgress,
         });
         setSourceType('video_link');
         if (!title.trim()) {
@@ -409,6 +413,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         setScrapedSourceUrl('');
       } finally {
         setIsScrapingUrl(false);
+        setYoutubeChunkProgress(null);
       }
       return;
     }
@@ -486,8 +491,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         });
 
         try {
-          const yt = await fetchYouTubeTranscriptFromApi(video.url, fetch, {
+          const yt = await fetchFullYouTubeTranscriptWithChunkProgress(video.url, fetch, {
             timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
+            onProgress: setYoutubeChunkProgress,
           });
           const nextId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           const finalTitle = (yt.title || '').trim() || video.title;
@@ -544,6 +550,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       }
     } finally {
       setIsExtractingPlaylist(false);
+      setYoutubeChunkProgress(null);
     }
   };
 
@@ -582,10 +589,12 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     setTitle(initialDraft.title);
     setScrapedSourceUrl('');
     setIsSearchVideoDraft(true);
+    setYoutubeChunkProgress(null);
     setExtractingSearchVideoId(video.videoId);
     try {
-      const yt = await fetchYouTubeTranscriptFromApi(video.url, fetch, {
+      const yt = await fetchFullYouTubeTranscriptWithChunkProgress(video.url, fetch, {
         timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
+        onProgress: setYoutubeChunkProgress,
       });
       const populatedDraft = buildYouTubeSearchSelectionDraft(video, yt);
       setSourceType(populatedDraft.sourceType);
@@ -615,6 +624,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       setSourceContentError(msg);
     } finally {
       setExtractingSearchVideoId(null);
+      setYoutubeChunkProgress(null);
     }
   };
 
@@ -874,10 +884,12 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         const linkKind = detectLinkSourceKind(trimmedInput);
         if (linkKind === 'youtube') {
           setStatusMessage('');
+          setYoutubeChunkProgress(null);
           setIsScrapingUrl(true);
           try {
-            const yt = await fetchYouTubeTranscriptFromApi(trimmedInput, fetch, {
+            const yt = await fetchFullYouTubeTranscriptWithChunkProgress(trimmedInput, fetch, {
               timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
+              onProgress: setYoutubeChunkProgress,
             });
             effectiveType = 'video_link';
             effectiveTitle = effectiveTitle || yt.title;
@@ -897,6 +909,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             return;
           } finally {
             setIsScrapingUrl(false);
+            setYoutubeChunkProgress(null);
           }
         } else if (linkKind === 'web_article') {
           setIsScrapingUrl(true);
@@ -1622,8 +1635,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
               </div>
             )}
 
-            {((isScrapingUrl && isYouTubeUrl(externalUrlInput) && !isPlaylistMode) ||
-              Boolean(extractingSearchVideoId)) && (
+            {((isScrapingUrl && (isYouTubeUrl(externalUrlInput) || isYouTubeUrl(rawText)) && !isPlaylistMode) ||
+              Boolean(extractingSearchVideoId) ||
+              Boolean(youtubeChunkProgress)) && (
               <div
                 role="status"
                 aria-live="polite"
@@ -1631,9 +1645,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
               >
                 <Loader2 className="w-4 h-4 animate-spin shrink-0 mt-0.5" />
                 <div>
-                  <p>جاري جلب النص المفرغ من الفيديو...</p>
+                  <p>{youtubeChunkProgress?.statusText || 'جاري جلب النص المفرغ من الفيديو...'}</p>
                   <p className="text-[11px] font-normal opacity-85 mt-0.5">
-                    للمراجعات الطويلة (أكثر من 90 دقيقة بدون ترجمة)، يتم تقسيم التفريغ تلقائياً إلى أجزاء كل منها 60 دقيقة وقد يستغرق عدة دقائق.
+                    للمراجعات الطويلة (أكثر من 25 دقيقة بدون ترجمة)، يتم تفريغ كل جزء من 25 دقيقة بالتتابع مع انتظار 65 ثانية بين الأجزاء لتجنب حد المجاني.
                   </p>
                 </div>
               </div>
@@ -1908,7 +1922,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>
-                  {isScrapingUrl && (isYouTubeUrl(externalUrlInput) || isYouTubeUrl(rawText)) && !isPlaylistMode
+                  {youtubeChunkProgress?.statusText
+                    ? youtubeChunkProgress.statusText
+                    : isScrapingUrl && (isYouTubeUrl(externalUrlInput) || isYouTubeUrl(rawText)) && !isPlaylistMode
                     ? 'جاري جلب النص المفرغ من الفيديو...'
                     : 'جاري تحليل واستخراج المحتوى وحفظه...'}
                 </span>

@@ -25,7 +25,11 @@ export interface YouTubeTranscriptLookupResult {
   url: string;
   videoId?: string;
   languageCode?: string;
+  durationSeconds?: number;
   lengthSeconds?: number;
+  hasMoreChunks?: boolean;
+  chunkStartSec?: number;
+  chunkEndSec?: number;
   chunksCount?: number;
   model?: string;
   provider?: string;
@@ -53,7 +57,22 @@ export interface YouTubePlaylistLookupResult {
   videos: YouTubeVideoListItem[];
 }
 
-export const DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS = 480_000;
+export const DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS = 1_200_000;
+export const YOUTUBE_CLIENT_CHUNK_DURATION_SECONDS = 1500;
+export const YOUTUBE_CLIENT_INTER_CHUNK_DELAY_MS = 65_000;
+export const MAX_YOUTUBE_CLIENT_CHUNKS = 12;
+
+export interface YouTubeChunkProgressInfo {
+  currentChunk: number;
+  totalChunks: number;
+  phase: 'initial' | 'waiting' | 'transcribing';
+  statusText: string;
+}
+
+export type YouTubeTranscriptApiError = Error & {
+  status?: number;
+  retryDelayMs?: number;
+};
 
 function normalizeSafeYouTubeItem(raw: unknown): YouTubeVideoListItem | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -103,7 +122,13 @@ function normalizeSafeYouTubeItem(raw: unknown): YouTubeVideoListItem | null {
 export async function fetchYouTubeTranscriptFromApi(
   url: string,
   fetchFn: typeof fetch = fetch,
-  options?: { timeoutMs?: number }
+  options?: {
+    timeoutMs?: number;
+    startSec?: number;
+    endSec?: number;
+    titleHint?: string;
+    durationSeconds?: number;
+  }
 ): Promise<YouTubeTranscriptLookupResult> {
   const timeoutMs =
     typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
@@ -112,12 +137,30 @@ export async function fetchYouTubeTranscriptFromApi(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+  const payload: Record<string, unknown> = { url: url.trim() };
+  if (typeof options?.startSec === 'number' && Number.isFinite(options.startSec)) {
+    payload.startSec = Math.max(0, Math.floor(options.startSec));
+  }
+  if (typeof options?.endSec === 'number' && Number.isFinite(options.endSec)) {
+    payload.endSec = Math.max(0, Math.floor(options.endSec));
+  }
+  if (typeof options?.titleHint === 'string' && options.titleHint.trim()) {
+    payload.titleHint = options.titleHint.trim();
+  }
+  if (
+    typeof options?.durationSeconds === 'number' &&
+    Number.isFinite(options.durationSeconds) &&
+    options.durationSeconds > 0
+  ) {
+    payload.durationSeconds = Math.round(options.durationSeconds);
+  }
+
   let resp: Response;
   try {
     resp = await fetchFn('/api/youtube-transcript', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: url.trim() }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
   } catch (err) {
@@ -137,13 +180,18 @@ export async function fetchYouTubeTranscriptFromApi(
 
   const rawText = await resp.text();
   let data:
-    | (Partial<YouTubeTranscriptLookupResult> & { error?: string; details?: string })
+    | (Partial<YouTubeTranscriptLookupResult> & {
+        error?: string;
+        details?: string;
+        retryDelayMs?: number;
+      })
     | null = null;
   if (rawText.trim()) {
     try {
       data = JSON.parse(rawText) as Partial<YouTubeTranscriptLookupResult> & {
         error?: string;
         details?: string;
+        retryDelayMs?: number;
       };
     } catch {
       data = null;
@@ -153,28 +201,41 @@ export async function fetchYouTubeTranscriptFromApi(
   if (!resp.ok) {
     const errMsg = data?.error?.trim();
     const detailsMsg = data?.details?.trim();
+    let finalMsg = '';
     if (errMsg && detailsMsg && !errMsg.includes(detailsMsg)) {
-      throw new Error(`${errMsg} — ${detailsMsg}`);
-    }
-    if (detailsMsg || errMsg) {
-      throw new Error(detailsMsg || errMsg);
-    }
-    const rawSnippet = rawText.trim().slice(0, 240);
-    throw new Error(
-      rawSnippet
+      finalMsg = `${errMsg} — ${detailsMsg}`;
+    } else if (detailsMsg || errMsg) {
+      finalMsg = detailsMsg || errMsg || '';
+    } else {
+      const rawSnippet = rawText.trim().slice(0, 240);
+      finalMsg = rawSnippet
         ? `فشل استخراج الفيديو من الخادم (HTTP ${resp.status}): ${rawSnippet}`
-        : `فشل استخراج الفيديو من الخادم (HTTP ${resp.status}).`
-    );
+        : `فشل استخراج الفيديو من الخادم (HTTP ${resp.status}).`;
+    }
+    throw Object.assign(new Error(finalMsg), {
+      status: resp.status,
+      retryDelayMs:
+        typeof data?.retryDelayMs === 'number' && data.retryDelayMs > 0
+          ? data.retryDelayMs
+          : undefined,
+    });
   }
 
   const content = (data?.content || '').trim();
-  if (!content || isBareUrlOnlySourceContent(content)) {
+  const hasTranscriptField = typeof data?.transcript === 'string';
+  const transcriptText = hasTranscriptField ? data!.transcript!.trim() : '';
+  if (!content || isBareUrlOnlySourceContent(content) || (hasTranscriptField && !transcriptText)) {
     throw new Error(
       data?.details?.trim() ||
         data?.error?.trim() ||
         'لم يرجع الخادم نصاً مفرغاً للفيديو.'
     );
   }
+
+  const resolvedDuration =
+    typeof data?.durationSeconds === 'number'
+      ? data.durationSeconds
+      : data?.lengthSeconds;
 
   return {
     title: (data?.title || '').trim() || 'شرح فيديو يوتيوب',
@@ -184,12 +245,223 @@ export async function fetchYouTubeTranscriptFromApi(
     url: (data?.url || url).trim(),
     videoId: data?.videoId,
     languageCode: data?.languageCode,
-    lengthSeconds: data?.lengthSeconds,
+    durationSeconds: resolvedDuration,
+    lengthSeconds: resolvedDuration,
+    hasMoreChunks: Boolean(data?.hasMoreChunks),
+    chunkStartSec: data?.chunkStartSec,
+    chunkEndSec: data?.chunkEndSec,
     chunksCount: data?.chunksCount,
     model: data?.model,
     provider: data?.provider,
     source: data?.source,
     sourceType: 'youtube',
+  };
+}
+
+export async function fetchFullYouTubeTranscriptWithChunkProgress(
+  url: string,
+  fetchFn: typeof fetch = fetch,
+  options?: {
+    timeoutMs?: number;
+    interChunkDelayMs?: number;
+    onProgress?: (info: YouTubeChunkProgressInfo) => void;
+    sleepFn?: (ms: number) => Promise<void>;
+  }
+): Promise<YouTubeTranscriptLookupResult> {
+  const sleepImpl =
+    options?.sleepFn ||
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const interChunkDelayMs =
+    typeof options?.interChunkDelayMs === 'number' && options.interChunkDelayMs >= 0
+      ? options.interChunkDelayMs
+      : YOUTUBE_CLIENT_INTER_CHUNK_DELAY_MS;
+
+  options?.onProgress?.({
+    currentChunk: 1,
+    totalChunks: 1,
+    phase: 'initial',
+    statusText: 'جاري تفريغ الفيديو واستخراج النص...',
+  });
+
+  let first: YouTubeTranscriptLookupResult;
+  try {
+    first = await fetchYouTubeTranscriptFromApi(url, fetchFn, {
+      timeoutMs: options?.timeoutMs,
+    });
+  } catch (err) {
+    const apiErr = err as YouTubeTranscriptApiError;
+    if (apiErr?.status === 429) {
+      const waitMs =
+        typeof apiErr.retryDelayMs === 'number' && apiErr.retryDelayMs > 0
+          ? apiErr.retryDelayMs
+          : interChunkDelayMs;
+      const waitSec = Math.max(1, Math.round(waitMs / 1000));
+      options?.onProgress?.({
+        currentChunk: 1,
+        totalChunks: 1,
+        phase: 'waiting',
+        statusText: `جاري تفريغ الجزء 1... (انتظار ${waitSec} ثانية لتجنب حد المجاني)`,
+      });
+      await sleepImpl(waitMs);
+      options?.onProgress?.({
+        currentChunk: 1,
+        totalChunks: 1,
+        phase: 'transcribing',
+        statusText: 'جاري تفريغ الجزء 1...',
+      });
+      first = await fetchYouTubeTranscriptFromApi(url, fetchFn, {
+        startSec: 0,
+        endSec: YOUTUBE_CLIENT_CHUNK_DURATION_SECONDS,
+        timeoutMs: 120_000,
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  const totalDuration = first.durationSeconds ?? first.lengthSeconds ?? 0;
+  const needsMoreChunks =
+    Boolean(first.hasMoreChunks) ||
+    (first.source === 'gemini-video' &&
+      totalDuration > YOUTUBE_CLIENT_CHUNK_DURATION_SECONDS &&
+      (first.chunkEndSec ?? 0) > 0 &&
+      (first.chunkEndSec ?? 0) < totalDuration);
+
+  if (!needsMoreChunks) {
+    return first;
+  }
+
+  const nextStart =
+    typeof first.chunkEndSec === 'number' && first.chunkEndSec > 0
+      ? first.chunkEndSec
+      : YOUTUBE_CLIENT_CHUNK_DURATION_SECONDS;
+
+  const slices: Array<{ chunkIndex: number; startSec: number; endSec: number }> = [];
+  if (totalDuration > 0) {
+    const cappedTotal = Math.min(
+      Math.ceil(totalDuration),
+      MAX_YOUTUBE_CLIENT_CHUNKS * YOUTUBE_CLIENT_CHUNK_DURATION_SECONDS
+    );
+    for (
+      let s = nextStart, idx = 2;
+      s < cappedTotal && idx <= MAX_YOUTUBE_CLIENT_CHUNKS;
+      s += YOUTUBE_CLIENT_CHUNK_DURATION_SECONDS, idx += 1
+    ) {
+      const e = Math.min(cappedTotal, s + YOUTUBE_CLIENT_CHUNK_DURATION_SECONDS);
+      if (e - s < 10) break;
+      slices.push({ chunkIndex: idx, startSec: s, endSec: e });
+    }
+  } else {
+    for (let idx = 2; idx <= MAX_YOUTUBE_CLIENT_CHUNKS; idx += 1) {
+      slices.push({
+        chunkIndex: idx,
+        startSec: (idx - 1) * YOUTUBE_CLIENT_CHUNK_DURATION_SECONDS,
+        endSec: idx * YOUTUBE_CLIENT_CHUNK_DURATION_SECONDS,
+      });
+    }
+  }
+
+  if (slices.length === 0) {
+    return first;
+  }
+
+  const totalChunks = 1 + slices.length;
+  const firstText = (first.transcript || first.content)
+    .trim()
+    .replace(/^\[الجزء\s+1\]\s*/i, '')
+    .trim();
+  const parts: Array<{ chunkIndex: number; text: string }> = [
+    { chunkIndex: 1, text: firstText },
+  ];
+
+  for (const slice of slices) {
+    const waitSec = Math.max(1, Math.round(interChunkDelayMs / 1000));
+    options?.onProgress?.({
+      currentChunk: slice.chunkIndex,
+      totalChunks,
+      phase: 'waiting',
+      statusText: `جاري تفريغ الجزء ${slice.chunkIndex} من ${totalChunks}... (انتظار ${waitSec} ثانية لتجنب حد المجاني)`,
+    });
+    await sleepImpl(interChunkDelayMs);
+
+    options?.onProgress?.({
+      currentChunk: slice.chunkIndex,
+      totalChunks,
+      phase: 'transcribing',
+      statusText: `جاري تفريغ الجزء ${slice.chunkIndex} من ${totalChunks}...`,
+    });
+
+    try {
+      let chunkRes: YouTubeTranscriptLookupResult;
+      try {
+        chunkRes = await fetchYouTubeTranscriptFromApi(url, fetchFn, {
+          startSec: slice.startSec,
+          endSec: slice.endSec,
+          titleHint: first.title,
+          durationSeconds: totalDuration > 0 ? totalDuration : undefined,
+          timeoutMs: 120_000,
+        });
+      } catch (chunkErr) {
+        const apiErr = chunkErr as YouTubeTranscriptApiError;
+        if (apiErr?.status === 429) {
+          const retryMs =
+            typeof apiErr.retryDelayMs === 'number' && apiErr.retryDelayMs > 0
+              ? apiErr.retryDelayMs
+              : interChunkDelayMs;
+          const retrySec = Math.max(1, Math.round(retryMs / 1000));
+          options?.onProgress?.({
+            currentChunk: slice.chunkIndex,
+            totalChunks,
+            phase: 'waiting',
+            statusText: `جاري تفريغ الجزء ${slice.chunkIndex} من ${totalChunks}... (انتظار ${retrySec} ثانية لتجنب حد المجاني)`,
+          });
+          await sleepImpl(retryMs);
+          options?.onProgress?.({
+            currentChunk: slice.chunkIndex,
+            totalChunks,
+            phase: 'transcribing',
+            statusText: `جاري تفريغ الجزء ${slice.chunkIndex} من ${totalChunks}...`,
+          });
+          chunkRes = await fetchYouTubeTranscriptFromApi(url, fetchFn, {
+            startSec: slice.startSec,
+            endSec: slice.endSec,
+            titleHint: first.title,
+            durationSeconds: totalDuration > 0 ? totalDuration : undefined,
+            timeoutMs: 120_000,
+          });
+        } else {
+          throw chunkErr;
+        }
+      }
+
+      const sliceText = (chunkRes.transcript || chunkRes.content)
+        .trim()
+        .replace(new RegExp(`^\\[الجزء\\s+${slice.chunkIndex}\\]\\s*`, 'i'), '')
+        .trim();
+      if (sliceText) {
+        parts.push({ chunkIndex: slice.chunkIndex, text: sliceText });
+      }
+    } catch (sliceErr) {
+      const apiErr = sliceErr as YouTubeTranscriptApiError;
+      if (totalDuration === 0 && (apiErr?.status === 400 || apiErr?.status === 502)) {
+        break;
+      }
+      throw sliceErr;
+    }
+  }
+
+  const combinedTranscript = parts
+    .map((p) => `[الجزء ${p.chunkIndex}]\n${p.text}`)
+    .join('\n\n');
+
+  return {
+    ...first,
+    transcript: combinedTranscript,
+    content: combinedTranscript,
+    chunksCount: parts.length,
+    durationSeconds: totalDuration > 0 ? totalDuration : first.durationSeconds,
+    lengthSeconds: totalDuration > 0 ? totalDuration : first.lengthSeconds,
+    hasMoreChunks: false,
   };
 }
 
