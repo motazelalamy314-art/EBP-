@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import vercelHandler from '../api/index.ts';
+import youtubeTranscriptHandler from '../api/youtube-transcript.ts';
 import defaultApp, { createApp } from '../server.ts';
 
 async function withTestServer(
@@ -186,4 +187,44 @@ test('Vercel handler api/index.ts forwards requests to default exported Express 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('Dedicated Vercel serverless handler api/youtube-transcript.ts never crashes and always returns structured JSON', async () => {
+  const server = http.createServer((req, res) => {
+    void youtubeTranscriptHandler(req, res);
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+
+  try {
+    const { port } = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const wrongMethod = await fetch(baseUrl, { method: 'GET' });
+    assert.equal(wrongMethod.status, 405);
+    assert.match(wrongMethod.headers.get('content-type') || '', /application\/json/i);
+
+    const invalidJson = await fetch(baseUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{not-json',
+    });
+    assert.equal(invalidJson.status, 400);
+    assert.match(invalidJson.headers.get('content-type') || '', /application\/json/i);
+
+    const badUrl = await fetch(baseUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://example.com/not-youtube' }),
+    });
+    assert.equal(badUrl.status, 400);
+    const badJson = (await badUrl.json()) as { ok?: boolean; error?: string };
+    assert.equal(badJson.ok, false);
+    assert.ok(badJson.error);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 

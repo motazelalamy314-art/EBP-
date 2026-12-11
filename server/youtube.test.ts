@@ -1482,3 +1482,71 @@ test('extractYouTubeTranscriptTwoTier never returns empty output and supports si
   assert.ok(secondPass.transcript.includes('1500s - 3000s'));
 });
 
+test('extractYouTubeTranscriptTwoTier runs Supadata Step 1 before InnerTube Step 2 and catches TimeoutError cleanly with multi-step diagnostics', async () => {
+  let innerTubeCalled = false;
+  const supadataFirstFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes('youtubei/v1/player')) {
+      innerTubeCalled = true;
+      return new Response('', { status: 500 });
+    }
+    if (u.startsWith('https://api.supadata.ai/v1/transcript')) {
+      return new Response(
+        JSON.stringify({
+          content: 'شرح الدرس الأول مستخرج فوراً من الخطوة الأولى Supadata.',
+          lang: 'ar',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const fastRes = await extractYouTubeTranscriptTwoTier({
+    url: 'https://www.youtube.com/watch?v=Step1Supa12',
+    supadataApiKey: 'supa_step1_key',
+    fetchFn: supadataFirstFetch,
+  });
+
+  assert.equal(innerTubeCalled, false);
+  assert.equal(fastRes.source, 'supadata');
+  assert.ok(fastRes.transcript.includes('Supadata'));
+
+  // Simulate Supadata HTTP 500 + InnerTube blocked + Gemini AbortSignal.timeout TimeoutError
+  const timeoutFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.startsWith('https://api.supadata.ai/v1/transcript')) {
+      return new Response('Upstream error', { status: 500 });
+    }
+    if (u.includes('youtubei/v1/player')) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    if (u.includes('/watch?')) {
+      return new Response('<html></html>', { status: 200 });
+    }
+    if (u.startsWith(GEMINI_API_BASE)) {
+      const timeoutErr = new Error('The operation timed out');
+      timeoutErr.name = 'TimeoutError';
+      throw timeoutErr;
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      extractYouTubeTranscriptTwoTier({
+        url: 'https://www.youtube.com/watch?v=TimeoutVid1',
+        supadataApiKey: 'supa_fail_key',
+        geminiApiKey: 'AIzaTimeoutKey',
+        fetchFn: timeoutFetch,
+      }),
+    (err: unknown) =>
+      err instanceof YouTubeTranscriptError &&
+      err.status === 504 &&
+      err.message.includes('Supadata returned HTTP 500') &&
+      err.message.includes('InnerTube IOS: HTTP 403') &&
+      err.message.includes('Timeout')
+  );
+});
+
+

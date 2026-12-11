@@ -23,8 +23,14 @@ import {
 } from './server/youtube.ts';
 import { ImageSearchError, searchWikipediaImages } from './server/images.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+let __filename = '';
+let __dirname = process.cwd();
+try {
+  __filename = fileURLToPath(import.meta.url);
+  __dirname = path.dirname(__filename);
+} catch {
+  __dirname = process.cwd();
+}
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 const isRunningOnVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
@@ -322,12 +328,17 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
 
   const handleYouTubeTranscript = async (req: Request, res: Response) => {
     try {
-      if (typeof req.setTimeout === 'function') {
-        req.setTimeout(120_000);
+      try {
+        if (typeof req.setTimeout === 'function') {
+          req.setTimeout(120_000);
+        }
+        if (typeof res.setTimeout === 'function') {
+          res.setTimeout(120_000);
+        }
+      } catch {
+        // Some serverless runtimes expose read-only req/res streams
       }
-      if (typeof res.setTimeout === 'function') {
-        res.setTimeout(120_000);
-      }
+
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
         url?: unknown;
         startSec?: unknown;
@@ -372,57 +383,77 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       if (!nonEmptyTranscript || !nonEmptyContent) {
         const emptyMsg =
           'YouTube blocked server captions and GEMINI_API_KEY returned empty output.';
-        res.status(502).json({
-          ok: false,
-          captionsDisabled: true,
-          error: emptyMsg,
-          details: emptyMsg,
-        });
+        if (!res.headersSent) {
+          res.status(502).json({
+            ok: false,
+            captionsDisabled: true,
+            error: emptyMsg,
+            details: emptyMsg,
+          });
+        }
         return;
       }
 
       const resolvedDuration = result.durationSeconds ?? result.lengthSeconds;
-      res.json({
-        ok: true,
-        title: result.title,
-        content: result.content,
-        transcript: result.transcript,
-        description: result.description,
-        url: result.url,
-        videoId: result.videoId,
-        languageCode: result.languageCode,
-        durationSeconds: resolvedDuration,
-        lengthSeconds: resolvedDuration,
-        hasMoreChunks: Boolean(result.hasMoreChunks),
-        chunkStartSec: result.chunkStartSec,
-        chunkEndSec: result.chunkEndSec,
-        chunksCount: result.chunksCount,
-        model: result.model,
-        provider: result.provider,
-        source: result.source,
-        sourceType: result.sourceType,
-      });
-    } catch (err) {
-      const status = err instanceof YouTubeTranscriptError ? err.status : 500;
+      if (!res.headersSent) {
+        res.json({
+          ok: true,
+          title: result.title,
+          content: result.content,
+          transcript: result.transcript,
+          description: result.description,
+          url: result.url,
+          videoId: result.videoId,
+          languageCode: result.languageCode,
+          durationSeconds: resolvedDuration,
+          lengthSeconds: resolvedDuration,
+          hasMoreChunks: Boolean(result.hasMoreChunks),
+          chunkStartSec: result.chunkStartSec,
+          chunkEndSec: result.chunkEndSec,
+          chunksCount: result.chunksCount,
+          model: result.model,
+          provider: result.provider,
+          source: result.source,
+          sourceType: result.sourceType,
+        });
+      }
+    } catch (err: any) {
+      const status =
+        err instanceof YouTubeTranscriptError &&
+        err.status >= 400 &&
+        err.status < 600 &&
+        err.status !== 500
+          ? err.status
+          : 502;
       const captionsDisabled =
         err instanceof YouTubeTranscriptError ? err.captionsDisabled : false;
       const retryDelayMs =
         err instanceof YouTubeTranscriptError ? err.retryDelayMs : undefined;
       const rawDetails =
-        err instanceof Error && err.message
+        err &&
+        typeof err === 'object' &&
+        typeof err.message === 'string' &&
+        err.message.trim()
           ? err.message.trim()
-          : String(err || 'خطأ غير متوقع أثناء استخراج شرح الفيديو.');
+          : 'Transcript extraction failed';
+      const stack =
+        process.env.NODE_ENV !== 'production' && err instanceof Error
+          ? err.stack
+          : undefined;
       console.error('[youtube-transcript] extraction failed:', {
         status,
         details: rawDetails,
       });
-      res.status(status).json({
-        ok: false,
-        captionsDisabled,
-        retryDelayMs,
-        error: rawDetails,
-        details: rawDetails,
-      });
+      if (!res.headersSent) {
+        res.status(status).json({
+          ok: false,
+          captionsDisabled,
+          retryDelayMs,
+          error: rawDetails,
+          details: rawDetails,
+          stack,
+        });
+      }
     }
   };
 
@@ -560,17 +591,25 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       'status' in err &&
       typeof (err as { status?: unknown }).status === 'number'
         ? (err as { status: number }).status
-        : 500;
+        : 502;
     const status =
-      statusCandidate >= 400 && statusCandidate < 600 ? statusCandidate : 500;
+      statusCandidate >= 400 && statusCandidate < 600 && statusCandidate !== 500
+        ? statusCandidate
+        : 502;
     const message =
       err instanceof Error && err.message
         ? err.message
         : 'حدث خطأ غير متوقع في خادم الـ API.';
-    res
-      .status(status)
-      .setHeader('Content-Type', 'application/json; charset=utf-8')
-      .json({ ok: false, error: message });
+    const stack =
+      process.env.NODE_ENV !== 'production' && err instanceof Error
+        ? err.stack
+        : undefined;
+    if (!res.headersSent) {
+      res
+        .status(status)
+        .setHeader('Content-Type', 'application/json; charset=utf-8')
+        .json({ ok: false, error: message, details: message, stack });
+    }
   });
 
   // Mount all /api/* handlers BEFORE Vite middleware and before any HTML fallback
