@@ -68,6 +68,7 @@ import {
   fetchYouTubePlaylistFromApi,
   isBareUrlOnlySourceContent,
   parseManualCurriculumOutline,
+  parseYouTubeDurationLabel,
   searchYouTubeVideosFromApi,
   type YouTubeChunkProgressInfo,
   type YouTubePlaylistLookupResult,
@@ -493,6 +494,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         try {
           const yt = await fetchFullYouTubeTranscriptWithChunkProgress(video.url, fetch, {
             timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
+            durationSeconds: parseYouTubeDurationLabel(video.duration),
             onProgress: setYoutubeChunkProgress,
           });
           const nextId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -594,6 +596,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     try {
       const yt = await fetchFullYouTubeTranscriptWithChunkProgress(video.url, fetch, {
         timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
+        durationSeconds: parseYouTubeDurationLabel(video.duration),
         onProgress: setYoutubeChunkProgress,
       });
       const populatedDraft = buildYouTubeSearchSelectionDraft(video, yt);

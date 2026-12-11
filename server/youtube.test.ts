@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GEMINI_API_BASE,
+  GEMINI_VIDEO_TIMEOUT_MS,
   GEMINI_YOUTUBE_MODEL,
   YOUTUBE_EXTRACT_PROMPT,
   YOUTUBE_NO_CAPTIONS_MESSAGE,
@@ -1088,11 +1089,19 @@ test('buildYoutubeChunkOffsets & Gemini 25-minute (1500s) videoMetadata chunking
   assert.ok(fallbackRes.content.includes('[الجزء 2]\nتفريغ المقطع 2'));
 });
 
-test('fetchYouTubePlayerMetadata tries IOS (19.29.1) then ANDROID (20.10.38) InnerTube clients and short Gemini calls omit videoMetadata completely', async () => {
-  const playerClientsSeen: Array<{ clientName?: string; clientVersion?: string }> = [];
+test('fetchYouTubePlayerMetadata extracts INNERTUBE_API_KEY from watch HTML first, calls ANDROID InnerTube with ?key=, and short Gemini calls omit videoMetadata', async () => {
+  assert.equal(GEMINI_VIDEO_TIMEOUT_MS, 65_000);
 
-  const iosThenAndroidFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+  const playerClientsSeen: Array<{ clientName?: string; clientVersion?: string; url: string }> = [];
+
+  const watchKeyThenAndroidFetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const u = String(url);
+    if (u.startsWith('https://www.youtube.com/watch?v=')) {
+      return new Response(
+        '<html><script>ytcfg.set({"INNERTUBE_API_KEY":"TEST_YT_API_KEY_99"});</script></html>',
+        { status: 200 }
+      );
+    }
     if (u.includes('youtubei/v1/player')) {
       const parsed = JSON.parse(String(init?.body)) as {
         context?: { client?: { clientName?: string; clientVersion?: string } };
@@ -1101,34 +1110,28 @@ test('fetchYouTubePlayerMetadata tries IOS (19.29.1) then ANDROID (20.10.38) Inn
       playerClientsSeen.push({
         clientName: client.clientName,
         clientVersion: client.clientVersion,
+        url: u,
       });
-      if (client.clientName === 'IOS') {
-        // Simulate IOS returning empty captions so ANDROID is tried next
+      if (client.clientName === 'ANDROID') {
         return new Response(
           JSON.stringify({
             videoDetails: { title: 'درس حساب المثلثات', lengthSeconds: '1200' },
-            captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+            captions: {
+              playerCaptionsTracklistRenderer: {
+                captionTracks: [
+                  {
+                    baseUrl: 'https://www.youtube.com/api/timedtext?v=IosAnd12345&lang=ar',
+                    languageCode: 'ar',
+                    vssId: '.ar',
+                  },
+                ],
+              },
+            },
           }),
           { status: 200 }
         );
       }
-      return new Response(
-        JSON.stringify({
-          videoDetails: { title: 'درس حساب المثلثات', lengthSeconds: '1200' },
-          captions: {
-            playerCaptionsTracklistRenderer: {
-              captionTracks: [
-                {
-                  baseUrl: 'https://www.youtube.com/api/timedtext?v=IosAnd12345&lang=ar',
-                  languageCode: 'ar',
-                  vssId: '.ar',
-                },
-              ],
-            },
-          },
-        }),
-        { status: 200 }
-      );
+      return new Response('', { status: 404 });
     }
     if (u.includes('timedtext?v=IosAnd12345&lang=ar&fmt=json3')) {
       return new Response(
@@ -1144,12 +1147,15 @@ test('fetchYouTubePlayerMetadata tries IOS (19.29.1) then ANDROID (20.10.38) Inn
   const captionRes = await extractYouTubeTranscriptTwoTier({
     url: 'https://www.youtube.com/watch?v=IosAnd12345',
     geminiApiKey: 'AIzaUnused',
-    fetchFn: iosThenAndroidFetch,
+    fetchFn: watchKeyThenAndroidFetch,
   });
 
   assert.deepEqual(playerClientsSeen, [
-    { clientName: 'IOS', clientVersion: '19.29.1' },
-    { clientName: 'ANDROID', clientVersion: '20.10.38' },
+    {
+      clientName: 'ANDROID',
+      clientVersion: '20.10.38',
+      url: 'https://www.youtube.com/youtubei/v1/player?key=TEST_YT_API_KEY_99',
+    },
   ]);
   assert.equal(captionRes.source, 'youtube-captions');
   assert.ok(captionRes.transcript.includes('قانون الجيب وجيب التمام'));

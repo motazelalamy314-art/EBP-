@@ -500,7 +500,51 @@ test('fetchFullYouTubeTranscriptWithChunkProgress loops sequentially over 1500s 
   assert.ok(fullResult.content.includes('[الجزء 1]\nتفريغ الفصل الأول'));
   assert.ok(fullResult.content.includes('[الجزء 2]\nتفريغ الفصل الثاني'));
   assert.ok(fullResult.content.includes('[الجزء 3]\nتفريغ الفصل الثالث والأخير'));
+
+  // When duration > 1500s is known upfront (e.g. search/playlist), first request sends startSec: 0, endSec: 1500
+  const upfrontBodies: Array<{ startSec?: number; endSec?: number; durationSeconds?: number }> = [];
+  const upfrontFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}')) as {
+      startSec?: number;
+      endSec?: number;
+      durationSeconds?: number;
+    };
+    upfrontBodies.push(body);
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        title: 'مراجعة طويلة',
+        content: `محتوى ${body.startSec ?? 0}-${body.endSec ?? 0}`,
+        transcript: `محتوى ${body.startSec ?? 0}-${body.endSec ?? 0}`,
+        durationSeconds: 3000,
+        hasMoreChunks: (body.endSec ?? 0) < 3000,
+        chunkStartSec: body.startSec ?? 0,
+        chunkEndSec: body.endSec ?? 1500,
+        source: 'gemini-video',
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const upfrontRes = await fetchFullYouTubeTranscriptWithChunkProgress(
+    'https://www.youtube.com/watch?v=Upfront3000',
+    upfrontFetch,
+    {
+      durationSeconds: 3000,
+      interChunkDelayMs: 0,
+      sleepFn: async () => {},
+    }
+  );
+
+  assert.equal(upfrontBodies.length, 2);
+  assert.equal(upfrontBodies[0].startSec, 0);
+  assert.equal(upfrontBodies[0].endSec, 1500);
+  assert.equal(upfrontBodies[0].durationSeconds, 3000);
+  assert.equal(upfrontBodies[1].startSec, 1500);
+  assert.equal(upfrontBodies[1].endSec, 3000);
+  assert.equal(upfrontRes.chunksCount, 2);
 });
+
 
 
 

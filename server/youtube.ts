@@ -368,7 +368,7 @@ function extractHtmlMetaTitleAndDescription(html: string): {
 }
 
 const EXTERNAL_FETCH_TIMEOUT_MS = 25_000;
-const GEMINI_VIDEO_TIMEOUT_MS = 25_000;
+export const GEMINI_VIDEO_TIMEOUT_MS = 65_000;
 
 async function fetchWithTimeout(
   url: string,
@@ -378,7 +378,7 @@ async function fetchWithTimeout(
 ): Promise<Response> {
   const safeTimeoutMs = Math.min(
     Math.max(1000, timeoutMs),
-    EXTERNAL_FETCH_TIMEOUT_MS
+    GEMINI_VIDEO_TIMEOUT_MS
   );
   if (
     typeof AbortSignal !== 'undefined' &&
@@ -1099,7 +1099,9 @@ export async function extractYouTubeVideoWithGemini(params: {
           fetchErr.name === 'TimeoutError' ||
           /abort|timeout|timed out/i.test(rawReason));
       const detail = isAbort
-        ? 'استغرق تفريغ الفيديو وقتاً طويلاً عبر Google Gemini API (Timeout 25s). جرب فيديو أقصر أو ارفع ملخص الدرس بصيغة PDF.'
+        ? `استغرق تفريغ الفيديو وقتاً طويلاً عبر Google Gemini API (Timeout ${Math.round(
+            GEMINI_VIDEO_TIMEOUT_MS / 1000
+          )}s). جرب فيديو أقصر أو ارفع ملخص الدرس بصيغة PDF.`
         : `تعذر الاتصال بخادم Google Gemini API: ${rawReason || 'خطأ في الشبكة'}`;
       throw new YouTubeTranscriptError(
         isAbort ? 504 : 502,
@@ -1597,7 +1599,86 @@ export async function fetchYouTubePlayerMetadata(params: {
   let description = '';
   let lengthSeconds: number | undefined;
   let captionTracks: YouTubeCaptionTrack[] = [];
+  let innertubeApiKey = '';
   const diagnostics: string[] = [];
+
+  // Step 2A: Fetch YouTube watch page first to extract INNERTUBE_API_KEY and ytInitialPlayerResponse
+  try {
+    const watchResp = await fetchWithTimeout(
+      `https://www.youtube.com/watch?v=${encodeURIComponent(params.videoId)}`,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          'Accept-Language': 'ar,en;q=0.9',
+          Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+999',
+        },
+      },
+      fetchImpl,
+      EXTERNAL_FETCH_TIMEOUT_MS
+    );
+
+    if (watchResp.ok) {
+      const html = await watchResp.text();
+      innertubeApiKey = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1] || '';
+
+      const metaFallback = extractHtmlMetaTitleAndDescription(html);
+      if (!title && metaFallback.title) title = metaFallback.title;
+      if (!description && metaFallback.description) description = metaFallback.description;
+
+      const playerResp = extractBalancedJsonAfterMarker(html, [
+        'var ytInitialPlayerResponse =',
+        'window["ytInitialPlayerResponse"] =',
+        'ytInitialPlayerResponse =',
+      ]);
+
+      if (playerResp) {
+        const videoDetails = playerResp.videoDetails as
+          | {
+              title?: string;
+              shortDescription?: string;
+              lengthSeconds?: string | number;
+            }
+          | undefined;
+        if (!title && typeof videoDetails?.title === 'string' && videoDetails.title.trim()) {
+          title = videoDetails.title.trim();
+        }
+        if (
+          !description &&
+          typeof videoDetails?.shortDescription === 'string' &&
+          videoDetails.shortDescription.trim()
+        ) {
+          description = videoDetails.shortDescription.trim();
+        }
+        if (!lengthSeconds) {
+          lengthSeconds = parseYouTubeDurationSeconds(videoDetails?.lengthSeconds);
+        }
+        const captionsObj = playerResp.captions as
+          | {
+              playerCaptionsTracklistRenderer?: {
+                captionTracks?: YouTubeCaptionTrack[];
+              };
+            }
+          | undefined;
+        const rawTracks = captionsObj?.playerCaptionsTracklistRenderer?.captionTracks;
+        if (captionTracks.length === 0 && Array.isArray(rawTracks) && rawTracks.length > 0) {
+          captionTracks = rawTracks;
+        } else if (!Array.isArray(rawTracks) || rawTracks.length === 0) {
+          diagnostics.push('Watch page: no captionTracks in ytInitialPlayerResponse');
+        }
+      }
+    } else {
+      diagnostics.push(`Watch page: HTTP ${watchResp.status}`);
+    }
+  } catch (watchErr) {
+    diagnostics.push(
+      `Watch page: ${watchErr instanceof Error ? watchErr.message : String(watchErr)}`
+    );
+  }
+
+  const innertubeEndpoint = innertubeApiKey
+    ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(innertubeApiKey)}`
+    : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
 
   const tryInnerTubeClient = async (
     client: Record<string, unknown>,
@@ -1607,7 +1688,7 @@ export async function fetchYouTubePlayerMetadata(params: {
       typeof client.clientName === 'string' ? client.clientName : 'UNKNOWN';
     try {
       const resp = await fetchWithTimeout(
-        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        innertubeEndpoint,
         {
           method: 'POST',
           headers: {
@@ -1621,7 +1702,7 @@ export async function fetchYouTubePlayerMetadata(params: {
           }),
         },
         fetchImpl,
-        25_000
+        EXTERNAL_FETCH_TIMEOUT_MS
       );
 
       if (!resp.ok) {
@@ -1667,20 +1748,7 @@ export async function fetchYouTubePlayerMetadata(params: {
     }
   };
 
-  // Tier 1A: Mobile InnerTube IOS client (reliable captionTracks even from cloud IPs)
-  await tryInnerTubeClient(
-    {
-      clientName: 'IOS',
-      clientVersion: '19.29.1',
-      deviceMake: 'Apple',
-      deviceModel: 'iPhone16,2',
-      hl: 'ar',
-      gl: 'EG',
-    },
-    'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)'
-  );
-
-  // Tier 1B: Mobile InnerTube ANDROID client fallback if IOS lacked captionTracks or duration
+  // Step 2B: Mobile InnerTube ANDROID client using extracted ?key=${INNERTUBE_API_KEY}
   if (captionTracks.length === 0 || !lengthSeconds) {
     await tryInnerTubeClient(
       {
@@ -1693,74 +1761,19 @@ export async function fetchYouTubePlayerMetadata(params: {
     );
   }
 
-  // Tier 1B: Watch page ytInitialPlayerResponse fallback if ANDROID lacked captionTracks or duration
+  // Step 2C: Mobile InnerTube IOS client fallback if ANDROID still lacked captionTracks or duration
   if (captionTracks.length === 0 || !lengthSeconds) {
-    try {
-      const watchResp = await fetchWithTimeout(
-        `${params.canonicalUrl}&hl=ar&bpctr=9999999999`,
-        {
-          method: 'GET',
-          headers: {
-            'User-Agent': BROWSER_USER_AGENT,
-            'Accept-Language': 'ar,en;q=0.9',
-            Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+999',
-          },
-        },
-        fetchImpl,
-        10_000
-      );
-
-      if (watchResp.ok) {
-        const html = await watchResp.text();
-        const metaFallback = extractHtmlMetaTitleAndDescription(html);
-        if (!title && metaFallback.title) title = metaFallback.title;
-        if (!description && metaFallback.description) description = metaFallback.description;
-
-        const playerResp = extractBalancedJsonAfterMarker(html, [
-          'var ytInitialPlayerResponse =',
-          'window["ytInitialPlayerResponse"] =',
-          'ytInitialPlayerResponse =',
-        ]);
-
-        if (playerResp) {
-          const videoDetails = playerResp.videoDetails as
-            | {
-                title?: string;
-                shortDescription?: string;
-                lengthSeconds?: string | number;
-              }
-            | undefined;
-          if (!title && typeof videoDetails?.title === 'string' && videoDetails.title.trim()) {
-            title = videoDetails.title.trim();
-          }
-          if (
-            !description &&
-            typeof videoDetails?.shortDescription === 'string' &&
-            videoDetails.shortDescription.trim()
-          ) {
-            description = videoDetails.shortDescription.trim();
-          }
-          if (!lengthSeconds) {
-            lengthSeconds = parseYouTubeDurationSeconds(videoDetails?.lengthSeconds);
-          }
-          const captionsObj = playerResp.captions as
-            | {
-                playerCaptionsTracklistRenderer?: {
-                  captionTracks?: YouTubeCaptionTrack[];
-                };
-              }
-            | undefined;
-          const rawTracks = captionsObj?.playerCaptionsTracklistRenderer?.captionTracks;
-          if (captionTracks.length === 0 && Array.isArray(rawTracks) && rawTracks.length > 0) {
-            captionTracks = rawTracks;
-          }
-        }
-      }
-    } catch (watchErr) {
-      diagnostics.push(
-        `Watch page: ${watchErr instanceof Error ? watchErr.message : String(watchErr)}`
-      );
-    }
+    await tryInnerTubeClient(
+      {
+        clientName: 'IOS',
+        clientVersion: '19.29.1',
+        deviceMake: 'Apple',
+        deviceModel: 'iPhone16,2',
+        hl: 'ar',
+        gl: 'EG',
+      },
+      'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)'
+    );
   }
 
   return { title, description, lengthSeconds, captionTracks, diagnostics };
@@ -2224,13 +2237,13 @@ export async function extractYouTubeTranscriptTwoTier(params: {
   const fetchImpl = params.fetchFn || fetch;
   const { videoId, canonicalUrl } = extractYouTubeVideoId(params.url);
 
-  // Fast explicit slice path: skip Step 1/2 when browser loop requests chunk N (startSec..endSec)
+  // Fast explicit slice path: skip Step 1/2 ONLY for continuation slices (startSec > 0)
   if (
     typeof params.startSec === 'number' &&
     typeof params.endSec === 'number' &&
     Number.isFinite(params.startSec) &&
     Number.isFinite(params.endSec) &&
-    params.startSec >= 0 &&
+    params.startSec > 0 &&
     params.endSec > params.startSec
   ) {
     return extractYouTubeWithGeminiDirect({
@@ -2290,7 +2303,7 @@ export async function extractYouTubeTranscriptTwoTier(params: {
     diagnosticParts.push('Step 1 (Supadata): skipped (SUPADATA_API_KEY not configured)');
   }
 
-  // Step 2: YouTube InnerTube /youtubei/v1/player (IOS + ANDROID) captionTracks -> XML/JSON3 parser
+  // Step 2: YouTube Watch HTML (INNERTUBE_API_KEY + ytInitialPlayerResponse) + InnerTube ANDROID/IOS captionTracks -> XML/JSON3 parser
   const { result: instantCaptions, metadata } =
     await fetchYouTubeInstantCaptionsWithMetadata({
       url: params.url,
@@ -2312,13 +2325,15 @@ export async function extractYouTubeTranscriptTwoTier(params: {
 
   const diagnosticPrefix = diagnosticParts.join('; ');
 
-  // Step 3: Gemini fallback (gemini-3.5-flash-lite + MEDIA_RESOLUTION_LOW)
+  // Step 3: Gemini fallback (gemini-3.5-flash-lite + MEDIA_RESOLUTION_LOW, 65s video fetch timeout)
   try {
     return await extractYouTubeWithGeminiDirect({
       url: params.url,
       geminiApiKey: params.geminiApiKey,
       title: metadata.title || params.titleHint || undefined,
       lengthSeconds: metadata.lengthSeconds ?? params.durationSeconds,
+      startSec: params.startSec,
+      endSec: params.endSec,
       singleChunkMode: params.singleChunkMode,
       diagnosticPrefix,
       prompt: params.prompt,
