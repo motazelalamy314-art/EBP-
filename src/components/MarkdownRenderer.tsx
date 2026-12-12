@@ -18,7 +18,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { SourceItem, SubjectId } from '../types/study';
+import type { AppSettings, SourceItem, SubjectId } from '../types/study';
 import {
   extractSourcePageTextExcerpt,
   renderPdfPageAsImage,
@@ -27,6 +27,7 @@ import {
 import {
   extractReferencedSourceIdsFromMarkdown,
   isWebImageForbiddenSubject,
+  normalizeMixedArabicEnglishSpacing,
   normalizeSvgCodeBlocksInMarkdown,
   parseDiagramBlock,
   parseSvgDimensions,
@@ -40,7 +41,12 @@ import {
 } from '../utils/visualMarkers';
 export { parseDiagramBlock };
 import { isSafeSourceImageDataUrl, normalizeSearchText } from '../utils/sourceLookup';
-import { STORAGE_KEY } from '../utils/studyLogic';
+import {
+  STORAGE_KEY,
+  createDefaultSettings,
+  isStrictArabicSubject,
+} from '../utils/studyLogic';
+import { summarizeSourcePageContent } from '../utils/aiClient';
 
 interface MarkdownRendererProps {
   content: string;
@@ -256,7 +262,9 @@ const ImageLightboxModal: React.FC<{
           <div className="min-w-0">
             <h4 className="text-sm font-bold text-white truncate">{title}</h4>
             {subtitle && (
-              <p className="text-xs text-slate-400 truncate mt-0.5">{subtitle}</p>
+              <p dir="auto" className="bidi-plaintext text-xs text-slate-400 truncate mt-0.5">
+                {normalizeMixedArabicEnglishSpacing(subtitle)}
+              </p>
             )}
           </div>
 
@@ -355,13 +363,68 @@ function readSourcesFromLocalStorage(): SourceItem[] {
   }
 }
 
+const sourcePageSummaryCache = new Map<string, string>();
+
+function readSettingsFromLocalStorage(): AppSettings {
+  const defaults = createDefaultSettings();
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as { settings?: Partial<AppSettings> };
+    if (parsed?.settings && typeof parsed.settings === 'object') {
+      return { ...defaults, ...parsed.settings };
+    }
+    return defaults;
+  } catch {
+    return defaults;
+  }
+}
+
+async function downscaleDataUrlForSummary(
+  dataUrl: string,
+  maxWidth = 1024,
+  quality = 0.72
+): Promise<string> {
+  if (typeof document === 'undefined' || !dataUrl.startsWith('data:image/')) {
+    return dataUrl;
+  }
+  if (dataUrl.length <= 220_000) {
+    return dataUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 const SourcePageVisualCard: React.FC<{
   citation: SourcePageCitation;
   sources?: SourceItem[];
-}> = ({ citation, sources = [] }) => {
+  strictArabic?: boolean;
+}> = ({ citation, sources = [], strictArabic = false }) => {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [textExcerpt, setTextExcerpt] = useState<string>('');
+  const [groundedSummary, setGroundedSummary] = useState<string>('');
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
   const [isRelinkingPdf, setIsRelinkingPdf] = useState<boolean>(false);
   const [relinkError, setRelinkError] = useState<string>('');
@@ -389,11 +452,73 @@ const SourcePageVisualCard: React.FC<{
 
   const resolvedSourceId = matchedSource?.id || citation.sourceId;
 
+  const generateGroundedSummary = useCallback(
+    async (
+      actualPageText: string,
+      actualPageImageUrl: string | null,
+      isCancelled: () => boolean
+    ) => {
+      const cleanText = actualPageText
+        .replace(/\[صفحة مصوّرة أو تحتوي على رسومات وأشكال توضيحية\]/g, '')
+        .trim();
+      const hasUsableImage = Boolean(
+        actualPageImageUrl && isSafeSourceImageDataUrl(actualPageImageUrl)
+      );
+
+      if (!cleanText && !hasUsableImage) {
+        return;
+      }
+
+      const cacheKey = [
+        resolvedSourceId,
+        citation.pageNumber,
+        strictArabic ? 'ar' : 'mix',
+        cleanText.slice(0, 120),
+        hasUsableImage ? 'img' : 'txt',
+      ].join('|');
+
+      const cached = sourcePageSummaryCache.get(cacheKey);
+      if (cached) {
+        if (!isCancelled()) {
+          setGroundedSummary(cached);
+        }
+        return;
+      }
+
+      try {
+        const shouldSendImage = hasUsableImage && cleanText.length < 180;
+        const preparedImage =
+          shouldSendImage && actualPageImageUrl
+            ? await downscaleDataUrlForSummary(actualPageImageUrl)
+            : null;
+
+        if (isCancelled()) return;
+
+        const summary = await summarizeSourcePageContent({
+          settings: readSettingsFromLocalStorage(),
+          pageNumber: citation.pageNumber,
+          pageText: cleanText || undefined,
+          pageImageDataUrl: preparedImage,
+          strictArabic,
+        });
+
+        if (summary && !isCancelled()) {
+          sourcePageSummaryCache.set(cacheKey, summary);
+          setGroundedSummary(summary);
+        }
+      } catch {
+        // Keep normalized citation description gracefully if provider is unavailable
+      }
+    },
+    [resolvedSourceId, citation.pageNumber, strictArabic]
+  );
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setTextExcerpt('');
     setImageUrl(null);
+    setGroundedSummary('');
     setRelinkError('');
 
     const findFallbackImage = (): string | null => {
@@ -412,38 +537,39 @@ const SourcePageVisualCard: React.FC<{
     };
 
     const loadSnapshot = async () => {
+      const extractedPageText = extractSourcePageTextExcerpt(
+        matchedSource?.content || '',
+        citation.pageNumber
+      );
+
+      let resolvedImg: string | null = null;
       try {
-        const renderedPng = await renderPdfPageAsImage(
+        resolvedImg = await renderPdfPageAsImage(
           resolvedSourceId,
           citation.pageNumber,
           { scale: 2.0, sourceTitle: matchedSource?.title }
         );
-        if (!cancelled) {
-          setImageUrl(renderedPng);
-          setLoading(false);
-        }
       } catch {
-        const fallbackImg = findFallbackImage();
-        if (!cancelled) {
-          if (fallbackImg) {
-            setImageUrl(fallbackImg);
-          } else {
-            const extractedPageText = extractSourcePageTextExcerpt(
-              matchedSource?.content || '',
-              citation.pageNumber
-            );
-            setTextExcerpt(extractedPageText);
-          }
-          setLoading(false);
-        }
+        resolvedImg = findFallbackImage();
       }
+
+      if (cancelled) return;
+
+      if (resolvedImg) {
+        setImageUrl(resolvedImg);
+      } else {
+        setTextExcerpt(extractedPageText);
+      }
+      setLoading(false);
+
+      void generateGroundedSummary(extractedPageText, resolvedImg, () => cancelled);
     };
 
     void loadSnapshot();
     return () => {
       cancelled = true;
     };
-  }, [resolvedSourceId, citation.pageNumber, matchedSource]);
+  }, [resolvedSourceId, citation.pageNumber, matchedSource, generateGroundedSummary]);
 
   const handleInlinePdfSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -475,6 +601,11 @@ const SourcePageVisualCard: React.FC<{
       );
       setImageUrl(renderedPng);
       setTextExcerpt('');
+      const extractedPageText = extractSourcePageTextExcerpt(
+        matchedSource?.content || '',
+        citation.pageNumber
+      );
+      void generateGroundedSummary(extractedPageText, renderedPng, () => false);
     } catch (err) {
       setRelinkError(
         err instanceof Error
@@ -487,6 +618,10 @@ const SourcePageVisualCard: React.FC<{
   };
 
   const sourceDisplayName = matchedSource?.title || 'ملف المصدر المرفق';
+  const displayDescription = useMemo(
+    () => normalizeMixedArabicEnglishSpacing(groundedSummary || citation.description),
+    [groundedSummary, citation.description]
+  );
   const fallbackContentPreview = useMemo(() => {
     if (textExcerpt) return textExcerpt;
     const rawContent = (matchedSource?.content || '').trim();
@@ -507,24 +642,34 @@ const SourcePageVisualCard: React.FC<{
       className="my-4 rounded-2xl border border-indigo-500/30 bg-indigo-50/70 dark:bg-slate-900/90 overflow-hidden shadow-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-indigo-500/10 dark:bg-indigo-500/15 border-b border-indigo-500/20">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
             <FileText className="w-4 h-4" />
           </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
                 صفحة {citation.pageNumber} من الكتاب
               </span>
-              <span className="text-[11px] text-slate-600 dark:text-slate-400 truncate max-w-[240px]">
-                · {sourceDisplayName}
+              <span
+                aria-hidden="true"
+                className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0"
+              >
+                ·
+              </span>
+              <span
+                dir="ltr"
+                title={sourceDisplayName}
+                className="block min-w-0 max-w-[240px] text-[11px] text-slate-600 dark:text-slate-400 text-right overflow-hidden text-ellipsis whitespace-nowrap"
+              >
+                {sourceDisplayName}
               </span>
             </div>
             <p
               dir="auto"
-              className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate"
+              className="bidi-plaintext text-xs sm:text-sm font-semibold text-slate-900 dark:text-white leading-relaxed"
             >
-              {citation.description}
+              {displayDescription}
             </p>
           </div>
         </div>
@@ -567,11 +712,11 @@ const SourcePageVisualCard: React.FC<{
             type="button"
             onClick={() => setIsExpanded(true)}
             className="group relative block w-full text-center focus:outline-none"
-            aria-label={`تكبير صفحة ${citation.pageNumber}: ${citation.description}`}
+            aria-label={`تكبير صفحة ${citation.pageNumber}: ${displayDescription}`}
           >
             <img
               src={imageUrl}
-              alt={`${sourceDisplayName} - صفحة ${citation.pageNumber}: ${citation.description}`}
+              alt={`${sourceDisplayName} - صفحة ${citation.pageNumber}: ${displayDescription}`}
               className="mx-auto max-h-[420px] w-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white shadow-md object-contain group-hover:ring-2 group-hover:ring-indigo-500 transition-all"
             />
           </button>
@@ -634,7 +779,7 @@ const SourcePageVisualCard: React.FC<{
       {isExpanded && imageUrl && (
         <ImageLightboxModal
           title={`${sourceDisplayName} — صفحة ${citation.pageNumber}`}
-          subtitle={citation.description}
+          subtitle={displayDescription}
           imageUrl={imageUrl}
           onDownloadPng={() =>
             triggerDataUrlDownload(
@@ -1378,6 +1523,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             key={`page_${idx}_${seg.citation.sourceId}_${seg.citation.pageNumber}`}
             citation={seg.citation}
             sources={sources}
+            strictArabic={isStrictArabicSubject(
+              subjectNameAr,
+              subjectId === 'general' ? undefined : subjectId
+            )}
           />
         ) : seg.type === 'web_image' ? (
           <WebImageVisualCard

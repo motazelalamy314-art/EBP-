@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   extractPdfPageNumbersFromContent,
   normalizeMermaidSyntax,
+  normalizeMixedArabicEnglishSpacing,
   normalizeSvgCodeBlocksInMarkdown,
   parseSourcePageTag,
   parseSvgDimensions,
@@ -174,4 +175,25 @@ test('parseWebImageTag and splitMarkdownWithVisualMarkers extract [[WEB_IMAGE]] 
   }
   assert.equal(segments[3]?.type, 'source_page');
 });
+
+test('normalizeMixedArabicEnglishSpacing and parseSourcePageTag prevent Arabic و from merging with English terms', () => {
+  assert.equal(
+    normalizeMixedArabicEnglishSpacing('صفحة 12 تحتوي على قسم Algorithm وPython Functions'),
+    'صفحة 12 تحتوي على قسم Algorithm و Python Functions'
+  );
+  assert.equal(
+    normalizeMixedArabicEnglishSpacing('شرحAlgorithmوFunctions في ملف الـPDF'),
+    'شرح Algorithm و Functions في ملف الـPDF'
+  );
+
+  const parsed = parseSourcePageTag(
+    'src_prog_1 | 12 | صفحة 12 تحتوي على قسم Algorithm وPython Functions'
+  );
+  assert.deepEqual(parsed, {
+    sourceId: 'src_prog_1',
+    pageNumber: 12,
+    description: 'صفحة 12 تحتوي على قسم Algorithm و Python Functions',
+  });
+});
+
 

@@ -70,6 +70,20 @@ export function extractPdfPageNumbersFromContent(
   return Array.from(pages).sort((a, b) => a - b);
 }
 
+/**
+ * Ensures clean spacing between Arabic letters (such as 'و') and adjacent English words
+ * so mixed Arabic/English phrases never visually collide (e.g., 'وPython' -> 'و Python',
+ * 'وFunctions' -> 'و Functions'). Excludes tatweel (ـ) so prefixes like 'الـPDF' stay intact.
+ */
+export function normalizeMixedArabicEnglishSpacing(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/([\u0621-\u063A\u0641-\u064A\u066E-\u06D3])([A-Za-z])/g, '$1 $2')
+    .replace(/([A-Za-z])([\u0621-\u063A\u0641-\u064A\u066E-\u06D3])/g, '$1 $2')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 export function parseSourcePageTag(rawInner: string): Omit<SourcePageCitation, 'raw'> | null {
   const parts = (rawInner || '').split('|').map((p) => p.trim());
   if (parts.length < 2) return null;
@@ -81,7 +95,8 @@ export function parseSourcePageTag(rawInner: string): Omit<SourcePageCitation, '
   const pageNumber = Number.parseInt(pageMatch[0], 10);
   if (!Number.isFinite(pageNumber) || pageNumber < 1) return null;
 
-  const description = parts.slice(2).join(' | ').trim() || `صفحة ${pageNumber} من المصدر`;
+  const rawDescription = parts.slice(2).join(' | ').trim() || `صفحة ${pageNumber} من المصدر`;
+  const description = normalizeMixedArabicEnglishSpacing(rawDescription) || `صفحة ${pageNumber} من المصدر`;
   return {
     sourceId,
     pageNumber,

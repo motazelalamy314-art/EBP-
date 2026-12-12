@@ -68,11 +68,14 @@ import {
 } from './sourceLookup.ts';
 import {
   ARABIC_GRAMMAR_ACCURACY_RULE,
+  STRICT_SOURCE_PAGE_SUMMARY_PROMPT,
+  buildSourcePageSummaryPrompts,
   buildVisualAndCitationInstructions,
   isArabicSubjectContext,
   isWebImageForbiddenSubject,
   resolveEffectiveModel,
   stripWebImageDirectives,
+  summarizeSourcePageContent,
 } from './aiClient.ts';
 import {
   extractReferencedSourceIdsFromMarkdown,
@@ -1865,6 +1868,53 @@ test('Rule A vs Rule B subject language & visual diagram rules generalize cleanl
     'openrouter/free'
   );
 });
+
+test('Source page summary prompts strictly enforce actual page content grounding and Arabic/English spacing', async () => {
+  const { systemInstruction, userPrompt } = buildSourcePageSummaryPrompts({
+    pageNumber: 12,
+    pageText: 'Flowcharts use symbols like oval for Start/End and diamond for Decision.',
+    hasPageImage: false,
+    strictArabic: false,
+  });
+
+  assert.ok(systemInstruction.includes(STRICT_SOURCE_PAGE_SUMMARY_PROMPT));
+  assert.ok(userPrompt.includes(STRICT_SOURCE_PAGE_SUMMARY_PROMPT));
+  assert.ok(userPrompt.includes('Flowcharts use symbols like oval'));
+  assert.ok(userPrompt.includes('صفحة 12'));
+  assert.equal(userPrompt.includes('grade-10-programming'), false);
+
+  // Citation instructions also embed the strict page-grounding rule when PDF sources exist
+  const citationInstructions = buildVisualAndCitationInstructions({
+    activeSources: [
+      {
+        id: 'src_prog_pdf',
+        subjectId: 'programming',
+        title: 'grade-10-programming-and-ai-student-book-term-1.pdf',
+        type: 'ministry_book',
+        content: '--- [صفحة 12] ---\nFlowchart symbols overview.',
+        charCount: 45,
+        pageCount: 120,
+        active: true,
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    strictArabic: false,
+    subjectId: 'programming',
+    subjectNameAr: 'Programming & AI',
+  });
+  assert.ok(citationInstructions.includes(STRICT_SOURCE_PAGE_SUMMARY_PROMPT));
+  assert.ok(citationInstructions.includes('Algorithm و Python Functions'));
+
+  // summarizeSourcePageContent must return empty string without calling any provider when no actual page text or image exists
+  const emptySummary = await summarizeSourcePageContent({
+    settings: createInitialState().settings,
+    pageNumber: 12,
+    pageText: '[صفحة مصوّرة أو تحتوي على رسومات وأشكال توضيحية]',
+    pageImageDataUrl: null,
+  });
+  assert.equal(emptySummary, '');
+});
+
 
 
 

@@ -44,6 +44,7 @@ import {
 import {
   extractPdfPageNumbersFromContent,
   isWebImageForbiddenSubject,
+  normalizeMixedArabicEnglishSpacing,
   stripWebImageDirectives,
 } from './visualMarkers';
 export { isWebImageForbiddenSubject, stripWebImageDirectives };
@@ -284,6 +285,9 @@ export function isArabicSubjectContext(
   );
 }
 
+export const STRICT_SOURCE_PAGE_SUMMARY_PROMPT =
+  "Summarize ONLY the actual text/image content provided for this specific page in 1 concise Egyptian-Arabic sentence. Do NOT guess, infer, or hallucinate topics from the PDF filename. Always leave spaces around English technical terms (e.g., 'قسم Algorithm و Python Functions') so Arabic letters like 'و' never merge into English words.";
+
 export function buildVisualAndCitationInstructions(params: {
   activeSources?: SourceItem[];
   strictArabic: boolean;
@@ -336,13 +340,14 @@ export function buildVisualAndCitationInstructions(params: {
     sections.push(
       [
         '### تعليمات عرض صفحات الكتب والـ PDF التفاعلية (مهم جداً):',
-        'الطالب لديه صفحات مرفوعة ومفهرسة بالعلامة `--- [صفحة X] ---` من المصادر التالية:',
+        'الطالب لديه صفحات مرفوعة ومفهرسة بالعلامة `--- [صفحة X] ---` من المصادر التالية (الأسماء التالية لتحديد `sourceId` فقط وممنوع تماماً استنتاج أو تخمين محتوى أي صفحة من اسم ملف الـ PDF):',
         ...pdfSourcesCatalog,
-        'كلما اعتمدت على صفحة من أي مصدر أعلاه تحتوي على رسم توضيحي، خريطة، جدول مقارنة، مخطط، أو ملخص مباشر للدرس، يجب عليك كتابة سطر مستقل بالصيغة الحرفية التالية ليظهر للطالب صورة الصفحة الأصلية داخل الشرح:',
+        'كلما اعتمدت على صفحة من أي مصدر أعلاه ظهر نصها الفعلي (`--- [صفحة X] ---`) أو صورتها المرفقة داخل المقتطفات، يجب عليك كتابة سطر مستقل بالصيغة الحرفية التالية ليظهر للطالب صورة الصفحة الأصلية داخل الشرح:',
         '`[[SOURCE_PAGE: sourceId | pageNumber | وصف الصفحة]]`',
+        STRICT_SOURCE_PAGE_SUMMARY_PROMPT,
         strictArabic
-          ? 'مثال توضيحي: `[[SOURCE_PAGE: src_123 | 14 | جدول مقارنة مراحل التفكير الفلسفي]]` — التزم بنسخ معرّف المصدر ورقم الصفحة بدقة، واجعل وصف الصفحة بالعامية المصرية الواضحة فقط بدون أي كلمات إنجليزية.'
-          : 'مثال: `[[SOURCE_PAGE: src_123 | 14 | مخطط دورة الماء والنظام البيئي]]` — التزم بنسخ `sourceId` ورقم الصفحة الصحيح كما ورد في المصدر.',
+          ? 'مثال توضيحي: `[[SOURCE_PAGE: src_123 | 14 | جدول مقارنة مراحل التفكير الفلسفي]]` — التزم بنسخ معرّف المصدر ورقم الصفحة بدقة، وصف فقط المحتوى الفعلي الموجود في هذه الصفحة بالعامية المصرية الواضحة فقط بدون أي كلمات إنجليزية.'
+          : 'مثال: `[[SOURCE_PAGE: src_123 | 14 | صفحة 14 بتشرح قسم Algorithm و Python Functions بالتفصيل]]` — التزم بنسخ `sourceId` ورقم الصفحة الصحيح، ولخّص فقط النص أو الصورة الفعلية للصفحة بدون تخمين من اسم الملف، واترك دائماً مسافة قبل وبعد أي مصطلح إنجليزي حتى لا يلتصق حرف «و» بالكلمات الإنجليزية.',
       ].join('\n')
     );
   }
@@ -3081,6 +3086,193 @@ export async function generateFlashcardsDeck(params: {
     matchedExcerptsCount: plan.matchedExcerptsCount,
     strictArabic: plan.strictArabic,
   };
+}
+
+const PAGE_IMAGE_PLACEHOLDER_RE = /\[صفحة مصوّرة أو تحتوي على رسومات وأشكال توضيحية\]/g;
+
+function cleanExtractedPageTextForSummary(rawText?: string): string {
+  return (rawText || '')
+    .replace(PAGE_IMAGE_PLACEHOLDER_RE, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Builds strictly grounded system & user prompts for summarizing a single PDF/source page.
+ * Intentionally accepts ONLY the actual extracted OCR/PDF text and/or rendered page image —
+ * NEVER the PDF filename or book title — to prevent hallucinating topics from filenames.
+ */
+export function buildSourcePageSummaryPrompts(params: {
+  pageNumber: number;
+  pageText?: string;
+  hasPageImage?: boolean;
+  strictArabic?: boolean;
+}): { systemInstruction: string; userPrompt: string } {
+  const { pageNumber, hasPageImage = false, strictArabic = false } = params;
+  const cleanText = cleanExtractedPageTextForSummary(params.pageText);
+  const clippedText =
+    cleanText.length > 5000 ? `${cleanText.slice(0, 5000).trim()}...` : cleanText;
+
+  const systemParts = [
+    STRICT_SOURCE_PAGE_SUMMARY_PROMPT,
+    strictArabic
+      ? STRICT_ARABIC_SYSTEM_INSTRUCTION
+      : 'اكتب جملة واحدة فقط بالعامية المصرية الواضحة والمختصرة بدون أي مقدمات أو نقاط أو علامات اقتباس، واترك مسافة واضحة حول كل كلمة إنجليزية (مثال: «قسم Algorithm و Python Functions»).',
+  ];
+
+  const userLines: string[] = [
+    STRICT_SOURCE_PAGE_SUMMARY_PROMPT,
+    `المطلوب: اكتب جملة واحدة مختصرة بالعامية المصرية توضّح محتوى صفحة ${pageNumber} الفعلي فقط.`,
+  ];
+
+  if (clippedText) {
+    userLines.push(
+      `النص الفعلي المستخرج من صفحة ${pageNumber}:\n"""\n${clippedText}\n"""`
+    );
+  }
+  if (hasPageImage) {
+    userLines.push(
+      clippedText
+        ? `مرفق أيضاً صورة صفحة ${pageNumber} الفعلية للتحقق من أي جداول أو رسومات أو عناوين داخل الصفحة.`
+        : `مرفق صورة صفحة ${pageNumber} الفعلية. اقرأ محتواها المرئي بدقة ولخّصه في جملة واحدة مختصرة بالعامية المصرية.`
+    );
+  }
+  userLines.push('أعد الجملة الواحدة مباشرة بدون مقدمات أو ترقيم أو أسطر إضافية.');
+
+  return {
+    systemInstruction: systemParts.join('\n\n'),
+    userPrompt: userLines.join('\n\n'),
+  };
+}
+
+function finalizeGroundedPageSummary(raw: string, strictArabic: boolean): string {
+  const singleLine = (raw || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^[-*•#\d.\s]+/, '').trim())
+    .filter(Boolean)[0] || '';
+  const unquoted = singleLine
+    .replace(/^[«"'"`]+|[»"'"`]+$/g, '')
+    .trim();
+  if (!unquoted) return '';
+  const sanitized = strictArabic
+    ? sanitizeStrictArabicOutput(unquoted)
+    : sanitizeForeignTokenizerGlitches(unquoted);
+  return normalizeMixedArabicEnglishSpacing(sanitized);
+}
+
+/**
+ * Generates a strictly grounded 1-sentence Egyptian-Arabic summary for a single source page
+ * using ONLY that page's actual extracted OCR/PDF text and/or rendered page image.
+ * Never receives or relies on the PDF filename.
+ */
+export async function summarizeSourcePageContent(params: {
+  settings: AppSettings;
+  pageNumber: number;
+  pageText?: string;
+  pageImageDataUrl?: string | null;
+  strictArabic?: boolean;
+}): Promise<string> {
+  const {
+    settings,
+    pageNumber,
+    pageText,
+    pageImageDataUrl,
+    strictArabic = false,
+  } = params;
+
+  const cleanText = cleanExtractedPageTextForSummary(pageText);
+  const validImageUrl =
+    pageImageDataUrl && isSafeSourceImageDataUrl(pageImageDataUrl)
+      ? pageImageDataUrl.trim()
+      : null;
+
+  if (!cleanText && !validImageUrl) {
+    return '';
+  }
+
+  const { systemInstruction, userPrompt } = buildSourcePageSummaryPrompts({
+    pageNumber,
+    pageText: cleanText,
+    hasPageImage: Boolean(validImageUrl),
+    strictArabic,
+  });
+
+  const openAiUserContent: string | Array<Record<string, unknown>> = validImageUrl
+    ? [
+        { type: 'text', text: userPrompt },
+        { type: 'image_url', image_url: { url: validImageUrl } },
+      ]
+    : userPrompt;
+
+  let rawResult = '';
+
+  if (settings.provider === 'ollama') {
+    const parsedImg = validImageUrl ? parseDataUrlBase64(validImageUrl) : null;
+    rawResult = await callOllamaChat(
+      settings,
+      systemInstruction,
+      userPrompt,
+      false,
+      parsedImg ? [parsedImg.data] : undefined,
+      0.15
+    );
+  } else if (settings.provider === 'openai_compatible') {
+    rawResult = await callOpenAiCompatible({
+      baseUrl: settings.openAiBaseUrl || '',
+      apiKey: settings.openAiApiKey || '',
+      model: resolveEffectiveModel(settings),
+      systemInstruction,
+      userContent: openAiUserContent,
+      temperature: 0.15,
+    });
+  } else if (shouldUseBackendOpenRouter(settings)) {
+    rawResult = await callBackendOpenRouter({
+      model: resolveBackendModel(settings),
+      temperature: 0.15,
+      maxTokens: 160,
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: openAiUserContent },
+      ],
+    });
+  } else {
+    const apiKey = getRequiredGeminiKey(settings);
+    const parts: GeminiPart[] = [{ text: userPrompt }];
+    if (validImageUrl) {
+      const parsedImg = parseDataUrlBase64(validImageUrl);
+      if (parsedImg) {
+        parts.push({
+          inlineData: {
+            mimeType: parsedImg.mimeType,
+            data: parsedImg.data,
+          },
+        });
+      }
+    }
+    const { result } = await callGeminiWithDirectFallback({
+      primaryModel: resolveEffectiveModel(settings),
+      fallbackModel: DEFAULT_GEMINI_MODEL,
+      maxAttempts: 2,
+      timeoutMs: 22000,
+      operation: (activeModel) =>
+        callGeminiDirect({
+          apiKey,
+          model: activeModel,
+          systemInstruction,
+          parts,
+          temperature: 0.15,
+          thinkingLevel:
+            activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
+              ? 'MINIMAL'
+              : undefined,
+        }),
+    });
+    rawResult = result;
+  }
+
+  return finalizeGroundedPageSummary(rawResult, strictArabic);
 }
 
 export {

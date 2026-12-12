@@ -39,6 +39,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.bidi-plaintext {
+  unicode-bidi: plaintext;
+}
+
 /* Global Dynamic Theme Variable Mappings (excludes #study-sheet-preview) */
 html,
 body,
