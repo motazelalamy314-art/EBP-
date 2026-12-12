@@ -169,7 +169,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const ocrCancelRef = useRef<boolean>(false);
 
   // Curriculum AI extraction & Egyptian study notes state
+  const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
+  const activeAnalysisIdRef = useRef<number>(0);
   const [isGeneratingNotes, setIsGeneratingNotes] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [analysisSummary, setAnalysisSummary] = useState<string>('');
@@ -238,6 +240,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       return;
     }
 
+    const runId = ++activeAnalysisIdRef.current;
+    const targetSubjectId = selectedSubjectId;
+    const targetSubjectDisplay = currentSubjectDisplay;
+
     setErrorMsg('');
     setStatusMessage('');
     setAnalysisSummary('');
@@ -250,21 +256,25 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
       const result = await extractCurriculumFromSources({
         settings: state.settings,
-        subjectId: selectedSubjectId,
-        subjectNameAr: currentSubjectDisplay,
+        subjectId: targetSubjectId,
+        subjectNameAr: targetSubjectDisplay,
         languageSchoolMode,
         sourcesText: combinedText,
       });
+
+      if (activeAnalysisIdRef.current !== runId) {
+        return;
+      }
 
       if (result.branches.length === 0) {
         setErrorMsg('لم يتم العثور على فروع أو دروس واضحة داخل المصادر النشطة.');
         return;
       }
 
-      onUpdateSubjectCurriculum(selectedSubjectId, result.branches);
+      onUpdateSubjectCurriculum(targetSubjectId, result.branches);
       const totalLessons = result.branches.reduce((sum, b) => sum + b.lessons.length, 0);
       setStatusMessage(
-        `تم التحليل العميق للمصادر بنجاح: استخراج ${result.branches.length} فروع و ${totalLessons} درس لمادة ${currentSubjectDisplay}.`
+        `تم التحليل العميق للمصادر بنجاح: استخراج ${result.branches.length} فروع و ${totalLessons} درس لمادة ${targetSubjectDisplay}.`
       );
       if (result.analysisSummary) {
         setAnalysisSummary(result.analysisSummary);
@@ -273,11 +283,16 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
         setAnalysisReport(result.analysisReport);
       }
     } catch (err) {
+      if (activeAnalysisIdRef.current !== runId) {
+        return;
+      }
       setErrorMsg(
         err instanceof Error ? err.message : 'حدث خطأ أثناء تحليل المصادر بالذكاء الاصطناعي.'
       );
     } finally {
-      setIsAnalyzing(false);
+      if (activeAnalysisIdRef.current === runId) {
+        setIsAnalyzing(false);
+      }
     }
   };
 
@@ -847,199 +862,206 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
   const handleSaveSource = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+
+    setIsSaving(true);
     setErrorMsg('');
     setSourceContentError('');
     setStatusMessage('');
 
-    if (sourceType === 'playlist' || hasYouTubePlaylistParam(externalUrlInput)) {
-      if (playlistData && selectedPlaylistIds.length > 0) {
-        await handleExtractSelectedPlaylistVideos();
-      } else {
-        await handleScrapeUrlPreview(externalUrlInput || rawText);
-      }
-      return;
-    }
-
-    const trimmedInput = rawText.trim() || externalUrlInput.trim();
-    const isLinkType =
-      sourceType === 'video_link' ||
-      sourceType === 'video_article' ||
-      sourceType === 'web_article';
-
-    let effectiveType: SourceType = sourceType;
-    let effectiveTitle = title.trim();
-    let effectiveContent = rawText.trim();
-    let effectiveSourceUrl = scrapedSourceUrl.trim() || undefined;
-    let shouldAutoRunWebPipeline = false;
-
-    if (isLinkType || isValidHttpUrl(trimmedInput)) {
-      if (!trimmedInput) {
-        const msg =
-          sourceType === 'video_link'
-            ? 'يرجى إدخال رابط فيديو أو مقال/موقع خارجي صحيح في خانة محتوى المصدر (يبدأ بـ http:// أو https://)'
-            : 'يرجى إدخال رابط الموقع/المقال أو نصه المستخرج في خانة محتوى المصدر.';
-        setSourceContentError(msg);
-        setErrorMsg(msg);
-        return;
-      }
-
-      if (isValidHttpUrl(trimmedInput)) {
-        const linkKind = detectLinkSourceKind(trimmedInput);
-        if (linkKind === 'youtube') {
-          setStatusMessage('');
-          setYoutubeChunkProgress(null);
-          setIsScrapingUrl(true);
-          try {
-            const yt = await fetchFullYouTubeTranscriptWithChunkProgress(trimmedInput, fetch, {
-              timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
-              onProgress: setYoutubeChunkProgress,
-            });
-            effectiveType = 'video_link';
-            effectiveTitle = effectiveTitle || yt.title;
-            effectiveContent = yt.content;
-            effectiveSourceUrl = yt.url;
-            shouldAutoRunWebPipeline = true;
-          } catch (err) {
-            const msg =
-              err instanceof Error && err.message.trim()
-                ? err.message.trim()
-                : typeof err === 'string' && err.trim()
-                ? err.trim()
-                : YOUTUBE_EXTRACTION_ERROR;
-            setSourceContentError(msg);
-            setErrorMsg(msg);
-            setIsScrapingUrl(false);
-            return;
-          } finally {
-            setIsScrapingUrl(false);
-            setYoutubeChunkProgress(null);
-          }
-        } else if (linkKind === 'web_article') {
-          setIsScrapingUrl(true);
-          try {
-            const scraped = await scrapeExternalSourceUrl(trimmedInput);
-            effectiveType = 'web_article';
-            effectiveTitle = effectiveTitle || scraped.title;
-            effectiveContent = scraped.content;
-            effectiveSourceUrl = scraped.url;
-            shouldAutoRunWebPipeline = true;
-          } catch (err) {
-            const msg =
-              err instanceof Error ? err.message : 'تعذر استخراج النص من الرابط الخارجي.';
-            setSourceContentError(msg);
-            setErrorMsg(msg);
-            setIsScrapingUrl(false);
-            return;
-          } finally {
-            setIsScrapingUrl(false);
-          }
+    try {
+      if (sourceType === 'playlist' || hasYouTubePlaylistParam(externalUrlInput)) {
+        if (playlistData && selectedPlaylistIds.length > 0) {
+          await handleExtractSelectedPlaylistVideos();
+        } else {
+          await handleScrapeUrlPreview(externalUrlInput || rawText);
         }
-      } else if (
-        effectiveType === 'video_link' &&
-        effectiveSourceUrl &&
-        isYouTubeUrl(effectiveSourceUrl) &&
-        effectiveContent &&
-        !isBareUrlOnlySourceContent(effectiveContent)
-      ) {
-        shouldAutoRunWebPipeline = !isSearchVideoDraft;
-      } else if (sourceType === 'video_link') {
-        const msg =
-          'يرجى إدخال رابط فيديو صحيح أو رابط مقال خارجي في خانة محتوى المصدر (يبدأ بـ http:// أو https://)';
-        setSourceContentError(msg);
-        setErrorMsg(msg);
         return;
-      } else if (effectiveType === 'web_article' && effectiveSourceUrl) {
-        shouldAutoRunWebPipeline = true;
       }
-    }
 
-    const validation = validateSourceSubmission({
-      title: effectiveTitle,
-      type: effectiveType,
-      content: effectiveContent,
-      sourceUrl: effectiveSourceUrl,
-      hasImages: attachedImages.length > 0,
-    });
-    if (!validation.ok) {
-      if (validation.field === 'content') {
-        setSourceContentError(validation.message);
+      const trimmedInput = rawText.trim() || externalUrlInput.trim();
+      const isLinkType =
+        sourceType === 'video_link' ||
+        sourceType === 'video_article' ||
+        sourceType === 'web_article';
+
+      let effectiveType: SourceType = sourceType;
+      let effectiveTitle = title.trim();
+      let effectiveContent = rawText.trim();
+      let effectiveSourceUrl = scrapedSourceUrl.trim() || undefined;
+      let shouldAutoRunWebPipeline = false;
+
+      if (isLinkType || isValidHttpUrl(trimmedInput)) {
+        if (!trimmedInput) {
+          const msg =
+            sourceType === 'video_link'
+              ? 'يرجى إدخال رابط فيديو أو مقال/موقع خارجي صحيح في خانة محتوى المصدر (يبدأ بـ http:// أو https://)'
+              : 'يرجى إدخال رابط الموقع/المقال أو نصه المستخرج في خانة محتوى المصدر.';
+          setSourceContentError(msg);
+          setErrorMsg(msg);
+          return;
+        }
+
+        if (isValidHttpUrl(trimmedInput)) {
+          const linkKind = detectLinkSourceKind(trimmedInput);
+          if (linkKind === 'youtube') {
+            setStatusMessage('');
+            setYoutubeChunkProgress(null);
+            setIsScrapingUrl(true);
+            try {
+              const yt = await fetchFullYouTubeTranscriptWithChunkProgress(trimmedInput, fetch, {
+                timeoutMs: DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
+                onProgress: setYoutubeChunkProgress,
+              });
+              effectiveType = 'video_link';
+              effectiveTitle = effectiveTitle || yt.title;
+              effectiveContent = yt.content;
+              effectiveSourceUrl = yt.url;
+              shouldAutoRunWebPipeline = true;
+            } catch (err) {
+              const msg =
+                err instanceof Error && err.message.trim()
+                  ? err.message.trim()
+                  : typeof err === 'string' && err.trim()
+                  ? err.trim()
+                  : YOUTUBE_EXTRACTION_ERROR;
+              setSourceContentError(msg);
+              setErrorMsg(msg);
+              return;
+            } finally {
+              setIsScrapingUrl(false);
+              setYoutubeChunkProgress(null);
+            }
+          } else if (linkKind === 'web_article') {
+            setIsScrapingUrl(true);
+            try {
+              const scraped = await scrapeExternalSourceUrl(trimmedInput);
+              effectiveType = 'web_article';
+              effectiveTitle = effectiveTitle || scraped.title;
+              effectiveContent = scraped.content;
+              effectiveSourceUrl = scraped.url;
+              shouldAutoRunWebPipeline = true;
+            } catch (err) {
+              const msg =
+                err instanceof Error ? err.message : 'تعذر استخراج النص من الرابط الخارجي.';
+              setSourceContentError(msg);
+              setErrorMsg(msg);
+              return;
+            } finally {
+              setIsScrapingUrl(false);
+            }
+          }
+        } else if (
+          effectiveType === 'video_link' &&
+          effectiveSourceUrl &&
+          isYouTubeUrl(effectiveSourceUrl) &&
+          effectiveContent &&
+          !isBareUrlOnlySourceContent(effectiveContent)
+        ) {
+          shouldAutoRunWebPipeline = !isSearchVideoDraft;
+        } else if (sourceType === 'video_link') {
+          const msg =
+            'يرجى إدخال رابط فيديو صحيح أو رابط مقال خارجي في خانة محتوى المصدر (يبدأ بـ http:// أو https://)';
+          setSourceContentError(msg);
+          setErrorMsg(msg);
+          return;
+        } else if (effectiveType === 'web_article' && effectiveSourceUrl) {
+          shouldAutoRunWebPipeline = true;
+        }
       }
-      setErrorMsg(validation.message);
-      return;
-    }
 
-    const { cleanTitle, cleanContent } = validation;
-    const pdfPayloadToPersist: Blob | ArrayBuffer | null =
-      lastPdfFile || lastPdfArrayBuffer;
-    const nextSourceId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-
-    let savedPdfBlob = false;
-    if (pdfPayloadToPersist) {
-      try {
-        await savePdfBlobForSource(nextSourceId, pdfPayloadToPersist, cleanTitle);
-        savedPdfBlob = true;
-      } catch {
-        savedPdfBlob = false;
+      const validation = validateSourceSubmission({
+        title: effectiveTitle,
+        type: effectiveType,
+        content: effectiveContent,
+        sourceUrl: effectiveSourceUrl,
+        hasImages: attachedImages.length > 0,
+      });
+      if (!validation.ok) {
+        if (validation.field === 'content') {
+          setSourceContentError(validation.message);
+        }
+        setErrorMsg(validation.message);
+        return;
       }
-    }
 
-    const newSourceDraft: Omit<SourceItem, 'id' | 'createdAt'> & { id?: string } = {
-      id: nextSourceId,
-      subjectId: selectedSubjectId,
-      title: cleanTitle,
-      type: effectiveType,
-      level: sourceLevel,
-      content: cleanContent || `[صور مرفقة: ${attachedImages.map((img) => img.label).join('، ')}]`,
-      sourceUrl: effectiveSourceUrl,
-      images: attachedImages.length > 0 ? attachedImages : undefined,
-      charCount: cleanContent.length,
-      pageCount,
-      hasPdfBlob: savedPdfBlob || undefined,
-      active: true,
-    };
+      const { cleanTitle, cleanContent } = validation;
+      const pdfPayloadToPersist: Blob | ArrayBuffer | null =
+        lastPdfFile || lastPdfArrayBuffer;
+      const nextSourceId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-    const createdSource = onAddSource(newSourceDraft);
-    const finalSourceId = createdSource?.id || nextSourceId;
-    if (pdfPayloadToPersist && (!savedPdfBlob || finalSourceId !== nextSourceId)) {
-      try {
-        await savePdfBlobForSource(finalSourceId, pdfPayloadToPersist, cleanTitle);
-        savedPdfBlob = true;
-      } catch {
-        // Initial save under nextSourceId / cleanTitle already preserved if available
+      let savedPdfBlob = false;
+      if (pdfPayloadToPersist) {
+        try {
+          await savePdfBlobForSource(nextSourceId, pdfPayloadToPersist, cleanTitle);
+          savedPdfBlob = true;
+        } catch {
+          savedPdfBlob = false;
+        }
       }
-    }
 
-    setTitle('');
-    setRawText('');
-    setExternalUrlInput('');
-    setScrapedSourceUrl('');
-    setSourceContentError('');
-    setPageCount(undefined);
-    setAttachedImages([]);
-    setPdfProgress(null);
-    setScannedWarning(false);
-    setLastPdfFile(null);
-    setLastPdfArrayBuffer(null);
-    setIsSearchVideoDraft(false);
-    setStatusMessage(
-      savedPdfBlob
-        ? `تمت إضافة "${cleanTitle}" (${sourceLevel}) وحفظ صفحات الـ PDF لعرضها تفاعلياً مع الشرح لمادة ${currentSubjectDisplay}.`
-        : `تمت إضافة "${cleanTitle}" (${sourceLevel}) وتفعيله كمصدر لمادة ${currentSubjectDisplay}.`
-    );
+      const newSourceDraft: Omit<SourceItem, 'id' | 'createdAt'> & { id?: string } = {
+        id: nextSourceId,
+        subjectId: selectedSubjectId,
+        title: cleanTitle,
+        type: effectiveType,
+        level: sourceLevel,
+        content: cleanContent || `[صور مرفقة: ${attachedImages.map((img) => img.label).join('، ')}]`,
+        sourceUrl: effectiveSourceUrl,
+        images: attachedImages.length > 0 ? attachedImages : undefined,
+        charCount: cleanContent.length,
+        pageCount,
+        hasPdfBlob: savedPdfBlob || undefined,
+        active: true,
+      };
 
-    const syntheticNewSource: SourceItem = {
-      ...newSourceDraft,
-      id: finalSourceId,
-      createdAt: createdSource?.createdAt || new Date().toISOString(),
-    };
+      const createdSource = onAddSource(newSourceDraft);
+      const finalSourceId = createdSource?.id || nextSourceId;
+      if (pdfPayloadToPersist && (!savedPdfBlob || finalSourceId !== nextSourceId)) {
+        try {
+          await savePdfBlobForSource(finalSourceId, pdfPayloadToPersist, cleanTitle);
+          savedPdfBlob = true;
+        } catch {
+          // Initial save under nextSourceId / cleanTitle already preserved if available
+        }
+      }
 
-    if (shouldAutoRunWebPipeline || state.settings.autoSyncSources) {
-      const syntheticList: SourceItem[] = [...activeSubjectSources, syntheticNewSource];
-      await runCurriculumAnalysis(syntheticList);
-    }
+      setTitle('');
+      setRawText('');
+      setExternalUrlInput('');
+      setScrapedSourceUrl('');
+      setSourceContentError('');
+      setPageCount(undefined);
+      setAttachedImages([]);
+      setPdfProgress(null);
+      setScannedWarning(false);
+      setLastPdfFile(null);
+      setLastPdfArrayBuffer(null);
+      setIsSearchVideoDraft(false);
+      setStatusMessage(
+        savedPdfBlob
+          ? `تمت إضافة "${cleanTitle}" (${sourceLevel}) وحفظ صفحات الـ PDF لعرضها تفاعلياً مع الشرح لمادة ${currentSubjectDisplay}.`
+          : `تمت إضافة "${cleanTitle}" (${sourceLevel}) وتفعيله كمصدر لمادة ${currentSubjectDisplay}.`
+      );
+      setIsSaving(false);
 
-    if (shouldAutoRunWebPipeline) {
-      await runEgyptianStudyNotesForSource(syntheticNewSource);
+      const syntheticNewSource: SourceItem = {
+        ...newSourceDraft,
+        id: finalSourceId,
+        createdAt: createdSource?.createdAt || new Date().toISOString(),
+      };
+
+      if (shouldAutoRunWebPipeline || state.settings.autoSyncSources) {
+        const syntheticList: SourceItem[] = [...activeSubjectSources, syntheticNewSource];
+        await runCurriculumAnalysis(syntheticList);
+      }
+
+      if (shouldAutoRunWebPipeline) {
+        await runEgyptianStudyNotesForSource(syntheticNewSource);
+      }
+    } finally {
+      setIsSaving(false);
+      setIsAnalyzing(false);
     }
   };
 
@@ -1082,6 +1104,8 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
               key={sub.id}
               type="button"
               onClick={() => {
+                activeAnalysisIdRef.current += 1;
+                setIsAnalyzing(false);
                 setSelectedSubjectId(sub.id);
                 setLevelFilter('all');
                 setErrorMsg('');
@@ -1918,10 +1942,13 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
           <button
             type="submit"
-            disabled={isExtractingPdf || isRunningOcr || isScrapingUrl || isExtractingPlaylist || isAnalyzing}
+            disabled={
+              isSaving ||
+              (!rawText.trim() && !externalUrlInput.trim() && attachedImages.length === 0)
+            }
             className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
           >
-            {isScrapingUrl || isExtractingPlaylist ? (
+            {isSaving || isScrapingUrl || isExtractingPlaylist ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>
@@ -1929,7 +1956,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                     ? youtubeChunkProgress.statusText
                     : isScrapingUrl && (isYouTubeUrl(externalUrlInput) || isYouTubeUrl(rawText)) && !isPlaylistMode
                     ? 'جاري جلب النص المفرغ من الفيديو...'
-                    : 'جاري تحليل واستخراج المحتوى وحفظه...'}
+                    : isScrapingUrl || isExtractingPlaylist
+                    ? 'جاري تحليل واستخراج المحتوى وحفظه...'
+                    : 'جاري حفظ المصدر وتفعيله...'}
                 </span>
               </>
             ) : (
