@@ -376,13 +376,13 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
           setTitle(res.playlistTitle);
         }
         setStatusMessage(
-          `تم جلب قائمة التشغيل ("${res.playlistTitle}") بنجاح (${res.videos.length} درس). حدد الدروس واضغط "استخراج وحفظ الدروس المحددة".`
+          `تم جلب قائمة التشغيل ("${res.playlistTitle}") بنجاح (${res.videos.length} فيديو). حدد الفيديوهات واضغط "تفريغ وحفظ الفيديوهات المحددة".`
         );
       } catch (err) {
         const msg =
           err instanceof Error && err.message
             ? err.message
-            : 'تعذر جلب دروس قائمة التشغيل من يوتيوب.';
+            : 'تعذر جلب فيديوهات قائمة التشغيل من يوتيوب.';
         setErrorMsg(msg);
         setSourceContentError(msg);
         setPlaylistData(null);
@@ -493,7 +493,6 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     let succeeded = 0;
     let failed = 0;
     const failures: string[] = [];
-    const addedSources: SourceItem[] = [];
 
     try {
       for (let idx = 0; idx < selectedVideos.length; idx += 1) {
@@ -526,11 +525,6 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
             active: true,
           };
           onAddSource(draft);
-          addedSources.push({
-            ...draft,
-            id: nextId,
-            createdAt: new Date().toISOString(),
-          });
           succeeded += 1;
         } catch (err) {
           failed += 1;
@@ -555,13 +549,10 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       setPlaylistFailedNotes(failures);
       if (succeeded > 0) {
         setStatusMessage(
-          `تم استخراج وحفظ ${succeeded} من أصل ${selectedVideos.length} درس في مادة ${currentSubjectDisplay}.${
-            failed > 0 ? ` تعذر استخراج ${failed} درس.` : ''
+          `تم تفريغ وحفظ ${succeeded} من أصل ${selectedVideos.length} فيديو في مادة ${currentSubjectDisplay} كمصادر نصية مفرغة.${
+            failed > 0 ? ` تعذر تفريغ ${failed} فيديو.` : ''
           }`
         );
-        if (state.settings.autoSyncSources) {
-          await runCurriculumAnalysis([...activeSubjectSources, ...addedSources]);
-        }
       } else if (failures.length > 0) {
         setErrorMsg(failures[0]);
       }
@@ -1379,7 +1370,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                     ) : (
                       <Globe className="w-3.5 h-3.5" />
                     )}
-                    <span>{isPlaylistMode ? 'جلب دروس القائمة' : 'جلب النص من الرابط'}</span>
+                    <span>{isPlaylistMode ? 'جلب فيديوهات القائمة' : 'جلب النص من الرابط'}</span>
                   </>
                 )}
               </button>
@@ -1526,7 +1517,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                       {playlistData.playlistTitle}
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      تم تحديد {selectedPlaylistIds.length} من {playlistData.videos.length} درس
+                      تم تحديد {selectedPlaylistIds.length} من {playlistData.videos.length} فيديو
                     </p>
                   </div>
                   <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 cursor-pointer select-none">
@@ -1592,7 +1583,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                         )}
                         <span className="truncate">
                           {isExtractingPlaylist
-                            ? `جاري استخراج الدرس ${playlistProgress.current} من ${playlistProgress.total}...`
+                            ? `جاري تفريغ الفيديو ${playlistProgress.current} من ${playlistProgress.total}...`
                             : `اكتمل: ${playlistProgress.succeeded} نجاح${
                                 playlistProgress.failed > 0
                                   ? ` · ${playlistProgress.failed} تعذر`
@@ -1626,7 +1617,7 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
 
                 {playlistFailedNotes.length > 0 && (
                   <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-200 space-y-1">
-                    <p className="font-bold">دروس تعذر استخراجها:</p>
+                    <p className="font-bold">فيديوهات تعذر تفريغها:</p>
                     <ul className="list-disc list-inside space-y-0.5">
                       {playlistFailedNotes.map((note, idx) => (
                         <li key={idx}>{note}</li>
@@ -1648,14 +1639,14 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       <span>
                         {playlistProgress
-                          ? `جاري استخراج الدرس ${playlistProgress.current} من ${playlistProgress.total}...`
-                          : 'جاري استخراج الدروس...'}
+                          ? `جاري تفريغ الفيديو ${playlistProgress.current} من ${playlistProgress.total}...`
+                          : 'جاري تفريغ الفيديوهات...'}
                       </span>
                     </>
                   ) : (
                     <>
                       <ListVideo className="w-3.5 h-3.5" />
-                      <span>استخراج وحفظ الدروس المحددة</span>
+                      <span>تفريغ وحفظ الفيديوهات المحددة</span>
                     </>
                   )}
                 </button>
