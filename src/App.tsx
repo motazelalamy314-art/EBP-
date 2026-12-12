@@ -36,6 +36,16 @@ import {
 } from './utils/websiteControl';
 import { Sidebar } from './components/Sidebar';
 import { LessonVerificationModal } from './components/LessonVerificationModal';
+import {
+  PomodoroBreakModal,
+  PomodoroFloatingMiniTimer,
+} from './components/PomodoroBreakModal';
+import {
+  PomodoroProvider,
+  isStudyLockedPage,
+  usePomodoro,
+} from './context/PomodoroContext';
+import { isWebsiteCommandBlockedDuringBreak } from './utils/pomodoroLock';
 import { DashboardPage } from './pages/DashboardPage';
 import { StudyRoomPage } from './pages/StudyRoomPage';
 import { TeacherChatPage } from './pages/TeacherChatPage';
@@ -102,6 +112,42 @@ function loadPersistedState(): AppState {
 
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadPersistedState());
+
+  const handleLogPomodoroMinutes = useCallback((minutes: number) => {
+    const today = getTodayDateString();
+    setState((prev) => {
+      const hasToday = prev.studyDates.includes(today);
+      return {
+        ...prev,
+        studyMinutes: prev.studyMinutes + Math.max(1, minutes),
+        studyDates: hasToday ? prev.studyDates : [...prev.studyDates, today],
+      };
+    });
+  }, []);
+
+  return (
+    <PomodoroProvider
+      focusMinutes={state.settings.pomodoroFocusMinutes}
+      breakMinutes={state.settings.pomodoroBreakMinutes}
+      onLogPomodoroMinutes={handleLogPomodoroMinutes}
+    >
+      <AppShell
+        state={state}
+        setState={setState}
+        onLogPomodoroMinutes={handleLogPomodoroMinutes}
+      />
+    </PomodoroProvider>
+  );
+}
+
+interface AppShellProps {
+  state: AppState;
+  setState: React.Dispatch<React.SetStateAction<AppState>>;
+  onLogPomodoroMinutes: (minutes: number) => void;
+}
+
+function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
+  const pomodoro = usePomodoro();
   const [activePage, setActivePage] = useState<PageId>(() => {
     if (typeof window !== 'undefined') {
       const path = window.location.pathname.toLowerCase();
@@ -145,6 +191,14 @@ export default function App() {
     const timer = window.setTimeout(() => setLessonPassToast(null), 5000);
     return () => window.clearTimeout(timer);
   }, [lessonPassToast]);
+
+  // Immediately close any open verification quiz modal when Pomodoro enters break mode
+  useEffect(() => {
+    if (pomodoro.isStudyLocked) {
+      setVerificationTarget(null);
+      setAiControlToast(null);
+    }
+  }, [pomodoro.isStudyLocked]);
 
   // Attach dedicated JavaScript interactive card border & hover controller
   useEffect(() => {
@@ -234,8 +288,25 @@ export default function App() {
     []
   );
 
+  const handleNavigate = useCallback(
+    (targetPage: PageId) => {
+      if (pomodoro.isStudyLocked && isStudyLockedPage(targetPage)) {
+        setMobileMenuOpen(false);
+        pomodoro.notifyBreakStudyBlocked();
+        return;
+      }
+      setActivePage(targetPage);
+    },
+    [pomodoro]
+  );
+
   const handleToggleLesson = useCallback(
     (subjectId: SubjectId, branchId: string, lessonId: string) => {
+      if (pomodoro.isStudyLocked) {
+        pomodoro.notifyBreakStudyBlocked();
+        return;
+      }
+
       const subject = state.subjects.find((s) => s.id === subjectId);
       const found = subject
         ? findBranchAndLessonById(subject.branches, branchId, lessonId)
@@ -249,7 +320,7 @@ export default function App() {
 
       setVerificationTarget({ subjectId, branchId, lessonId });
     },
-    [state.subjects]
+    [pomodoro, state.subjects]
   );
 
   const handleChangeEnglishTrack = useCallback((track: EnglishTrack) => {
@@ -259,29 +330,26 @@ export default function App() {
     }));
   }, []);
 
-  const handleLogPomodoroMinutes = useCallback((minutes: number) => {
-    const today = getTodayDateString();
-    setState((prev) => {
-      const hasToday = prev.studyDates.includes(today);
-      return {
-        ...prev,
-        studyMinutes: prev.studyMinutes + Math.max(1, minutes),
-        studyDates: hasToday ? prev.studyDates : [...prev.studyDates, today],
-      };
-    });
-  }, []);
+  const handleLogPomodoroMinutes = onLogPomodoroMinutes;
 
-  const handleLaunchStudyRoom = useCallback((prefill: StudyContextPrefill) => {
-    const lessonLabel = prefill.lessonTitle || prefill.branchTitle || prefill.subjectId;
-    recordUserEvent({
-      type: 'lesson_open',
-      label: lessonLabel,
-      detail: `المادة: ${prefill.subjectId}`,
-      page: 'study-room',
-    });
-    setStudyPrefill(prefill);
-    setActivePage('study-room');
-  }, []);
+  const handleLaunchStudyRoom = useCallback(
+    (prefill: StudyContextPrefill) => {
+      if (pomodoro.isStudyLocked) {
+        pomodoro.notifyBreakStudyBlocked();
+        return;
+      }
+      const lessonLabel = prefill.lessonTitle || prefill.branchTitle || prefill.subjectId;
+      recordUserEvent({
+        type: 'lesson_open',
+        label: lessonLabel,
+        detail: `المادة: ${prefill.subjectId}`,
+        page: 'study-room',
+      });
+      setStudyPrefill(prefill);
+      setActivePage('study-room');
+    },
+    [pomodoro]
+  );
 
   const handleClearPrefill = useCallback(() => {
     setStudyPrefill(null);
@@ -291,6 +359,8 @@ export default function App() {
     (commands: WebsiteControlCommand[], replyText: string) => {
       if (!commands || commands.length === 0) return;
       let lastOpenedPage: PageId = activePage;
+      let blockedByBreak = false;
+      let breakLockCurrentlyActive = pomodoro.isStudyLocked;
 
       for (const cmd of commands) {
         recordUserEvent({
@@ -299,6 +369,43 @@ export default function App() {
           detail: cmd.value,
           page: activePage,
         });
+
+        if (cmd.action === 'switch_pomodoro_mode') {
+          const hint = `${cmd.value || ''} ${cmd.target || ''}`.toLowerCase();
+          const nextMode =
+            hint.includes('break') || hint.includes('راحة') || hint.includes('استراحة')
+              ? 'break'
+              : 'focus';
+          if (nextMode === 'break') {
+            pomodoro.switchMode('break', { autoStart: true, enforceOverlay: true });
+            breakLockCurrentlyActive = true;
+          } else {
+            pomodoro.endBreakAndResumeFocus();
+            breakLockCurrentlyActive = false;
+          }
+          continue;
+        }
+
+        if (breakLockCurrentlyActive && isWebsiteCommandBlockedDuringBreak(cmd)) {
+          blockedByBreak = true;
+          pomodoro.notifyBreakStudyBlocked();
+          continue;
+        }
+
+        if (cmd.action === 'start_pomodoro') {
+          pomodoro.startTimer();
+          continue;
+        }
+
+        if (cmd.action === 'pause_pomodoro') {
+          pomodoro.pauseTimer();
+          continue;
+        }
+
+        if (cmd.action === 'reset_pomodoro') {
+          pomodoro.resetTimer();
+          continue;
+        }
 
         if (cmd.action === 'navigate' || cmd.action === 'open_tool') {
           const targetPage = resolvePageFromTarget(cmd.target);
@@ -397,7 +504,7 @@ export default function App() {
         }
       }
 
-      if (lastOpenedPage === 'teacher-chat') {
+      if (blockedByBreak || lastOpenedPage === 'teacher-chat') {
         setAiControlToast(null);
       } else {
         setAiControlToast({
@@ -406,8 +513,32 @@ export default function App() {
         });
       }
     },
-    [activePage, teacherChatSubjectId]
+    [activePage, pomodoro, setState, teacherChatSubjectId]
   );
+
+  // Expose DOM-level control_website bridge for Pomodoro and navigation hooks
+  useEffect(() => {
+    const win = window as unknown as {
+      __meridianControlWebsite?: (command: WebsiteControlCommand) => void;
+    };
+    const dispatchSingle = (command: WebsiteControlCommand) => {
+      handleExecuteWebsiteControl([command], '');
+    };
+    win.__meridianControlWebsite = dispatchSingle;
+
+    const handleCustomControl = (event: Event) => {
+      const detail = (event as CustomEvent<WebsiteControlCommand | WebsiteControlCommand[]>).detail;
+      if (!detail) return;
+      const list = Array.isArray(detail) ? detail : [detail];
+      handleExecuteWebsiteControl(list, '');
+    };
+
+    window.addEventListener('meridian:control-website', handleCustomControl);
+    return () => {
+      delete win.__meridianControlWebsite;
+      window.removeEventListener('meridian:control-website', handleCustomControl);
+    };
+  }, [handleExecuteWebsiteControl]);
 
   const handleAddSource = useCallback(
     (source: Omit<SourceItem, 'id' | 'createdAt'> & { id?: string }) => {
@@ -622,11 +753,12 @@ export default function App() {
       {/* Persistent Right-Aligned Sidebar */}
       <Sidebar
         activePage={activePage}
-        onNavigate={setActivePage}
+        onNavigate={handleNavigate}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         activeSourcesCount={activeSourcesCount}
         notesCount={state.notes.length}
+        isBreakLocked={pomodoro.isStudyLocked}
       />
 
       {/* Mobile Header Bar */}
@@ -651,12 +783,45 @@ export default function App() {
             MERIDIAN · منصة البكالوريا الذكية
           </span>
         </div>
-        <div className="w-9" />
+        <div className="flex items-center justify-end min-w-[36px] shrink-0">
+          <PomodoroFloatingMiniTimer
+            activePage={activePage}
+            onNavigate={handleNavigate}
+            variant="mobile"
+          />
+        </div>
       </header>
 
       {/* Main Content Viewport */}
       <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
         <div className="max-w-7xl mx-auto">
+          <PomodoroFloatingMiniTimer
+            activePage={activePage}
+            onNavigate={handleNavigate}
+            variant="desktop"
+          />
+          {pomodoro.breakCompletedNotice && (
+            <div
+              role="status"
+              data-testid="pomodoro-break-completed-notice"
+              className="mb-5 p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-xs sm:text-sm text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span className="font-semibold leading-relaxed">
+                  {pomodoro.breakCompletedNotice}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={pomodoro.clearBreakCompletedNotice}
+                aria-label="إغلاق إشعار انتهاء الاستراحة"
+                className="p-1.5 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           {lessonPassToast && (
             <div
               role="status"
@@ -691,7 +856,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setActivePage('teacher-chat');
+                    handleNavigate('teacher-chat');
                     setAiControlToast(null);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
@@ -717,7 +882,7 @@ export default function App() {
               onToggleLesson={handleToggleLesson}
               onChangeEnglishTrack={handleChangeEnglishTrack}
               onLogPomodoroMinutes={handleLogPomodoroMinutes}
-              onNavigate={setActivePage}
+              onNavigate={handleNavigate}
               onStudyLesson={handleLaunchStudyRoom}
             />
           )}
@@ -751,11 +916,11 @@ export default function App() {
           )}
 
           {activePage === 'snap-solve' && (
-            <SnapSolvePage state={state} onNavigate={setActivePage} />
+            <SnapSolvePage state={state} onNavigate={handleNavigate} />
           )}
 
           {activePage === 'flashcards' && (
-            <FlashcardsPage state={state} onNavigate={setActivePage} />
+            <FlashcardsPage state={state} onNavigate={handleNavigate} />
           )}
 
           {activePage === 'calculator' && <CalculatorPage state={state} />}
@@ -807,7 +972,7 @@ export default function App() {
               prefillNoteId={exportPrefillNoteId}
               onClearPrefillNote={() => setExportPrefillNoteId(null)}
               onImportBackup={handleImportBackup}
-              onNavigate={setActivePage}
+              onNavigate={handleNavigate}
             />
           )}
 
@@ -866,6 +1031,9 @@ export default function App() {
           />
         );
       })()}
+
+      {/* Full-Screen Non-Dismissible Pomodoro Break Lock Overlay */}
+      <PomodoroBreakModal activePage={activePage} />
     </div>
   );
 }

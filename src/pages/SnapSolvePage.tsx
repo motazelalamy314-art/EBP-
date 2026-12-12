@@ -51,6 +51,7 @@ import {
 import { extractSnapDocumentFile } from '../utils/snapDocumentExtractor';
 import { recordUserEvent } from '../utils/eventTracker';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { STUDY_PAUSED_EVENT, usePomodoro } from '../context/PomodoroContext';
 
 interface SnapSolvePageProps {
   state: AppState;
@@ -154,6 +155,8 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const boardEndRef = useRef<HTMLDivElement | null>(null);
+  const solveSessionRef = useRef<number>(0);
+  const { isStudyLocked, notifyBreakStudyBlocked } = usePomodoro();
 
   const selectedSubject = useMemo(
     () =>
@@ -220,6 +223,28 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
       stopVoiceInput();
     };
   }, [stopSpeech, stopVoiceInput]);
+
+  useEffect(() => {
+    const handleStudyPaused = () => {
+      solveSessionRef.current += 1;
+      setIsLoading(false);
+      setLoadingStage('idle');
+      stopSpeech();
+      stopVoiceInput();
+    };
+    window.addEventListener(STUDY_PAUSED_EVENT, handleStudyPaused);
+    return () => window.removeEventListener(STUDY_PAUSED_EVENT, handleStudyPaused);
+  }, [stopSpeech, stopVoiceInput]);
+
+  useEffect(() => {
+    if (isStudyLocked) {
+      solveSessionRef.current += 1;
+      setIsLoading(false);
+      setLoadingStage('idle');
+      stopSpeech();
+      stopVoiceInput();
+    }
+  }, [isStudyLocked, stopSpeech, stopVoiceInput]);
 
   useEffect(() => {
     if (conversation.length > 0) {
@@ -500,6 +525,10 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
   };
 
   const handleToggleVoice = (target: 'main' | 'followup') => {
+    if (isStudyLocked) {
+      notifyBreakStudyBlocked();
+      return;
+    }
     if (listeningTarget === target) {
       stopVoiceInput();
       return;
@@ -565,6 +594,11 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
   };
 
   const handleToggleSpeech = () => {
+    if (isStudyLocked) {
+      stopSpeech();
+      notifyBreakStudyBlocked();
+      return;
+    }
     if (isSpeaking) {
       stopSpeech();
       return;
@@ -603,8 +637,15 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
 
   const runSolveTurn = async (
     historyToSend: SnapSolveMessage[],
-    resolvedQuestionCount?: number
+    resolvedQuestionCount?: number,
+    activeSessionId?: number
   ) => {
+    if (isStudyLocked) {
+      notifyBreakStudyBlocked();
+      return;
+    }
+    const sessionId = activeSessionId ?? solveSessionRef.current + 1;
+    solveSessionRef.current = sessionId;
     stopSpeech();
     setErrorMsg('');
     setIsLoading(true);
@@ -621,6 +662,10 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         activeSources: subjectActiveSources,
         messages: historyToSend,
       });
+
+      if (solveSessionRef.current !== sessionId) {
+        return;
+      }
 
       const modelMsg: SnapSolveMessage = {
         id: `snap_m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -639,19 +684,28 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         page: 'snap-solve',
       });
     } catch (err) {
+      if (solveSessionRef.current !== sessionId) {
+        return;
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
           : 'حدث خطأ أثناء تحليل المسألة. تأكد من الاتصال وحاول مرة أخرى.'
       );
     } finally {
-      setIsLoading(false);
-      setLoadingStage('idle');
+      if (solveSessionRef.current === sessionId) {
+        setIsLoading(false);
+        setLoadingStage('idle');
+      }
     }
   };
 
   const handleSubmitInitialSolve = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (isStudyLocked) {
+      notifyBreakStudyBlocked();
+      return;
+    }
     const imageUrls = uploadedImages.map((img) => img.dataUrl);
     if (
       !canSubmitSnapSolve({
@@ -677,6 +731,8 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
       return;
     }
 
+    const activeSessionId = solveSessionRef.current + 1;
+    solveSessionRef.current = activeSessionId;
     stopSpeech();
     setErrorMsg('');
     setStatusNotice('');
@@ -771,14 +827,22 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
       createdAt: new Date().toISOString(),
     };
 
+    if (solveSessionRef.current !== activeSessionId) {
+      return;
+    }
+
     const nextHistory = [userMsg];
     setConversation(nextHistory);
 
     // Step B: Detailed explanation via OpenRouter (text-only extracted context, no raw images)
-    await runSolveTurn(nextHistory, resolvedQuestionCount);
+    await runSolveTurn(nextHistory, resolvedQuestionCount, activeSessionId);
   };
 
   const handleSendFollowUp = async (presetText?: string) => {
+    if (isStudyLocked) {
+      notifyBreakStudyBlocked();
+      return;
+    }
     const clean = (presetText ?? followUpDraft).trim();
     if (!clean || isLoading || conversation.length === 0) return;
 
@@ -826,14 +890,16 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
       ? ['وضّحلي التلميح ده أكتر', 'اديني التلميح اللي بعده', 'ليه عملنا الخطوة دي؟']
       : ['ليه عملنا الخطوة دي؟', 'اتأكدلي من الناتج بطريقة تانية', 'اديني مثال شبهها'];
 
-  const canSubmit = canSubmitSnapSolve({
-    images: uploadedImages.map((img) => img.dataUrl),
-    document: uploadedDocument,
-    questionText,
-    isLoading: isLoading || isProcessingImage,
-    questionScope,
-    detectedQuestionCount,
-  });
+  const canSubmit =
+    !isStudyLocked &&
+    canSubmitSnapSolve({
+      images: uploadedImages.map((img) => img.dataUrl),
+      document: uploadedDocument,
+      questionText,
+      isLoading: isLoading || isProcessingImage,
+      questionScope,
+      detectedQuestionCount,
+    });
 
   const getDocumentBadgeStyle = (kind: SnapDocumentKind) => {
     if (kind === 'pdf') {
@@ -1743,7 +1809,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                   <button
                     key={chip}
                     type="button"
-                    disabled={isLoading}
+                    disabled={isLoading || isStudyLocked}
                     onClick={() => void handleSendFollowUp(chip)}
                     className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-500/50 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors disabled:opacity-50 whitespace-nowrap"
                   >

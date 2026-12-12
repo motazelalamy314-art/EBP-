@@ -42,6 +42,7 @@ import {
 } from '../utils/sourceLookup';
 import { generateStudyContent } from '../utils/aiClient';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { STUDY_PAUSED_EVENT, usePomodoro } from '../context/PomodoroContext';
 
 interface StudyRoomPageProps {
   state: AppState;
@@ -107,6 +108,33 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const [ttsNotice, setTtsNotice] = useState<string>('');
+  const { isStudyLocked, notifyBreakStudyBlocked } = usePomodoro();
+  const generationSessionRef = useRef<number>(0);
+
+  // Automatically pause active study actions when Pomodoro break triggers
+  useEffect(() => {
+    const handleStudyPaused = () => {
+      generationSessionRef.current += 1;
+      setIsLoading(false);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      setIsSpeaking(false);
+    };
+    window.addEventListener(STUDY_PAUSED_EVENT, handleStudyPaused);
+    return () => window.removeEventListener(STUDY_PAUSED_EVENT, handleStudyPaused);
+  }, []);
+
+  useEffect(() => {
+    if (isStudyLocked) {
+      generationSessionRef.current += 1;
+      setIsLoading(false);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      setIsSpeaking(false);
+    }
+  }, [isStudyLocked]);
 
   useEffect(() => {
     if (prefill) {
@@ -274,6 +302,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
   const handleGenerate = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (isStudyLocked) {
+      notifyBreakStudyBlocked();
+      return;
+    }
     setErrorMsg('');
     setBranchWarning('');
     setLessonWarning('');
@@ -314,6 +346,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       selectedBranchTitle ||
       currentSubjectDisplay;
 
+    if (isStudyLocked) {
+      return;
+    }
+
+    const activeGenId = generationSessionRef.current + 1;
+    generationSessionRef.current = activeGenId;
     setIsLoading(true);
     setResponseText('');
     setResponseSubject(null);
@@ -378,6 +416,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         attachedImages: sourceLookupPreview?.matchedImages,
       });
 
+      if (generationSessionRef.current !== activeGenId) {
+        return;
+      }
+
       if (selectedMode === 'question_bank') {
         const qs = result.questions || [];
         if (qs.length === 0) {
@@ -391,11 +433,15 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         setResponseText(result.text);
       }
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'حدث خطأ أثناء الاتصال بالذكاء الاصطناعي.'
-      );
+      if (generationSessionRef.current === activeGenId) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'حدث خطأ أثناء الاتصال بالذكاء الاصطناعي.'
+        );
+      }
     } finally {
-      setIsLoading(false);
+      if (generationSessionRef.current === activeGenId) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -410,6 +456,14 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   };
 
   const handleSpeakScript = () => {
+    if (isStudyLocked) {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      setIsSpeaking(false);
+      notifyBreakStudyBlocked();
+      return;
+    }
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       setTtsNotice('متصفحك لا يدعم القراءة الصوتية التلقائية (Web Speech API).');
       return;
@@ -900,7 +954,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             </span>
             <button
               type="submit"
-              disabled={isLoading}
+              disabled={isLoading || isStudyLocked}
               className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors whitespace-nowrap"
             >
               {isLoading ? (

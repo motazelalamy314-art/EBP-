@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Clock,
   CheckCircle2,
@@ -31,12 +31,14 @@ import {
   getSubjectStats,
   isEnglishStemSubject,
 } from '../utils/studyLogic';
+import { PomodoroAnimation } from '../components/PomodoroAnimation';
+import { usePomodoro } from '../context/PomodoroContext';
 
 interface DashboardPageProps {
   state: AppState;
   onToggleLesson: (subjectId: SubjectId, branchId: string, lessonId: string) => void;
   onChangeEnglishTrack: (track: EnglishTrack) => void;
-  onLogPomodoroMinutes: (minutes: number) => void;
+  onLogPomodoroMinutes?: (minutes: number) => void;
   onNavigate: (page: PageId) => void;
   onStudyLesson: (prefill: StudyContextPrefill) => void;
 }
@@ -45,88 +47,34 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   state,
   onToggleLesson,
   onChangeEnglishTrack,
-  onLogPomodoroMinutes,
   onNavigate,
   onStudyLesson,
 }) => {
   const kpis = calculateDashboardKPIs(state);
   const languageSchoolMode = state.settings.languageSchoolMode ?? true;
 
-  // Pomodoro state
-  const focusSeconds = Math.max(1, state.settings.pomodoroFocusMinutes) * 60;
-  const breakSeconds = Math.max(1, state.settings.pomodoroBreakMinutes) * 60;
-
-  const [timerPhase, setTimerPhase] = useState<'focus' | 'break'>('focus');
-  const [secondsLeft, setSecondsLeft] = useState<number>(focusSeconds);
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [sessionNotice, setSessionNotice] = useState<string>('');
+  // Global persistent Pomodoro timer state (persists across all pages & localStorage)
+  const {
+    mode: timerPhase,
+    remainingSeconds: secondsLeft,
+    totalSeconds: totalPhaseSeconds,
+    remainingFraction,
+    progressPercent: timerProgressPercent,
+    isRunning,
+    sessionNotice,
+    pomodoroAnimation,
+    toggleTimer,
+    resetTimer: handleResetTimer,
+    switchMode,
+    completeFocusNow: handleCompleteFocusNow,
+  } = usePomodoro();
 
   // Accordion state per subject
   const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
   const [expandedBranches, setExpandedBranches] = useState<Record<string, boolean>>({});
 
-  // Sync timer duration when settings change and timer is idle
-  useEffect(() => {
-    if (!isRunning) {
-      setSecondsLeft(timerPhase === 'focus' ? focusSeconds : breakSeconds);
-    }
-  }, [focusSeconds, breakSeconds, timerPhase, isRunning]);
-
-  useEffect(() => {
-    if (!isRunning) return;
-    const interval = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setIsRunning(false);
-          if (timerPhase === 'focus') {
-            onLogPomodoroMinutes(state.settings.pomodoroFocusMinutes);
-            setSessionNotice(
-              `أحسنت! تم تسجيل ${state.settings.pomodoroFocusMinutes} دقيقة مذاكرة وتحديث سلسلة الالتزام.`
-            );
-            setTimerPhase('break');
-            return breakSeconds;
-          } else {
-            setSessionNotice('انتهت فترة الراحة. جاهز لجلسة تركيز جديدة!');
-            setTimerPhase('focus');
-            return focusSeconds;
-          }
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => window.clearInterval(interval);
-  }, [
-    isRunning,
-    timerPhase,
-    focusSeconds,
-    breakSeconds,
-    state.settings.pomodoroFocusMinutes,
-    onLogPomodoroMinutes,
-  ]);
-
-  const handleResetTimer = () => {
-    setIsRunning(false);
-    setSecondsLeft(timerPhase === 'focus' ? focusSeconds : breakSeconds);
-  };
-
   const handleSwitchPhase = (phase: 'focus' | 'break') => {
-    setIsRunning(false);
-    setTimerPhase(phase);
-    setSecondsLeft(phase === 'focus' ? focusSeconds : breakSeconds);
-  };
-
-  const handleCompleteFocusNow = () => {
-    const elapsedSeconds = focusSeconds - secondsLeft;
-    const loggedMinutes =
-      elapsedSeconds >= 60
-        ? Math.round(elapsedSeconds / 60)
-        : state.settings.pomodoroFocusMinutes;
-    onLogPomodoroMinutes(loggedMinutes);
-    setIsRunning(false);
-    setTimerPhase('break');
-    setSecondsLeft(breakSeconds);
-    setSessionNotice(`تم حفظ جلسة تركيز (${loggedMinutes} دقيقة) في إحصائياتك بنجاح.`);
+    switchMode(phase);
   };
 
   const toggleSubjectExpand = (id: string) => {
@@ -144,11 +92,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   };
-
-  const totalPhaseSeconds = timerPhase === 'focus' ? focusSeconds : breakSeconds;
-  const timerProgressPercent = Math.round(
-    ((totalPhaseSeconds - secondsLeft) / totalPhaseSeconds) * 100
-  );
 
   return (
     <div className="space-y-8">
@@ -310,11 +253,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           </div>
 
+          {pomodoroAnimation !== 'none' && (
+            <div className="my-4 flex items-center justify-center w-full h-36 overflow-hidden">
+              <PomodoroAnimation
+                type={pomodoroAnimation}
+                progress={remainingFraction}
+                isRunning={isRunning}
+                mode={timerPhase}
+              />
+            </div>
+          )}
+
           <div className="mt-6 space-y-3">
             <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setIsRunning((r) => !r)}
+                onClick={toggleTimer}
                 className="col-span-2 sm:flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors whitespace-nowrap"
               >
                 {isRunning ? (

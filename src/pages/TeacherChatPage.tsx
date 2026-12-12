@@ -35,6 +35,7 @@ import {
   type WebsiteControlCommand,
 } from '../utils/websiteControl';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { STUDY_PAUSED_EVENT, usePomodoro } from '../context/PomodoroContext';
 
 interface TeacherChatPageProps {
   state: AppState;
@@ -102,6 +103,26 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
 
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const chatSessionRef = useRef<number>(0);
+  const { isStudyLocked, notifyBreakStudyBlocked } = usePomodoro();
+
+  useEffect(() => {
+    const handleStudyPaused = () => {
+      chatSessionRef.current += 1;
+      setIsLoading(false);
+      inputRef.current?.blur();
+    };
+    window.addEventListener(STUDY_PAUSED_EVENT, handleStudyPaused);
+    return () => window.removeEventListener(STUDY_PAUSED_EVENT, handleStudyPaused);
+  }, []);
+
+  useEffect(() => {
+    if (isStudyLocked) {
+      chatSessionRef.current += 1;
+      setIsLoading(false);
+      inputRef.current?.blur();
+    }
+  }, [isStudyLocked]);
 
   const languageSchoolMode = state.settings.languageSchoolMode ?? true;
 
@@ -215,6 +236,10 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
   };
 
   const sendMessage = async (rawText?: string) => {
+    if (isStudyLocked) {
+      notifyBreakStudyBlocked();
+      return;
+    }
     const cleanText = (rawText ?? draft).trim();
     if (!cleanText || isLoading) return;
 
@@ -222,6 +247,9 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
     if (rawText === undefined) {
       setDraft('');
     }
+
+    const activeChatSession = chatSessionRef.current + 1;
+    chatSessionRef.current = activeChatSession;
 
     const userMessage: TeacherChatMessage = {
       id: `msg_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -299,12 +327,19 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         executedTools: executedTools.length > 0 ? executedTools : undefined,
       };
 
+      if (chatSessionRef.current !== activeChatSession) {
+        return;
+      }
+
       onChangeMessages((prev) => [...prev, teacherMessage]);
 
       if (executedTools.length > 0 && onExecuteWebsiteControl) {
         onExecuteWebsiteControl(executedTools, replyText);
       }
     } catch (err) {
+      if (chatSessionRef.current !== activeChatSession) {
+        return;
+      }
       setErrorMsg(
         err instanceof Error ? err.message : 'تعذر الاتصال بالمعلم الذكي الآن. حاول مرة أخرى.'
       );
@@ -313,7 +348,9 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
       }
       onChangeMessages((prev) => prev.filter((m) => m.id !== userMessage.id));
     } finally {
-      setIsLoading(false);
+      if (chatSessionRef.current === activeChatSession) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -753,17 +790,19 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
                   void sendMessage();
                 }
               }}
-              disabled={isLoading}
+              disabled={isLoading || isStudyLocked}
               placeholder={
-                isStrictArabic
-                  ? 'اكتب سؤالك أو إجابتك للمدرس بالعامية المصرية بدون كلمات أجنبية هنا... (Enter للإرسال، Shift+Enter لسطر جديد)'
-                  : 'اكتب سؤالك أو جاوب على سؤال المدرس هنا... (Enter للإرسال، Shift+Enter لسطر جديد)'
+                isStudyLocked
+                  ? 'المحادثة متوقفة مؤقتاً أثناء فترة استراحة البومودورو...'
+                  : isStrictArabic
+                    ? 'اكتب سؤالك أو إجابتك للمدرس بالعامية المصرية بدون كلمات أجنبية هنا... (Enter للإرسال، Shift+Enter لسطر جديد)'
+                    : 'اكتب سؤالك أو جاوب على سؤال المدرس هنا... (Enter للإرسال، Shift+Enter لسطر جديد)'
               }
-              className="flex-1 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none min-h-[48px] max-h-36"
+              className="flex-1 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none min-h-[48px] max-h-36 disabled:opacity-60"
             />
             <button
               type="submit"
-              disabled={!draft.trim() || isLoading}
+              disabled={!draft.trim() || isLoading || isStudyLocked}
               className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:pointer-events-none text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[48px]"
             >
               {isLoading ? (

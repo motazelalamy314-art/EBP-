@@ -274,6 +274,911 @@ body.bg-slate-950,
   transform: rotateY(180deg);
 }
 
+/* Pure SVG/CSS Pomodoro Focus & Break Animations (60fps GPU-accelerated transform & opacity) */
+.pomo-mode-transition {
+  transition:
+    transform 0.8s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.8s cubic-bezier(0.4, 0, 0.2, 1),
+    fill 0.8s cubic-bezier(0.4, 0, 0.2, 1),
+    stroke 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+  will-change: transform, opacity;
+}
+
+.pomo-is-paused [data-pomo-anim] {
+  animation-play-state: paused !important;
+}
+
+/* --- 1. Coffee Cup --- */
+@keyframes pomo-steam-curl {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 10px, 0) scaleX(0.92);
+  }
+  22% {
+    opacity: 0.78;
+    transform: translate3d(-2px, 2px, 0) scaleX(1.04);
+  }
+  58% {
+    opacity: 0.52;
+    transform: translate3d(2.5px, -11px, 0) scaleX(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-1.5px, -24px, 0) scaleX(1.06);
+  }
+}
+
+@keyframes pomo-wave-slide-a {
+  0% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  100% {
+    transform: translate3d(-32px, 0px, 0);
+  }
+}
+
+@keyframes pomo-wave-slide-b {
+  0% {
+    transform: translate3d(-32px, 0px, 0);
+  }
+  100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+}
+
+.pomo-steam-1 {
+  animation: pomo-steam-curl 2.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.pomo-steam-2 {
+  animation: pomo-steam-curl 2.8s ease-in-out 0.9s infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.pomo-steam-3 {
+  animation: pomo-steam-curl 2.8s ease-in-out 1.8s infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.pomo-wave-a {
+  animation: pomo-wave-slide-a 2.4s linear infinite;
+}
+
+.pomo-wave-b {
+  animation: pomo-wave-slide-b 3.1s linear infinite;
+}
+
+/* --- 2. Playful Cat --- */
+@keyframes pomo-cat-tail-wag {
+  0%, 100% {
+    transform: rotate(-11deg);
+  }
+  50% {
+    transform: rotate(15deg);
+  }
+}
+
+@keyframes pomo-cat-ear-twitch {
+  0%, 76%, 100% {
+    transform: rotate(0deg);
+  }
+  82% {
+    transform: rotate(-12deg);
+  }
+  89% {
+    transform: rotate(5deg);
+  }
+}
+
+@keyframes pomo-cat-head-bob {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) rotate(0deg);
+  }
+  35% {
+    transform: translate3d(1.5px, 1px, 0) rotate(3deg);
+  }
+  70% {
+    transform: translate3d(-0.5px, -0.5px, 0) rotate(-1.5deg);
+  }
+}
+
+@keyframes pomo-cat-paw-bat {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) rotate(0deg);
+  }
+  24% {
+    transform: translate3d(11px, -8px, 0) rotate(-20deg);
+  }
+  42% {
+    transform: translate3d(15px, 2px, 0) rotate(10deg);
+  }
+  68% {
+    transform: translate3d(2px, -2px, 0) rotate(-4deg);
+  }
+}
+
+@keyframes pomo-yarn-travel {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  38% {
+    transform: translate3d(38px, -3px, 0);
+  }
+  54% {
+    transform: translate3d(42px, 0px, 0);
+  }
+  86% {
+    transform: translate3d(4px, -1px, 0);
+  }
+}
+
+@keyframes pomo-yarn-spin {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  38% {
+    transform: rotate(175deg);
+  }
+  54% {
+    transform: rotate(195deg);
+  }
+  86% {
+    transform: rotate(18deg);
+  }
+}
+
+@keyframes pomo-gentle-breathe {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) scaleY(1);
+  }
+  50% {
+    transform: translate3d(0px, -1.6px, 0) scaleY(1.028);
+  }
+}
+
+@keyframes pomo-zzz-float {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 4px, 0) scale(0.84);
+  }
+  35% {
+    opacity: 0.88;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(8px, -16px, 0) scale(1.12);
+  }
+}
+
+.pomo-cat-tail {
+  animation: pomo-cat-tail-wag 2.1s ease-in-out infinite;
+  transform-origin: 96px 104px;
+}
+
+.pomo-cat-ear {
+  animation: pomo-cat-ear-twitch 3.6s ease-in-out infinite;
+  transform-origin: 136px 52px;
+}
+
+.pomo-cat-head {
+  animation: pomo-cat-head-bob 2.2s ease-in-out infinite;
+  transform-origin: 126px 66px;
+}
+
+.pomo-cat-paw {
+  animation: pomo-cat-paw-bat 1.95s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-origin: 148px 98px;
+}
+
+.pomo-yarn-travel {
+  animation: pomo-yarn-travel 1.95s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.pomo-yarn-spin {
+  animation: pomo-yarn-spin 1.95s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-gentle-breathe {
+  animation: pomo-gentle-breathe 3.1s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.pomo-zzz-1 {
+  animation: pomo-zzz-float 2.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-zzz-2 {
+  animation: pomo-zzz-float 2.8s ease-in-out 1.25s infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* --- 3. Articulated Workout Athlete --- */
+@keyframes pomo-athlete-jump {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: translate3d(0px, -6px, 0);
+  }
+}
+
+@keyframes pomo-arm-left-lift {
+  0%, 100% {
+    transform: rotate(24deg);
+  }
+  50% {
+    transform: rotate(-36deg);
+  }
+}
+
+@keyframes pomo-arm-right-lift {
+  0%, 100% {
+    transform: rotate(-24deg);
+  }
+  50% {
+    transform: rotate(36deg);
+  }
+}
+
+@keyframes pomo-leg-left-jack {
+  0%, 100% {
+    transform: rotate(-4deg);
+  }
+  50% {
+    transform: rotate(15deg);
+  }
+}
+
+@keyframes pomo-leg-right-jack {
+  0%, 100% {
+    transform: rotate(4deg);
+  }
+  50% {
+    transform: rotate(-15deg);
+  }
+}
+
+@keyframes pomo-workout-spark {
+  0%, 30%, 100% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.1);
+  }
+  72% {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes pomo-workout-shadow {
+  0%, 100% {
+    transform: scaleX(1);
+    opacity: 0.28;
+  }
+  50% {
+    transform: scaleX(0.8);
+    opacity: 0.14;
+  }
+}
+
+.pomo-athlete-jump {
+  animation: pomo-athlete-jump 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.pomo-arm-left-lift {
+  animation: pomo-arm-left-lift 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-origin: 147px 66px;
+}
+
+.pomo-arm-right-lift {
+  animation: pomo-arm-right-lift 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-origin: 173px 66px;
+}
+
+.pomo-leg-left-jack {
+  animation: pomo-leg-left-jack 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-origin: 153px 96px;
+}
+
+.pomo-leg-right-jack {
+  animation: pomo-leg-right-jack 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-origin: 167px 96px;
+}
+
+.pomo-workout-spark {
+  animation: pomo-workout-spark 1.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-workout-shadow {
+  animation: pomo-workout-shadow 1.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* --- 4. Motorcycle Ride (Break = Cruising, Focus = Park & Enter Cozy House) --- */
+@keyframes pomo-wheel-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pomo-moto-suspension {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0px, -2.2px, 0) rotate(-0.8deg);
+  }
+}
+
+@keyframes pomo-scarf-flutter {
+  0%, 100% {
+    transform: rotate(-6deg) scaleX(0.95);
+  }
+  50% {
+    transform: rotate(9deg) scaleX(1.08);
+  }
+}
+
+@keyframes pomo-road-scroll {
+  0% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  100% {
+    transform: translate3d(-44px, 0px, 0);
+  }
+}
+
+@keyframes pomo-trees-parallax {
+  0% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  100% {
+    transform: translate3d(-160px, 0px, 0);
+  }
+}
+
+@keyframes pomo-cloud-drift {
+  0% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  100% {
+    transform: translate3d(-120px, 0px, 0);
+  }
+}
+
+@keyframes pomo-wind-streak {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 0px, 0);
+  }
+  30% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-44px, 0px, 0);
+  }
+}
+
+@keyframes pomo-exhaust-puff {
+  0% {
+    opacity: 0.65;
+    transform: translate3d(0px, 0px, 0) scale(0.6);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-24px, -7px, 0) scale(1.65);
+  }
+}
+
+@keyframes pomo-chimney-smoke {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 4px, 0) scale(0.75);
+  }
+  25% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(10px, -26px, 0) scale(1.55);
+  }
+}
+
+@keyframes pomo-moto-arrive-park {
+  0% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  52% {
+    transform: translate3d(108px, 0px, 0);
+  }
+  100% {
+    transform: translate3d(108px, 0px, 0);
+  }
+}
+
+@keyframes pomo-rider-walk-inside {
+  0%, 48% {
+    opacity: 0;
+    transform: translate3d(0px, 0px, 0);
+  }
+  54% {
+    opacity: 1;
+    transform: translate3d(0px, 0px, 0);
+  }
+  68% {
+    opacity: 1;
+    transform: translate3d(20px, -2px, 0);
+  }
+  82% {
+    opacity: 1;
+    transform: translate3d(38px, 0px, 0);
+  }
+  92%, 100% {
+    opacity: 0;
+    transform: translate3d(44px, 0px, 0) scale(0.88);
+  }
+}
+
+@keyframes pomo-door-open-close {
+  0%, 50% {
+    transform: scaleX(1);
+  }
+  62%, 82% {
+    transform: scaleX(0.16);
+  }
+  94%, 100% {
+    transform: scaleX(1);
+  }
+}
+
+.pomo-wheel-spin {
+  animation: pomo-wheel-spin 0.65s linear infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-moto-suspension {
+  animation: pomo-moto-suspension 0.48s ease-in-out infinite;
+}
+
+.pomo-scarf-flutter {
+  animation: pomo-scarf-flutter 0.55s ease-in-out infinite;
+  transform-origin: 96px 83px;
+}
+
+.pomo-road-scroll {
+  animation: pomo-road-scroll 0.6s linear infinite;
+}
+
+.pomo-trees-parallax {
+  animation: pomo-trees-parallax 5.4s linear infinite;
+}
+
+.pomo-cloud-drift {
+  animation: pomo-cloud-drift 11s linear infinite;
+}
+
+.pomo-wind-1 {
+  animation: pomo-wind-streak 1.1s ease-out infinite;
+}
+
+.pomo-wind-2 {
+  animation: pomo-wind-streak 1.1s ease-out 0.45s infinite;
+}
+
+.pomo-exhaust-1 {
+  animation: pomo-exhaust-puff 0.9s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-exhaust-2 {
+  animation: pomo-exhaust-puff 0.9s ease-out 0.45s infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-chimney-smoke-1 {
+  animation: pomo-chimney-smoke 3.4s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-chimney-smoke-2 {
+  animation: pomo-chimney-smoke 3.4s ease-out 1.15s infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-chimney-smoke-3 {
+  animation: pomo-chimney-smoke 3.4s ease-out 2.3s infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-moto-arrive {
+  animation: pomo-moto-arrive-park 3.2s cubic-bezier(0.25, 0.8, 0.35, 1) forwards;
+}
+
+.pomo-rider-enter {
+  animation: pomo-rider-walk-inside 3.2s ease-in-out forwards;
+}
+
+.pomo-door-swing {
+  animation: pomo-door-open-close 3.2s ease-in-out forwards;
+  transform-origin: 256px 96px;
+}
+
+/* --- 5. Cozy Cabin & Knitting (Focus = Empty Interior, Break = Hearth + Knitting) --- */
+@keyframes pomo-flame-flicker-a {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) scale(1, 1);
+  }
+  33% {
+    transform: translate3d(-1.2px, -1.5px, 0) scale(0.95, 1.09);
+  }
+  66% {
+    transform: translate3d(1.2px, -0.5px, 0) scale(1.05, 0.94);
+  }
+}
+
+@keyframes pomo-flame-flicker-b {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) scale(1, 1);
+  }
+  45% {
+    transform: translate3d(1.5px, -2px, 0) scale(0.92, 1.14);
+  }
+  80% {
+    transform: translate3d(-1px, -0.8px, 0) scale(1.06, 0.95);
+  }
+}
+
+@keyframes pomo-fire-glow {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.68;
+    transform: scale(1.07);
+  }
+}
+
+@keyframes pomo-ember-rise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 2px, 0) scale(0.8);
+  }
+  25% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(5px, -24px, 0) scale(0.45);
+  }
+}
+
+@keyframes pomo-needle-left {
+  0%, 100% {
+    transform: rotate(-10deg) translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: rotate(9deg) translate3d(2px, -2px, 0);
+  }
+}
+
+@keyframes pomo-needle-right {
+  0%, 100% {
+    transform: rotate(10deg) translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: rotate(-9deg) translate3d(-2px, -2px, 0);
+  }
+}
+
+@keyframes pomo-scarf-grow {
+  0%, 100% {
+    transform: scaleY(0.94) rotate(-1.5deg);
+  }
+  50% {
+    transform: scaleY(1.08) rotate(1.5deg);
+  }
+}
+
+@keyframes pomo-cabin-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(-78px, 0px, 0);
+  }
+  22% {
+    opacity: 1;
+    transform: translate3d(-52px, -2px, 0);
+  }
+  60% {
+    opacity: 1;
+    transform: translate3d(-14px, 0px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0px, 0px, 0);
+  }
+}
+
+.pomo-flame-outer {
+  animation: pomo-flame-flicker-a 0.95s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.pomo-flame-mid {
+  animation: pomo-flame-flicker-b 0.78s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.pomo-flame-core {
+  animation: pomo-flame-flicker-a 0.62s ease-in-out 0.15s infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.pomo-fire-glow {
+  animation: pomo-fire-glow 1.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-ember-1 {
+  animation: pomo-ember-rise 1.9s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-ember-2 {
+  animation: pomo-ember-rise 2.2s ease-out 0.7s infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-ember-3 {
+  animation: pomo-ember-rise 1.7s ease-out 1.3s infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pomo-needle-l {
+  animation: pomo-needle-left 1.05s ease-in-out infinite;
+  transform-origin: 175px 86px;
+}
+
+.pomo-needle-r {
+  animation: pomo-needle-right 1.05s ease-in-out infinite;
+  transform-origin: 185px 86px;
+}
+
+.pomo-scarf-grow {
+  animation: pomo-scarf-grow 2.1s ease-in-out infinite;
+  transform-origin: 180px 88px;
+}
+
+.pomo-cabin-enter {
+  animation: pomo-cabin-enter 1.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* --- 6. Family Garden Picnic (Focus = Empty Garden, Break = 5-Person Family) --- */
+@keyframes pomo-tree-sway {
+  0%, 100% {
+    transform: rotate(-1.8deg);
+  }
+  50% {
+    transform: rotate(2.2deg);
+  }
+}
+
+@keyframes pomo-grass-sway {
+  0%, 100% {
+    transform: rotate(-6deg);
+  }
+  50% {
+    transform: rotate(7deg);
+  }
+}
+
+@keyframes pomo-butterfly-path {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) rotate(-4deg);
+  }
+  33% {
+    transform: translate3d(16px, -10px, 0) rotate(6deg);
+  }
+  66% {
+    transform: translate3d(28px, -2px, 0) rotate(-3deg);
+  }
+}
+
+@keyframes pomo-picnic-eat-arm {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  38%, 54% {
+    transform: rotate(-38deg);
+  }
+}
+
+@keyframes pomo-picnic-chew {
+  0%, 42%, 100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  56%, 72%, 86% {
+    transform: translate3d(0px, 1.3px, 0);
+  }
+  64%, 79% {
+    transform: translate3d(0px, -0.5px, 0);
+  }
+}
+
+@keyframes pomo-picnic-ball-toss {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: translate3d(0px, -28px, 0);
+  }
+}
+
+@keyframes pomo-picnic-child-arms {
+  0%, 100% {
+    transform: rotate(10deg);
+  }
+  35% {
+    transform: rotate(-28deg);
+  }
+  70% {
+    transform: rotate(-12deg);
+  }
+}
+
+@keyframes pomo-picnic-talk-a {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  35% {
+    transform: rotate(-22deg);
+  }
+  65% {
+    transform: rotate(8deg);
+  }
+}
+
+@keyframes pomo-picnic-talk-b {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  40% {
+    transform: rotate(22deg);
+  }
+  75% {
+    transform: rotate(-8deg);
+  }
+}
+
+@keyframes pomo-picnic-nod {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  45% {
+    transform: rotate(8deg);
+  }
+  75% {
+    transform: rotate(-3deg);
+  }
+}
+
+@keyframes pomo-phone-glow {
+  0%, 100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
+@keyframes pomo-phone-thumb {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: translate3d(0px, -2.5px, 0);
+  }
+}
+
+.pomo-tree-sway {
+  animation: pomo-tree-sway 4.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.pomo-grass-sway {
+  animation: pomo-grass-sway 3.1s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.pomo-butterfly-1 {
+  animation: pomo-butterfly-path 6.2s ease-in-out infinite;
+}
+
+.pomo-butterfly-2 {
+  animation: pomo-butterfly-path 7.4s ease-in-out 2.1s infinite reverse;
+}
+
+.pomo-picnic-eat-arm {
+  animation: pomo-picnic-eat-arm 2.4s ease-in-out infinite;
+  transform-origin: 84px 96px;
+}
+
+.pomo-picnic-chew {
+  animation: pomo-picnic-chew 2.4s ease-in-out infinite;
+}
+
+.pomo-picnic-ball {
+  animation: pomo-picnic-ball-toss 1.45s cubic-bezier(0.35, 0.85, 0.45, 1) infinite;
+}
+
+.pomo-picnic-child-arms {
+  animation: pomo-picnic-child-arms 1.45s ease-in-out infinite;
+  transform-origin: 126px 86px;
+}
+
+.pomo-picnic-talk-a {
+  animation: pomo-picnic-talk-a 1.8s ease-in-out infinite;
+  transform-origin: 171px 96px;
+}
+
+.pomo-picnic-talk-b {
+  animation: pomo-picnic-talk-b 2.1s ease-in-out 0.4s infinite;
+  transform-origin: 204px 96px;
+}
+
+.pomo-picnic-nod-a {
+  animation: pomo-picnic-nod 2.1s ease-in-out 0.2s infinite;
+  transform-origin: 168px 82px;
+}
+
+.pomo-picnic-nod-b {
+  animation: pomo-picnic-nod 1.85s ease-in-out 0.6s infinite;
+  transform-origin: 207px 82px;
+}
+
+.pomo-phone-glow {
+  animation: pomo-phone-glow 2.2s ease-in-out infinite;
+}
+
+.pomo-phone-thumb {
+  animation: pomo-phone-thumb 1.3s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

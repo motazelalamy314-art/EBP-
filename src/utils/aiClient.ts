@@ -84,6 +84,7 @@ import {
   type FlashcardCountOption,
   type FlashcardItem,
 } from './flashcardsLogic';
+import { assertStudyAllowedDuringPomodoro } from './pomodoroLock';
 
 export {
   extractWebsiteCommandsFromText,
@@ -206,7 +207,7 @@ export function appendUserEventsToSystemPrompt(
 }
 
 const WEBSITE_CONTROL_SYSTEM_RULE =
-  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, themes, export-backup, settings) أو فتح أداة أو إضافة مهمة مذاكرة، واشرحله بالعامية المصرية اللي فتحته.';
+  'لديك أداة تحكم بالمنصة اسمها "control_website" بمعاملات {"action": "navigate" | "open_tool" | "create_task" | "start_pomodoro" | "pause_pomodoro" | "reset_pomodoro" | "switch_pomodoro_mode", "target": string, "value"?: string} وأداة "scrape_webpage" لقراءة أي رابط موقع تعليمي خارجي. استدعِ "control_website" فوراً لو الطالب طلب الانتقال لصفحة (dashboard, study-room, teacher-chat, snap-solve, flashcards, calculator, sources, scheduler, notes, themes, export-backup, settings) أو فتح أداة أو إضافة مهمة مذاكرة أو التحكم بمؤقت البومودورو (تشغيل، إيقاف مؤقت، إعادة ضبط، أو التبديل بين focus و break)، واشرحله بالعامية المصرية اللي نفذته.';
 
 const WEBSITE_CONTROL_STRICT_ARABIC_RULE =
   'ملاحظة للنظام: لو الطالب طلب يفتح قسم جوا المنصة أو أداة مذاكرة أو يضيف مهمة مذاكرة، نفّذ الطلب وأكّدله ده بالعامية المصرية البسيطة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).';
@@ -1223,6 +1224,7 @@ export async function generateStudyContent(params: {
   userQuery?: string;
   attachedImages?: MatchedSourceImage[];
 }): Promise<{ text: string; questions?: QuizQuestion[] }> {
+  assertStudyAllowedDuringPomodoro();
   const {
     settings,
     modeId,
@@ -1596,6 +1598,7 @@ export async function generateLessonVerificationQuiz(params: {
   usedSourcesCount: number;
   matchedExcerptsCount: number;
 }> {
+  assertStudyAllowedDuringPomodoro();
   const {
     settings,
     subjectId,
@@ -2429,6 +2432,7 @@ export async function sendTeacherChatTurn(params: {
   branchTitle?: string;
   lessonTitle?: string;
 }): Promise<TeacherChatTurnResult> {
+  assertStudyAllowedDuringPomodoro();
   const {
     settings,
     systemInstruction,
@@ -2740,6 +2744,7 @@ export async function extractSnapSolveImagesWithGemini(params: {
   subjectNameAr?: string;
   strictArabic?: boolean;
 }): Promise<ExtractedSnapQuestionsResult> {
+  assertStudyAllowedDuringPomodoro();
   const validImages = (params.images || []).filter((img) => isValidSnapImageDataUrl(img));
   if (validImages.length === 0) {
     throw new Error('يرجى رفع صورة صالحة واحدة على الأقل.');
@@ -2805,6 +2810,7 @@ export async function solveHomeworkMultimodal(params: {
   activeSources: SourceItem[];
   messages: SnapSolveMessage[];
 }): Promise<SnapSolveTurnResult> {
+  assertStudyAllowedDuringPomodoro();
   const {
     settings,
     subjectId,
@@ -3133,6 +3139,7 @@ export async function generateFlashcardsDeck(params: {
   matchedExcerptsCount: number;
   strictArabic: boolean;
 }> {
+  assertStudyAllowedDuringPomodoro();
   const {
     settings,
     subjectId,

@@ -6,7 +6,15 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Timer,
 } from 'lucide-react';
+import {
+  POMODORO_ANIMATION_OPTIONS,
+  PomodoroAnimation,
+  readPomodoroAnimationPreference,
+  savePomodoroAnimationPreference,
+  type PomodoroAnimationType,
+} from '../components/PomodoroAnimation';
 import {
   CURATED_THEME_PRESETS,
   createDefaultThemeConfig,
@@ -78,6 +86,10 @@ export const ThemesPage: React.FC<ThemesPageProps> = ({
   });
   const [previewSampleDone, setPreviewSampleDone] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<string>('');
+  const [pomodoroAnimation, setPomodoroAnimation] = useState<PomodoroAnimationType>(() =>
+    readPomodoroAnimationPreference()
+  );
+  const [animationPreviewMode, setAnimationPreviewMode] = useState<'auto' | 'focus' | 'break'>('auto');
 
   useEffect(() => {
     setHexDrafts({
@@ -92,6 +104,15 @@ export const ThemesPage: React.FC<ThemesPageProps> = ({
     const next = createThemeConfigFromPreset(preset.id);
     onChangeThemeConfig(next);
     setStatusNotice(`تم تطبيق مظهر «${preset.nameAr}» وحفظه في المتصفح.`);
+  };
+
+  const handleSelectPomodoroAnimation = (nextType: PomodoroAnimationType) => {
+    setPomodoroAnimation(nextType);
+    savePomodoroAnimationPreference(nextType);
+    const chosen = POMODORO_ANIMATION_OPTIONS.find((opt) => opt.id === nextType);
+    setStatusNotice(
+      `تم حفظ حركة مؤقت التركيز: «${chosen?.labelAr || nextType}». ستظهر داخل بطاقة البومودورو في لوحة التحكم.`
+    );
   };
 
   const applyCustomField = (key: EditableColorKey, hexValue: string) => {
@@ -333,6 +354,130 @@ export const ThemesPage: React.FC<ThemesPageProps> = ({
                       {preset.colors.accent}
                     </span>
                   </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Pomodoro Focus Animation Selector */}
+      <section aria-labelledby="pomodoro-animation-heading" className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Timer className="w-5 h-5 text-indigo-500 shrink-0 mt-0.5" />
+            <div>
+              <h2
+                id="pomodoro-animation-heading"
+                className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white"
+              >
+                حركة مؤقت التركيز (بومودورو)
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                اختر حركة سلسة مرسومة بـ SVG/CSS تظهر داخل بطاقة البومودورو في لوحة التحكم وتتحول بسلاسة بين وقت التركيز والاستراحة.
+              </p>
+            </div>
+          </div>
+
+          {/* Interactive Focus / Break Preview Switcher */}
+          <div
+            role="group"
+            aria-label="وضع معاينة حركات البومودورو"
+            className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 self-start sm:self-center shrink-0"
+          >
+            {(
+              [
+                { id: 'auto', label: 'معاينة تلقائية' },
+                { id: 'focus', label: 'وضع التركيز' },
+                { id: 'break', label: 'وضع الراحة' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setAnimationPreviewMode(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                  animationPreviewMode === tab.id
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {POMODORO_ANIMATION_OPTIONS.map((option) => {
+            const isSelected = pomodoroAnimation === option.id;
+            const resolvedPreviewMode: 'focus' | 'break' =
+              animationPreviewMode === 'auto' ? option.previewDefaultMode : animationPreviewMode;
+
+            return (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => handleSelectPomodoroAnimation(option.id)}
+                data-testid={`pomodoro-animation-option-${option.id}`}
+                aria-pressed={isSelected}
+                className={`interactive-card text-right rounded-2xl p-4 bg-white dark:bg-slate-900 border transition-all flex flex-col justify-between gap-3.5 cursor-pointer ${
+                  isSelected
+                    ? 'border-indigo-500 ring-2 ring-indigo-500/35'
+                    : 'border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                {/* Live Pure SVG/CSS Preview Stage */}
+                <div className="w-full h-32 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center p-2 overflow-hidden">
+                  {option.id === 'none' ? (
+                    <div className="flex flex-col items-center justify-center gap-2 w-full max-w-[136px]">
+                      <span
+                        dir="ltr"
+                        className="text-xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-white"
+                      >
+                        25:00
+                      </span>
+                      <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div className="w-2/3 h-full rounded-full bg-indigo-600" />
+                      </div>
+                      <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                        تصميم هادئ بدون حركة
+                      </span>
+                    </div>
+                  ) : (
+                    <PomodoroAnimation
+                      type={option.id}
+                      progress={0.68}
+                      isRunning={true}
+                      mode={resolvedPreviewMode}
+                      size="preview"
+                    />
+                  )}
+                </div>
+
+                {/* Option Title & Description */}
+                <div className="w-full space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                      {option.labelAr}
+                    </h3>
+                    {isSelected && (
+                      <span
+                        data-theme-swatch="true"
+                        style={{
+                          backgroundColor: themeConfig.colors.accent,
+                          color: accentContrast,
+                        }}
+                        className="w-5 h-5 rounded-full inline-flex items-center justify-center shrink-0 mt-0.5"
+                        aria-label="الاختيار النشط"
+                      >
+                        <Check className="w-3 h-3" />
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {option.descriptionAr}
+                  </p>
                 </div>
               </button>
             );

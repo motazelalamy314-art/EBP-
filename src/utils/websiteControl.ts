@@ -1,6 +1,13 @@
 import type { PageId, StudyModeId, SubjectId } from '../types/study.ts';
 
-export type WebsiteControlAction = 'navigate' | 'open_tool' | 'create_task';
+export type WebsiteControlAction =
+  | 'navigate'
+  | 'open_tool'
+  | 'create_task'
+  | 'start_pomodoro'
+  | 'pause_pomodoro'
+  | 'reset_pomodoro'
+  | 'switch_pomodoro_mode';
 
 export interface WebsiteControlCommand {
   action: WebsiteControlAction;
@@ -311,6 +318,19 @@ function normalizeWebsiteCommandCandidate(raw: unknown): WebsiteControlCommand |
     typeof obj.value === 'string' && obj.value.trim()
       ? obj.value.trim().slice(0, 400)
       : undefined;
+
+  if (
+    rawAction === 'start_pomodoro' ||
+    rawAction === 'pause_pomodoro' ||
+    rawAction === 'reset_pomodoro' ||
+    rawAction === 'switch_pomodoro_mode'
+  ) {
+    return {
+      action: rawAction,
+      target: target || 'pomodoro',
+      ...(value ? { value } : {}),
+    };
+  }
 
   if (
     (rawAction === 'navigate' ||
@@ -641,6 +661,24 @@ export function extractWebsiteCommandsFromText(rawText: string): {
 }
 
 export function describeWebsiteCommandEgyptian(cmd: WebsiteControlCommand): string {
+  if (cmd.action === 'start_pomodoro') {
+    return 'تمام يا بطل! شغّلتلك مؤقت التركيز (بومودورو) دلوقتي — يلا نركز سوا!';
+  }
+  if (cmd.action === 'pause_pomodoro') {
+    return 'تمام! وقّفتلك مؤقت البومودورو مؤقتاً لحد ما تكون جاهز تكمل.';
+  }
+  if (cmd.action === 'reset_pomodoro') {
+    return 'تمام! رجّعتلك مؤقت البومودورو من البداية تاني.';
+  }
+  if (cmd.action === 'switch_pomodoro_mode') {
+    const modeHint = `${cmd.value || ''} ${cmd.target || ''}`.toLowerCase();
+    const isBreak =
+      modeHint.includes('break') || modeHint.includes('راحة') || modeHint.includes('استراحة');
+    return isBreak
+      ? 'تمام يا بطل! حوّلتلك مؤقت البومودورو لوضع الاستراحة دلوقتي.'
+      : 'تمام يا بطل! حوّلتلك مؤقت البومودورو لوضع التركيز عشان نكمل مذاكرة.';
+  }
+
   const resolvedPage = resolvePageFromTarget(cmd.target);
   if (cmd.action === 'navigate' || cmd.action === 'open_tool') {
     if (resolvedPage === 'calculator') {
@@ -689,6 +727,24 @@ export function describeWebsiteCommandEgyptian(cmd: WebsiteControlCommand): stri
 }
 
 export function describeWebsiteCommandStrictEgyptian(cmd: WebsiteControlCommand): string {
+  if (cmd.action === 'start_pomodoro') {
+    return 'تمام يا بطل! شغّلتلك مؤقت التركيز دلوقتي عشان نركز سوا.';
+  }
+  if (cmd.action === 'pause_pomodoro') {
+    return 'تمام! وقّفتلك مؤقت التركيز مؤقتاً لحد ما تكمل.';
+  }
+  if (cmd.action === 'reset_pomodoro') {
+    return 'تمام! رجّعتلك مؤقت التركيز من البداية تاني.';
+  }
+  if (cmd.action === 'switch_pomodoro_mode') {
+    const modeHint = `${cmd.value || ''} ${cmd.target || ''}`.toLowerCase();
+    const isBreak =
+      modeHint.includes('break') || modeHint.includes('راحة') || modeHint.includes('استراحة');
+    return isBreak
+      ? 'تمام يا بطل! حوّلتلك المؤقت لوضع الاستراحة دلوقتي.'
+      : 'تمام يا بطل! حوّلتلك المؤقت لوضع التركيز دلوقتي.';
+  }
+
   const resolvedPage = resolvePageFromTarget(cmd.target);
   if (cmd.action === 'navigate' || cmd.action === 'open_tool') {
     if (resolvedPage === 'calculator') {

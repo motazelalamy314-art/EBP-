@@ -34,6 +34,7 @@ import {
   type FlashcardRating,
   type FlashcardSessionMode,
 } from '../utils/flashcardsLogic';
+import { STUDY_PAUSED_EVENT, usePomodoro } from '../context/PomodoroContext';
 
 interface FlashcardsPageProps {
   state: AppState;
@@ -211,6 +212,24 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const { isStudyLocked, notifyBreakStudyBlocked } = usePomodoro();
+  const generationSessionRef = React.useRef<number>(0);
+
+  useEffect(() => {
+    const handleStudyPaused = () => {
+      generationSessionRef.current += 1;
+      setIsGenerating(false);
+    };
+    window.addEventListener(STUDY_PAUSED_EVENT, handleStudyPaused);
+    return () => window.removeEventListener(STUDY_PAUSED_EVENT, handleStudyPaused);
+  }, []);
+
+  useEffect(() => {
+    if (isStudyLocked) {
+      generationSessionRef.current += 1;
+      setIsGenerating(false);
+    }
+  }, [isStudyLocked]);
 
   // Keep decks synced with localStorage
   useEffect(() => {
@@ -261,6 +280,10 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
 
   const startStudySession = useCallback(
     (deck: FlashcardDeck, mode: FlashcardSessionMode, resumeSaved = false) => {
+      if (isStudyLocked) {
+        notifyBreakStudyBlocked();
+        return;
+      }
       let queue: string[];
       let cursor = 0;
 
@@ -302,7 +325,7 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
         page: 'flashcards',
       });
     },
-    []
+    [isStudyLocked, notifyBreakStudyBlocked]
   );
 
   const handleToggleSource = (sourceId: string) => {
@@ -324,6 +347,10 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
 
   const handleGenerateDeck = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStudyLocked) {
+      notifyBreakStudyBlocked();
+      return;
+    }
     setErrorMsg(null);
     setStatusNote(null);
 
@@ -333,6 +360,8 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
       return;
     }
 
+    const activeGenId = generationSessionRef.current + 1;
+    generationSessionRef.current = activeGenId;
     setIsGenerating(true);
     try {
       const flashcardsSystemPrompt = buildFlashcardsSystemPromptOverride({
@@ -377,7 +406,12 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
         updatedAt: nowIso,
       };
 
+      if (generationSessionRef.current !== activeGenId) {
+        return;
+      }
+
       setDecks((prev) => [newDeck, ...prev]);
+
       recordUserEvent({
         type: 'ai_action',
         label: `إنشاء مجموعة بطاقات: ${deckTitle}`,
@@ -392,18 +426,35 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
       );
       startStudySession(newDeck, 'all', false);
     } catch (err) {
+      if (generationSessionRef.current !== activeGenId) {
+        return;
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
           : 'حدث خطأ غير متوقع أثناء إنشاء البطاقات التعليمية.'
       );
     } finally {
-      setIsGenerating(false);
+      if (generationSessionRef.current === activeGenId) {
+        setIsGenerating(false);
+      }
     }
   };
 
+  const handleToggleFlip = useCallback(() => {
+    if (isStudyLocked) {
+      notifyBreakStudyBlocked();
+      return;
+    }
+    setIsFlipped((prev) => !prev);
+  }, [isStudyLocked, notifyBreakStudyBlocked]);
+
   const handleRateCard = useCallback(
     (rating: FlashcardRating) => {
+      if (isStudyLocked) {
+        notifyBreakStudyBlocked();
+        return;
+      }
       if (!activeDeck) return;
       const result = applyFlashcardRating({
         deck: activeDeck,
@@ -420,10 +471,14 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
       setSessionCursor(result.nextCursor);
       setIsFlipped(false);
     },
-    [activeDeck, sessionQueueIds, sessionCursor, sessionMode]
+    [activeDeck, isStudyLocked, notifyBreakStudyBlocked, sessionQueueIds, sessionCursor, sessionMode]
   );
 
   const handleShuffleRemaining = () => {
+    if (isStudyLocked) {
+      notifyBreakStudyBlocked();
+      return;
+    }
     if (!activeDeck || sessionCursor >= sessionQueueIds.length) return;
     const past = sessionQueueIds.slice(0, sessionCursor);
     const remaining = shuffleArray(sessionQueueIds.slice(sessionCursor));
@@ -458,7 +513,7 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
 
   // Keyboard shortcuts: Space to flip, 1/2/3 to rate when flipped
   useEffect(() => {
-    if (!activeDeck || isSessionComplete || !currentCard) return;
+    if (!activeDeck || isSessionComplete || !currentCard || isStudyLocked) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -470,7 +525,7 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
 
       if (e.code === 'Space' || e.key === ' ') {
         e.preventDefault();
-        setIsFlipped((prev) => !prev);
+        handleToggleFlip();
         return;
       }
 
@@ -489,7 +544,7 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeDeck, isSessionComplete, currentCard, isFlipped, handleRateCard]);
+  }, [activeDeck, isSessionComplete, currentCard, isFlipped, isStudyLocked, handleToggleFlip, handleRateCard]);
 
   const totalDueAcrossDecks = useMemo(
     () => decks.reduce((sum, d) => sum + getDeckStats(d, todayKey).dueCount, 0),
@@ -705,7 +760,7 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
 
             <button
               type="submit"
-              disabled={isGenerating}
+              disabled={isGenerating || isStudyLocked}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-sm font-bold transition-colors whitespace-nowrap shrink-0"
             >
               {isGenerating ? (
@@ -871,11 +926,11 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
                   role="button"
                   tabIndex={0}
                   data-testid="flashcard-flip-button"
-                  onClick={() => setIsFlipped((prev) => !prev)}
+                  onClick={handleToggleFlip}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      setIsFlipped((prev) => !prev);
+                      handleToggleFlip();
                     }
                   }}
                   aria-pressed={isFlipped}
@@ -932,8 +987,9 @@ export const FlashcardsPage: React.FC<FlashcardsPageProps> = ({ state, onNavigat
                   {!isFlipped ? (
                     <button
                       type="button"
-                      onClick={() => setIsFlipped(true)}
-                      className="px-5 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs sm:text-sm font-bold hover:opacity-90 transition-opacity"
+                      disabled={isStudyLocked}
+                      onClick={handleToggleFlip}
+                      className="px-5 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs sm:text-sm font-bold hover:opacity-90 disabled:opacity-50 transition-opacity"
                     >
                       عرض الإجابة (مسافة)
                     </button>

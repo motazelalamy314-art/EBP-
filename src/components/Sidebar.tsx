@@ -10,6 +10,7 @@ import {
   CalendarClock,
   BookmarkCheck,
   FileOutput,
+  Lock,
   Palette,
   PanelRightClose,
   PanelRightOpen,
@@ -17,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PageId } from '../types/study';
+import { isStudyLockedPage } from '../utils/pomodoroLock';
 
 interface SidebarProps {
   activePage: PageId;
@@ -25,6 +27,7 @@ interface SidebarProps {
   onCloseMobile: () => void;
   activeSourcesCount: number;
   notesCount: number;
+  isBreakLocked?: boolean;
 }
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'meridian_sidebar_collapsed';
@@ -55,6 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   activeSourcesCount,
   notesCount,
+  isBreakLocked = false,
 }) => {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -156,6 +160,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activePage === item.id;
+          const isLockedByBreak = isBreakLocked && isStudyLockedPage(item.id);
           const metaCount =
             item.id === 'sources' && activeSourcesCount > 0
               ? activeSourcesCount
@@ -171,7 +176,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               aria-current={isActive ? 'page' : undefined}
               aria-label={item.label}
               title={
-                metaCount !== null ? `${item.label} (${metaCount})` : item.label
+                isLockedByBreak
+                  ? `${item.label} — مقفل مؤقتاً خلال وقت الاستراحة`
+                  : metaCount !== null
+                    ? `${item.label} (${metaCount})`
+                    : item.label
               }
               className={`relative w-full flex items-center rounded-xl text-sm font-semibold transition-all whitespace-nowrap ${
                 isCompactRail
@@ -180,7 +189,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               } ${
                 isActive
                   ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
+                  : isLockedByBreak
+                    ? 'text-slate-400 dark:text-slate-500 hover:bg-slate-100/70 dark:hover:bg-slate-800/50'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <span
@@ -192,7 +203,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {!isCompactRail && <span className="truncate">{item.label}</span>}
               </span>
 
-              {!isCompactRail && metaCount !== null && (
+              {!isCompactRail && isLockedByBreak && (
+                <Lock className="w-3.5 h-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+              )}
+
+              {!isCompactRail && !isLockedByBreak && metaCount !== null && (
                 <span
                   className={`text-xs font-mono tabular-nums ${
                     isActive ? 'text-indigo-100' : 'text-slate-400 dark:text-slate-500'
@@ -202,7 +217,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               )}
 
-              {isCompactRail && metaCount !== null && (
+              {isCompactRail && isLockedByBreak && (
+                <Lock
+                  aria-hidden="true"
+                  className="absolute top-1.5 left-1.5 w-3 h-3 text-amber-500"
+                />
+              )}
+
+              {isCompactRail && !isLockedByBreak && metaCount !== null && (
                 <span
                   aria-hidden="true"
                   className={`absolute top-1.5 left-1.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono font-bold tabular-nums flex items-center justify-center ${

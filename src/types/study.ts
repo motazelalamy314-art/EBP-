@@ -23,7 +23,14 @@ export interface TeacherChatMessage {
   subjectLabel?: string;
   lessonLabel?: string;
   executedTools?: Array<{
-    action: 'navigate' | 'open_tool' | 'create_task';
+    action:
+      | 'navigate'
+      | 'open_tool'
+      | 'create_task'
+      | 'start_pomodoro'
+      | 'pause_pomodoro'
+      | 'reset_pomodoro'
+      | 'switch_pomodoro_mode';
     target: string;
     value?: string;
   }>;
