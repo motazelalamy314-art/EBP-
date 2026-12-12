@@ -265,3 +265,121 @@ test('buildSnapSolveSystemPrompt enforces numbered question-by-question formatti
   assert.equal(/[A-Za-z]/.test(multiArabic.systemInstruction), false);
 });
 
+test('detectSnapFileKind, formatSnapFileSize, and buildSnapDocumentSnippet handle images, PDF, DOCX, TXT, and unsupported files', async () => {
+  const {
+    buildSnapDocumentSnippet,
+    detectSnapFileKind,
+    formatSnapFileSize,
+  } = await import('./snapSolveLogic.ts');
+
+  assert.equal(detectSnapFileKind('worksheet.pdf', 'application/pdf'), 'pdf');
+  assert.equal(detectSnapFileKind('SHEET.PDF', ''), 'pdf');
+  assert.equal(
+    detectSnapFileKind(
+      'homework.docx',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ),
+    'docx'
+  );
+  assert.equal(detectSnapFileKind('questions.txt', 'text/plain'), 'txt');
+  assert.equal(detectSnapFileKind('photo.jpg', 'image/jpeg'), 'image');
+  assert.equal(detectSnapFileKind('screenshot.webp', ''), 'image');
+  assert.equal(detectSnapFileKind('legacy.doc', 'application/msword'), 'unsupported');
+  assert.equal(detectSnapFileKind('archive.zip', 'application/zip'), 'unsupported');
+
+  assert.equal(formatSnapFileSize(512), '512 B');
+  assert.equal(formatSnapFileSize(1536), '1.5 KB');
+  assert.equal(formatSnapFileSize(2 * 1024 * 1024), '2.00 MB');
+
+  const snippet = buildSnapDocumentSnippet(
+    '--- [صفحة 1] ---\nالسؤال الأول: احسب قيمة س في المعادلة 2س + 4 = 10.',
+    45
+  );
+  assert.equal(snippet.includes('صفحة 1'), false);
+  assert.ok(snippet.startsWith('السؤال الأول'));
+  assert.ok(snippet.endsWith('…'));
+});
+
+test('canSubmitSnapSolve supports text documents and enforces single-question conflict on multi-page scanned PDFs', () => {
+  assert.equal(
+    canSubmitSnapSolve({
+      document: {
+        id: 'doc_1',
+        fileName: 'exam.docx',
+        kind: 'docx',
+        fileSizeBytes: 12000,
+        extractedText: '1) أوجد مجموعة حل المعادلة س² - 4 = 0',
+        snippet: '1) أوجد مجموعة حل المعادلة س² - 4 = 0',
+      },
+      questionText: '',
+      questionScope: 'single',
+    }),
+    true
+  );
+
+  // Scanned 2-page PDF in single-question mode triggers conflict -> disabled
+  assert.equal(
+    canSubmitSnapSolve({
+      document: {
+        id: 'doc_scan',
+        fileName: 'scanned.pdf',
+        kind: 'pdf',
+        fileSizeBytes: 420000,
+        pageCount: 2,
+        isScannedPdf: true,
+        extractedText: '',
+        snippet: '',
+        renderedImageDataUrls: [SAMPLE_PNG_DATA_URL, SAMPLE_PNG_DATA_URL],
+      },
+      questionText: '',
+      questionScope: 'single',
+    }),
+    false
+  );
+
+  // Same scanned 2-page PDF in multi-question mode -> enabled
+  assert.equal(
+    canSubmitSnapSolve({
+      document: {
+        id: 'doc_scan',
+        fileName: 'scanned.pdf',
+        kind: 'pdf',
+        fileSizeBytes: 420000,
+        pageCount: 2,
+        isScannedPdf: true,
+        extractedText: '',
+        snippet: '',
+        renderedImageDataUrls: [SAMPLE_PNG_DATA_URL, SAMPLE_PNG_DATA_URL],
+      },
+      questionText: '',
+      questionScope: 'multi',
+    }),
+    true
+  );
+});
+
+test('mammoth extracts Arabic and math questions accurately from a real .docx buffer', async () => {
+  const { Document, Packer, Paragraph } = await import('docx');
+  const mammothModule = await import('mammoth');
+  const mammothApi =
+    (mammothModule as unknown as { default?: typeof mammothModule }).default ||
+    mammothModule;
+
+  const doc = new Document({
+    sections: [
+      {
+        children: [
+          new Paragraph('السؤال 1: أوجد قيمة x في المعادلة 3x + 6 = 15'),
+          new Paragraph('السؤال 2: ما هي وحدة قياس القوة في النظام الدولي؟'),
+        ],
+      },
+    ],
+  });
+
+  const buffer = await Packer.toBuffer(doc);
+  const extracted = await mammothApi.extractRawText({ buffer });
+  assert.ok(extracted.value.includes('3x + 6 = 15'));
+  assert.ok(extracted.value.includes('وحدة قياس القوة'));
+});
+
+

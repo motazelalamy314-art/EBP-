@@ -16,10 +16,33 @@ export type SnapSolveMode = 'detailed' | 'socratic';
 
 export type SnapQuestionScope = 'single' | 'multi';
 
+export type SnapDocumentKind = 'pdf' | 'docx' | 'txt';
+
+export type SnapUploadFileKind = 'image' | SnapDocumentKind | 'unsupported';
+
+export const SNAP_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
+export const SNAP_MAX_SCANNED_PDF_PAGES = 8;
+export const SNAP_MAX_DOCUMENT_TEXT_CHARS = 60_000;
+
 export interface UploadedSnapImage {
   id: string;
   dataUrl: string;
   label: string;
+}
+
+export interface SnapAttachmentSummary {
+  fileName: string;
+  kind: SnapDocumentKind;
+  fileSizeBytes: number;
+  pageCount?: number;
+  isScannedPdf?: boolean;
+}
+
+export interface UploadedSnapDocument extends SnapAttachmentSummary {
+  id: string;
+  extractedText: string;
+  snippet: string;
+  renderedImageDataUrls?: string[];
 }
 
 export interface ExtractedSnapQuestionsResult {
@@ -39,6 +62,7 @@ export interface SnapSolveMessage {
   imageLabel?: string;
   imageDataUrls?: string[];
   imageLabels?: string[];
+  attachmentSummary?: SnapAttachmentSummary;
   extractedContext?: string;
   solveMode?: SnapSolveMode;
   questionScope?: SnapQuestionScope;
@@ -54,13 +78,13 @@ export const SNAP_QUESTION_SCOPE_META: Record<
 > = {
   single: {
     label: 'سؤال واحد',
-    shortDesc: 'ارفع صورة واحدة مقصوصة تحتوي على سؤال واحد فقط للحصول على شرح أدق.',
-    uploadHint: 'مطلوب صورة واحدة مقصوصة تحتوي على سؤال واحد فقط.',
+    shortDesc: 'ارفع صورة مقصوصة لسؤال واحد فقط أو ملف أسئلة (PDF / Word / TXT) للحصول على شرح أدق.',
+    uploadHint: 'يدعم الصور (سؤال واحد مقصوص) وملفات PDF و Word (.docx) و TXT.',
   },
   multi: {
     label: 'اسئلة / صفحة',
-    shortDesc: 'ارفع صفحة كاملة أو عدة صور لأكثر من سؤال وسيتم حل كل سؤال مرقماً بالترتيب.',
-    uploadHint: 'يمكنك رفع صفحة كاملة أو عدة صور تحتوي على أكثر من سؤال (حتى 8 صور).',
+    shortDesc: 'ارفع صفحة كاملة أو عدة صور أو ملف PDF / Word / TXT وسيتم حل كل سؤال مرقماً بالترتيب.',
+    uploadHint: 'يدعم الصور (حتى 8 صور) وملفات PDF و Word (.docx) و TXT.',
   },
 };
 
@@ -82,6 +106,67 @@ export const SNAP_SOLVE_MODE_META: Record<
 
 export function isValidSnapImageDataUrl(value: unknown): value is string {
   return isSafeSourceImageDataUrl(value);
+}
+
+export function detectSnapFileKind(
+  fileName: string,
+  mimeType = ''
+): SnapUploadFileKind {
+  const lowerName = (fileName || '').trim().toLowerCase();
+  const lowerMime = (mimeType || '').trim().toLowerCase();
+
+  if (
+    lowerMime === 'application/pdf' ||
+    lowerName.endsWith('.pdf')
+  ) {
+    return 'pdf';
+  }
+
+  if (
+    lowerMime ===
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    lowerName.endsWith('.docx')
+  ) {
+    return 'docx';
+  }
+
+  if (
+    lowerMime === 'text/plain' ||
+    lowerName.endsWith('.txt')
+  ) {
+    return 'txt';
+  }
+
+  if (
+    lowerMime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(lowerName)
+  ) {
+    return 'image';
+  }
+
+  return 'unsupported';
+}
+
+export function formatSnapFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(2)} MB`;
+}
+
+export function buildSnapDocumentSnippet(
+  rawText: string,
+  maxLength = 180
+): string {
+  const cleaned = (rawText || '')
+    .replace(/---\s*\[صفحة\s+\d+\]\s*---/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= maxLength) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxLength - 1)).trim()}…`;
 }
 
 export function hasSingleQuestionConflict(params: {
@@ -106,6 +191,7 @@ export function hasSingleQuestionConflict(params: {
 export function canSubmitSnapSolve(params: {
   imageDataUrl?: string | null;
   images?: Array<string | null | undefined> | null;
+  document?: UploadedSnapDocument | null;
   questionText?: string | null;
   isLoading?: boolean;
   questionScope?: SnapQuestionScope;
@@ -119,19 +205,30 @@ export function canSubmitSnapSolve(params: {
       ? [params.imageDataUrl]
       : [];
 
+  const doc = params.document ?? null;
+  const scannedDocImages =
+    doc?.isScannedPdf && Array.isArray(doc.renderedImageDataUrls)
+      ? doc.renderedImageDataUrls.filter((img): img is string =>
+          isValidSnapImageDataUrl(img)
+        )
+      : [];
+
+  const effectiveImageCount = validImages.length + scannedDocImages.length;
+
   if (
     hasSingleQuestionConflict({
       questionScope: params.questionScope,
-      imageCount: validImages.length,
+      imageCount: effectiveImageCount,
       detectedQuestionCount: params.detectedQuestionCount,
     })
   ) {
     return false;
   }
 
-  const hasImage = validImages.length > 0;
+  const hasImage = effectiveImageCount > 0;
+  const hasDocumentText = Boolean(doc && doc.extractedText.trim());
   const hasText = Boolean((params.questionText || '').trim());
-  return hasImage || hasText;
+  return hasImage || hasDocumentText || hasText;
 }
 
 export function stripMarkdownForSpeech(markdownText: string): string {

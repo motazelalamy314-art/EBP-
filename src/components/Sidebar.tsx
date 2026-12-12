@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   BookOpenCheck,
@@ -11,6 +11,8 @@ import {
   BookmarkCheck,
   FileOutput,
   Palette,
+  PanelRightClose,
+  PanelRightOpen,
   Settings,
   X,
 } from 'lucide-react';
@@ -24,6 +26,8 @@ interface SidebarProps {
   activeSourcesCount: number;
   notesCount: number;
 }
+
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'meridian_sidebar_collapsed';
 
 const NAV_ITEMS: Array<{
   id: PageId;
@@ -52,47 +56,103 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeSourcesCount,
   notesCount,
 }) => {
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(collapsed));
+    } catch {
+      // Ignore storage quota/access errors gracefully
+    }
+  }, [collapsed]);
+
   const handleSelect = (id: PageId) => {
     onNavigate(id);
     onCloseMobile();
   };
 
-  const navContent = (
-    <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800">
+  const renderNavContent = (isCompactRail: boolean) => (
+    <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 overflow-hidden">
       {/* Brand Header */}
-      <div className="flex items-center justify-between px-5 py-5 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-12 h-11 rounded-xl bg-[#070b19] overflow-hidden flex items-center justify-center shrink-0">
+      <div
+        className={`flex items-center border-b border-slate-200 dark:border-slate-800 transition-all duration-300 ${
+          isCompactRail
+            ? 'flex-col justify-center gap-2 px-2 py-3.5'
+            : 'justify-between gap-2 px-4 py-4'
+        }`}
+      >
+        <div
+          className={`flex items-center min-w-0 ${
+            isCompactRail ? 'justify-center' : 'gap-2.5'
+          }`}
+        >
+          <div
+            title="MERIDIAN · منصة البكالوريا الذكية"
+            className={`rounded-xl bg-[#070b19] overflow-hidden flex items-center justify-center shrink-0 transition-all duration-300 ${
+              isCompactRail ? 'w-10 h-9' : 'w-11 h-10'
+            }`}
+          >
             <img
               src="/assets/aistudio/logo11_67fd04e8.png"
               alt="شعار MERIDIAN"
               className="w-full h-full object-contain scale-[1.65]"
             />
           </div>
-          <div className="min-w-0">
-            <div
-              dir="ltr"
-              className="text-base font-extrabold tracking-wide text-slate-900 dark:text-white truncate text-right"
-            >
-              MERIDIAN
+          {!isCompactRail && (
+            <div className="min-w-0">
+              <div
+                dir="ltr"
+                className="text-base font-extrabold tracking-wide text-slate-900 dark:text-white truncate text-right"
+              >
+                MERIDIAN
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                منصة البكالوريا الذكية · أولى ثانوي
+              </div>
             </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              منصة البكالوريا الذكية · أولى ثانوي
-            </div>
-          </div>
+          )}
         </div>
+
+        {/* Desktop Collapse/Expand Rail Toggle */}
+        <button
+          type="button"
+          onClick={() => setCollapsed((prev) => !prev)}
+          aria-label={isCompactRail ? 'توسيع القائمة الجانبية' : 'طي القائمة الجانبية'}
+          title={isCompactRail ? 'توسيع القائمة الجانبية' : 'طي القائمة الجانبية'}
+          className="hidden md:inline-flex items-center justify-center p-2 rounded-lg text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+        >
+          {isCompactRail ? (
+            <PanelRightOpen className="w-4 h-4" />
+          ) : (
+            <PanelRightClose className="w-4 h-4" />
+          )}
+        </button>
+
+        {/* Mobile Drawer Close Button */}
         <button
           type="button"
           onClick={onCloseMobile}
           aria-label="إغلاق القائمة الجانبية"
-          className="lg:hidden p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+          className="md:hidden p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
         >
           <X className="w-5 h-5" />
         </button>
       </div>
 
       {/* Navigation Links */}
-      <nav aria-label="التنقل الرئيسي" className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+      <nav
+        aria-label="التنقل الرئيسي"
+        className={`flex-1 py-3.5 space-y-1 overflow-y-auto transition-all duration-300 ${
+          isCompactRail ? 'px-2' : 'px-3'
+        }`}
+      >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activePage === item.id;
@@ -109,17 +169,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => handleSelect(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap ${
+              aria-label={item.label}
+              title={
+                metaCount !== null ? `${item.label} (${metaCount})` : item.label
+              }
+              className={`relative w-full flex items-center rounded-xl text-sm font-semibold transition-all whitespace-nowrap ${
+                isCompactRail
+                  ? 'justify-center px-2 py-3'
+                  : 'justify-between px-3.5 py-3'
+              } ${
                 isActive
-                  ? 'bg-indigo-600 text-white'
+                  ? 'bg-indigo-600 text-white shadow-xs'
                   : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <span className="flex items-center gap-3 min-w-0">
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
+              <span
+                className={`flex items-center min-w-0 ${
+                  isCompactRail ? 'justify-center' : 'gap-3'
+                }`}
+              >
+                <Icon className={isCompactRail ? 'w-5 h-5 shrink-0' : 'w-4 h-4 shrink-0'} />
+                {!isCompactRail && <span className="truncate">{item.label}</span>}
               </span>
-              {metaCount !== null && (
+
+              {!isCompactRail && metaCount !== null && (
                 <span
                   className={`text-xs font-mono tabular-nums ${
                     isActive ? 'text-indigo-100' : 'text-slate-400 dark:text-slate-500'
@@ -128,41 +201,61 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {metaCount}
                 </span>
               )}
+
+              {isCompactRail && metaCount !== null && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-1.5 left-1.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono font-bold tabular-nums flex items-center justify-center ${
+                    isActive
+                      ? 'bg-white text-indigo-700'
+                      : 'bg-indigo-600 text-white'
+                  }`}
+                >
+                  {metaCount > 99 ? '99+' : metaCount}
+                </span>
+              )}
             </button>
           );
         })}
       </nav>
 
       {/* Footer Info */}
-      <div className="px-5 py-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-        <p className="font-medium text-slate-700 dark:text-slate-300">
-          نظام البكالوريا المصرية
-        </p>
-        <p className="mt-0.5">الصف الأول الثانوي · 9 مواد رسمية</p>
-      </div>
+      {!isCompactRail && (
+        <div className="px-5 py-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+          <p className="font-medium text-slate-700 dark:text-slate-300 truncate">
+            نظام البكالوريا المصرية
+          </p>
+          <p className="mt-0.5 truncate">الصف الأول الثانوي · 9 مواد رسمية</p>
+        </div>
+      )}
     </div>
   );
 
   return (
     <>
-      {/* Desktop persistent right-aligned sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
-        {navContent}
+      {/* Desktop persistent right-aligned sidebar (md: and up) */}
+      <aside
+        className={`hidden md:block shrink-0 sticky top-0 h-screen transition-[width] duration-300 ease-in-out ${
+          collapsed ? 'w-20' : 'w-64'
+        }`}
+      >
+        {renderNavContent(collapsed)}
       </aside>
 
-      {/* Mobile slide-over drawer */}
+      {/* Mobile slide-over drawer (below md) */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-0 z-50 md:hidden flex">
           <div
             className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs"
             onClick={onCloseMobile}
             aria-hidden="true"
           />
           <aside className="relative w-72 max-w-[85vw] h-full z-10 shadow-2xl">
-            {navContent}
+            {renderNavContent(false)}
           </aside>
         </div>
       )}
     </>
   );
 };
+

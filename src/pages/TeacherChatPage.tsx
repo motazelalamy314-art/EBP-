@@ -3,6 +3,8 @@ import {
   AlertCircle,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   GraduationCap,
   Loader2,
@@ -78,6 +80,25 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [headerCollapsed, setHeaderCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('meridian_teacher_header_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'meridian_teacher_header_collapsed',
+        String(headerCollapsed)
+      );
+    } catch {
+      // Ignore storage quota/access errors gracefully
+    }
+  }, [headerCollapsed]);
 
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -340,145 +361,207 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
   return (
     <div className="flex flex-col h-[calc(100vh-7.5rem)] lg:h-[calc(100vh-4rem)] max-h-[960px] min-h-[560px] gap-4">
       {/* Page Header & Context Toolbar */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2.5">
-              <MessagesSquare className="w-6 h-6 text-indigo-500 shrink-0" />
+      <div
+        className={`rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0 transition-all duration-300 ease-in-out ${
+          headerCollapsed ? 'px-4 py-2.5' : 'p-4 sm:p-5'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0 flex-1">
+            <h1
+              className={`font-bold text-slate-900 dark:text-white flex items-center gap-2 shrink-0 transition-all ${
+                headerCollapsed ? 'text-base sm:text-lg' : 'text-xl sm:text-2xl'
+              }`}
+            >
+              <MessagesSquare
+                className={`text-indigo-500 shrink-0 ${
+                  headerCollapsed ? 'w-5 h-5' : 'w-6 h-6'
+                }`}
+              />
               <span>اتكلم مع المدرس</span>
             </h1>
-            <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              حوار تعليمي متواصل مع معلمك الذكي خطوة بخطوة، مرتبط اختيارياً بمصادرك المرفوعة
-            </p>
+
+            {headerCollapsed && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/70 text-xs text-slate-600 dark:text-slate-300 min-w-0 max-w-full">
+                <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                <span className="font-medium truncate">
+                  <bdi dir={isCurrentEngStem ? 'ltr' : 'rtl'}>{selectedSubjectDisplay}</bdi>
+                  {selectedLessonTitle ? ` · ${selectedLessonTitle}` : ''}
+                </span>
+                <span aria-hidden="true" className="text-slate-400">·</span>
+                <span className="tabular-nums shrink-0 text-slate-500 dark:text-slate-400">
+                  {relevantActiveSources.length} مصدر OCR
+                </span>
+              </div>
+            )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleClearChat}
-            disabled={messages.length === 0 || isLoading}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-red-500/40 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
-          >
-            <Trash2 className="w-4 h-4 shrink-0" />
-            <span>مسح المحادثة</span>
-          </button>
-        </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setHeaderCollapsed((prev) => !prev)}
+              aria-expanded={!headerCollapsed}
+              aria-controls="teacher-chat-filters"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-indigo-500/40 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors whitespace-nowrap"
+            >
+              <span>{headerCollapsed ? 'إظهار الإعدادات' : 'طي الإعدادات'}</span>
+              {headerCollapsed ? (
+                <ChevronDown className="w-4 h-4 shrink-0" />
+              ) : (
+                <ChevronUp className="w-4 h-4 shrink-0" />
+              )}
+            </button>
 
-        {/* Optional Context Selectors */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div>
-            <label
-              htmlFor="teacher-chat-subject"
-              className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1"
+            <button
+              type="button"
+              onClick={handleClearChat}
+              disabled={messages.length === 0 || isLoading}
+              className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-red-500/40 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
             >
-              المادة الدراسية (اختياري)
-            </label>
-            <select
-              id="teacher-chat-subject"
-              value={selectedSubjectId}
-              onChange={(e) => handleSubjectSelect(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="general">محادثة حرة عامة (كل المواد)</option>
-              {state.subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {getSubjectDisplayName(s, languageSchoolMode)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="teacher-chat-branch"
-              className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1"
-            >
-              الفرع / الوحدة (اختياري)
-            </label>
-            <select
-              id="teacher-chat-branch"
-              value={selectedBranchTitle}
-              onChange={(e) => handleBranchSelect(e.target.value)}
-              disabled={!selectedSubject || availableBranches.length === 0}
-              dir={isCurrentEngStem ? 'ltr' : 'rtl'}
-              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-medium text-slate-900 dark:text-white disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="">
-                {!selectedSubject
-                  ? 'اختر مادة أولاً لتحديد الفرع'
-                  : availableBranches.length === 0
-                    ? 'لا توجد فروع مستخرجة لهذه المادة'
-                    : 'كل الفروع'}
-              </option>
-              {availableBranches.map((b) => (
-                <option key={b.id} value={b.fullPath}>
-                  {b.fullPath} ({b.totalLessons})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="teacher-chat-lesson"
-              className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1"
-            >
-              الدرس المحدد (اختياري)
-            </label>
-            <select
-              id="teacher-chat-lesson"
-              value={selectedLessonKey}
-              onChange={(e) => handleLessonSelect(e.target.value)}
-              disabled={!selectedSubject || availableLessons.length === 0}
-              dir={isCurrentEngStem ? 'ltr' : 'rtl'}
-              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-medium text-slate-900 dark:text-white disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="">
-                {!selectedSubject
-                  ? 'اختر مادة أولاً لتحديد الدرس'
-                  : availableLessons.length === 0
-                    ? 'لا توجد دروس مضافة بعد'
-                    : 'كل الدروس / سؤال عام في المادة'}
-              </option>
-              {availableLessons.map((entry) => {
-                const optionKey = `${entry.branchId}::${entry.lesson.id}`;
-                return (
-                  <option key={optionKey} value={optionKey}>
-                    {entry.fullLabel}
-                  </option>
-                );
-              })}
-            </select>
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span>مسح المحادثة</span>
+            </button>
           </div>
         </div>
 
-        {/* Clean Unboxed Context Metadata Line */}
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800/80">
-          <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium">
-            <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-            <bdi dir={isCurrentEngStem ? 'ltr' : 'rtl'}>{selectedSubjectDisplay}</bdi>
-          </span>
-          {selectedLessonTitle && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="truncate max-w-xs sm:max-w-md">
-                {selectedBranchTitle ? `${selectedBranchTitle} > ${selectedLessonTitle}` : selectedLessonTitle}
-              </span>
-            </>
-          )}
-          <span aria-hidden="true">·</span>
-          <span className="tabular-nums">
-            {relevantActiveSources.length > 0
-              ? `مرتبط بـ ${relevantActiveSources.length} مصدر OCR مفعّل`
-              : 'بدون مصادر مرفوعة نشطة حالياً (شرح من المنهج الرسمي)'}
-          </span>
-          {isStrictArabic && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="text-indigo-600 dark:text-indigo-400 font-medium">
-                التزام بالعامية المصرية بدون أي كلمات إنجليزية
-              </span>
-            </>
-          )}
+        {/* Smoothly Collapsible Subtitle, Dropdown Selectors & Context Line */}
+        <div
+          id="teacher-chat-filters"
+          aria-hidden={headerCollapsed}
+          className={`grid transition-all duration-300 ease-in-out ${
+            headerCollapsed
+              ? 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
+              : 'grid-rows-[1fr] opacity-100 mt-1.5'
+          }`}
+        >
+          <div className="overflow-hidden">
+            <div className="space-y-4">
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                حوار تعليمي متواصل مع معلمك الذكي خطوة بخطوة، مرتبط اختيارياً بمصادرك المرفوعة
+              </p>
+
+              {/* Optional Context Selectors */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor="teacher-chat-subject"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    المادة الدراسية (اختياري)
+                  </label>
+                  <select
+                    id="teacher-chat-subject"
+                    value={selectedSubjectId}
+                    onChange={(e) => handleSubjectSelect(e.target.value)}
+                    tabIndex={headerCollapsed ? -1 : 0}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="general">محادثة حرة عامة (كل المواد)</option>
+                    {state.subjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {getSubjectDisplayName(s, languageSchoolMode)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="teacher-chat-branch"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    الفرع / الوحدة (اختياري)
+                  </label>
+                  <select
+                    id="teacher-chat-branch"
+                    value={selectedBranchTitle}
+                    onChange={(e) => handleBranchSelect(e.target.value)}
+                    disabled={!selectedSubject || availableBranches.length === 0}
+                    tabIndex={headerCollapsed ? -1 : 0}
+                    dir={isCurrentEngStem ? 'ltr' : 'rtl'}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-medium text-slate-900 dark:text-white disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">
+                      {!selectedSubject
+                        ? 'اختر مادة أولاً لتحديد الفرع'
+                        : availableBranches.length === 0
+                          ? 'لا توجد فروع مستخرجة لهذه المادة'
+                          : 'كل الفروع'}
+                    </option>
+                    {availableBranches.map((b) => (
+                      <option key={b.id} value={b.fullPath}>
+                        {b.fullPath} ({b.totalLessons})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="teacher-chat-lesson"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    الدرس المحدد (اختياري)
+                  </label>
+                  <select
+                    id="teacher-chat-lesson"
+                    value={selectedLessonKey}
+                    onChange={(e) => handleLessonSelect(e.target.value)}
+                    disabled={!selectedSubject || availableLessons.length === 0}
+                    tabIndex={headerCollapsed ? -1 : 0}
+                    dir={isCurrentEngStem ? 'ltr' : 'rtl'}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-medium text-slate-900 dark:text-white disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">
+                      {!selectedSubject
+                        ? 'اختر مادة أولاً لتحديد الدرس'
+                        : availableLessons.length === 0
+                          ? 'لا توجد دروس مضافة بعد'
+                          : 'كل الدروس / سؤال عام في المادة'}
+                    </option>
+                    {availableLessons.map((entry) => {
+                      const optionKey = `${entry.branchId}::${entry.lesson.id}`;
+                      return (
+                        <option key={optionKey} value={optionKey}>
+                          {entry.fullLabel}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+
+              {/* Clean Unboxed Context Metadata Line */}
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800/80">
+                <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium">
+                  <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                  <bdi dir={isCurrentEngStem ? 'ltr' : 'rtl'}>{selectedSubjectDisplay}</bdi>
+                </span>
+                {selectedLessonTitle && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate max-w-xs sm:max-w-md">
+                      {selectedBranchTitle ? `${selectedBranchTitle} > ${selectedLessonTitle}` : selectedLessonTitle}
+                    </span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">
+                  {relevantActiveSources.length > 0
+                    ? `مرتبط بـ ${relevantActiveSources.length} مصدر OCR مفعّل`
+                    : 'بدون مصادر مرفوعة نشطة حالياً (شرح من المنهج الرسمي)'}
+                </span>
+                {isStrictArabic && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-indigo-600 dark:text-indigo-400 font-medium">
+                      التزام بالعامية المصرية بدون أي كلمات إنجليزية
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 

@@ -2897,8 +2897,11 @@ export async function solveHomeworkMultimodal(params: {
     const userNote = msg.content.trim();
     const extracted = (msg.extractedContext || '').trim();
     if (msg.role === 'user' && extracted) {
-      const header =
-        questionScope === 'multi'
+      const header = msg.attachmentSummary
+        ? promptPlan.strictArabic
+          ? 'المحتوى المستخرج من الملف المرفق:'
+          : `المحتوى المستخرج من الملف المرفق (${msg.attachmentSummary.fileName}):`
+        : questionScope === 'multi'
           ? 'النص والمعادلات المستخرجة من صور الأسئلة/الصفحة:'
           : 'النص والمعادلات المستخرجة من صورة المسألة:';
       const defaultRequest =

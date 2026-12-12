@@ -5,14 +5,18 @@ import {
   BookOpen,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
   Copy,
+  FileText,
   ImagePlus,
   Loader2,
   Mic,
   MicOff,
   RotateCcw,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Volume2,
@@ -31,15 +35,20 @@ import {
   SNAP_QUESTION_SCOPE_META,
   SNAP_SOLVE_MODE_META,
   canSubmitSnapSolve,
+  detectSnapFileKind,
+  formatSnapFileSize,
   hasSingleQuestionConflict,
   normalizeQuestionImageFile,
   stripMarkdownForSpeech,
   type ExtractedSnapQuestionsResult,
+  type SnapDocumentKind,
   type SnapQuestionScope,
   type SnapSolveMessage,
   type SnapSolveMode,
+  type UploadedSnapDocument,
   type UploadedSnapImage,
 } from '../utils/snapSolveLogic';
+import { extractSnapDocumentFile } from '../utils/snapDocumentExtractor';
 import { recordUserEvent } from '../utils/eventTracker';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 
@@ -99,8 +108,27 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
   );
   const [solveMode, setSolveMode] = useState<SnapSolveMode>('detailed');
   const [questionScope, setQuestionScope] = useState<SnapQuestionScope>('single');
+  const [settingsCollapsed, setSettingsCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('meridian_snapsolve_settings_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'meridian_snapsolve_settings_collapsed',
+        String(settingsCollapsed)
+      );
+    } catch {
+      // Ignore storage write failures in private mode
+    }
+  }, [settingsCollapsed]);
 
   const [uploadedImages, setUploadedImages] = useState<UploadedSnapImage[]>([]);
+  const [uploadedDocument, setUploadedDocument] = useState<UploadedSnapDocument | null>(null);
   const [detectedQuestionCount, setDetectedQuestionCount] = useState<number | null>(null);
   const [cachedExtraction, setCachedExtraction] = useState<{
     signature: string;
@@ -109,6 +137,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
   const [questionText, setQuestionText] = useState<string>('');
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isProcessingImage, setIsProcessingImage] = useState<boolean>(false);
+  const [processingLabel, setProcessingLabel] = useState<string>('');
 
   const [conversation, setConversation] = useState<SnapSolveMessage[]>([]);
   const [followUpDraft, setFollowUpDraft] = useState<string>('');
@@ -198,19 +227,30 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     }
   }, [conversation.length, isLoading]);
 
+  const effectiveImageUrls = useMemo(() => {
+    if (
+      uploadedDocument?.isScannedPdf &&
+      Array.isArray(uploadedDocument.renderedImageDataUrls) &&
+      uploadedDocument.renderedImageDataUrls.length > 0
+    ) {
+      return uploadedDocument.renderedImageDataUrls;
+    }
+    return uploadedImages.map((img) => img.dataUrl);
+  }, [uploadedDocument, uploadedImages]);
+
   const imagesSignature = useMemo(
-    () => uploadedImages.map((img) => img.dataUrl).join('||'),
-    [uploadedImages]
+    () => effectiveImageUrls.join('||'),
+    [effectiveImageUrls]
   );
 
   const isSingleQuestionConflict = useMemo(
     () =>
       hasSingleQuestionConflict({
         questionScope,
-        imageCount: uploadedImages.length,
+        imageCount: effectiveImageUrls.length,
         detectedQuestionCount,
       }),
-    [questionScope, uploadedImages.length, detectedQuestionCount]
+    [questionScope, effectiveImageUrls.length, detectedQuestionCount]
   );
 
   const processImageBlobs = useCallback(
@@ -221,6 +261,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
       if (blobs.length === 0) return;
       setErrorMsg('');
       setStatusNotice('');
+      setProcessingLabel('جاري تجهيز الصور...');
       setIsProcessingImage(true);
       try {
         const capped = blobs.slice(0, 8);
@@ -235,6 +276,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
           });
         }
 
+        setUploadedDocument(null);
         setDetectedQuestionCount(null);
         setCachedExtraction(null);
 
@@ -258,9 +300,113 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         );
       } finally {
         setIsProcessingImage(false);
+        setProcessingLabel('');
       }
     },
     [questionScope]
+  );
+
+  const processDocumentFile = useCallback(
+    async (file: File) => {
+      setErrorMsg('');
+      setStatusNotice('');
+      setProcessingLabel('جاري قراءة الملف واستخراج محتواه...');
+      setIsProcessingImage(true);
+      try {
+        const extractedDoc = await extractSnapDocumentFile(file, (label) => {
+          setProcessingLabel(label);
+        });
+        setUploadedImages([]);
+        setUploadedDocument(extractedDoc);
+        setDetectedQuestionCount(null);
+        setCachedExtraction(null);
+
+        if (extractedDoc.isScannedPdf) {
+          const pagesCount = extractedDoc.renderedImageDataUrls?.length || extractedDoc.pageCount || 1;
+          if (questionScope === 'single' && pagesCount > 1) {
+            setStatusNotice('');
+          } else {
+            setStatusNotice(
+              `تم تجهيز ${pagesCount} ${pagesCount === 1 ? 'صفحة مصوّرة' : 'صفحات مصوّرة'} من ملف PDF للتحليل والحل!`
+            );
+          }
+        } else {
+          setStatusNotice(
+            extractedDoc.kind === 'pdf' && extractedDoc.pageCount
+              ? `تم استخراج نص الملف بنجاح (${extractedDoc.pageCount} ${extractedDoc.pageCount === 1 ? 'صفحة' : 'صفحات'})! تقدر تبدأ الحل دلوقتي.`
+              : 'تم استخراج نص الملف بنجاح! تقدر تبدأ الحل دلوقتي.'
+          );
+        }
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'تعذر قراءة الملف المختار. تأكد من سلامة الملف وحاول مرة أخرى.'
+        );
+      } finally {
+        setIsProcessingImage(false);
+        setProcessingLabel('');
+      }
+    },
+    [questionScope]
+  );
+
+  const processSelectedFiles = useCallback(
+    (
+      rawFiles: File[],
+      fallbackLabel: string,
+      appendOverride?: boolean
+    ) => {
+      if (rawFiles.length === 0) return;
+
+      const imageFiles: File[] = [];
+      const docFiles: File[] = [];
+      const unsupportedFiles: File[] = [];
+
+      for (const file of rawFiles) {
+        const kind = detectSnapFileKind(file.name, file.type);
+        if (kind === 'image') {
+          imageFiles.push(file);
+        } else if (kind === 'pdf' || kind === 'docx' || kind === 'txt') {
+          docFiles.push(file);
+        } else {
+          unsupportedFiles.push(file);
+        }
+      }
+
+      if (docFiles.length > 0) {
+        void processDocumentFile(docFiles[0]);
+        return;
+      }
+
+      if (imageFiles.length > 0) {
+        void processImageBlobs(
+          imageFiles.map((file, idx) => ({
+            blob: file,
+            label: file.name || `${fallbackLabel} ${idx + 1}`,
+          })),
+          {
+            append:
+              appendOverride !== undefined
+                ? appendOverride
+                : questionScope === 'multi' && uploadedImages.length > 0,
+          }
+        );
+        return;
+      }
+
+      const firstUnsupported = unsupportedFiles[0];
+      if (firstUnsupported?.name?.toLowerCase().endsWith('.doc')) {
+        setErrorMsg(
+          'صيغة Word القديمة (.doc) غير مدعومة مباشرة. يرجى حفظ الملف بصيغة (.docx) أو PDF ثم إعادة رفعه.'
+        );
+      } else {
+        setErrorMsg(
+          'صيغة الملف غير مدعومة. الصيغ المدعومة هي الصور (PNG, JPG, WebP) وملفات PDF و Word (.docx) و TXT.'
+        );
+      }
+    },
+    [processDocumentFile, processImageBlobs, questionScope, uploadedImages.length]
   );
 
   const handlePasteEvent = useCallback(
@@ -286,22 +432,16 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
           return true;
         }
       }
-      const files = Array.from(clipboardData.files || []).filter((f) =>
-        f.type.startsWith('image/')
+      const files = Array.from(clipboardData.files || []).filter(
+        (f) => detectSnapFileKind(f.name, f.type) !== 'unsupported'
       );
       if (files.length > 0) {
-        void processImageBlobs(
-          files.map((f, idx) => ({
-            blob: f,
-            label: f.name || `لقطة من الحافظة ${idx + 1}`,
-          })),
-          { append: questionScope === 'multi' }
-        );
+        processSelectedFiles(files, 'لقطة من الحافظة', questionScope === 'multi');
         return true;
       }
       return false;
     },
-    [processImageBlobs, questionScope]
+    [processImageBlobs, processSelectedFiles, questionScope]
   );
 
   // Global Ctrl+V paste support anywhere on this page
@@ -323,22 +463,9 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     fallbackLabel: string,
     appendOverride?: boolean
   ) => {
-    const files = Array.from(e.target.files || []).filter(
-      (f) => !f.type || f.type.startsWith('image/')
-    );
+    const files = Array.from(e.target.files || []);
     if (files.length > 0) {
-      void processImageBlobs(
-        files.map((file, idx) => ({
-          blob: file,
-          label: file.name || `${fallbackLabel} ${idx + 1}`,
-        })),
-        {
-          append:
-            appendOverride !== undefined
-              ? appendOverride
-              : questionScope === 'multi' && uploadedImages.length > 0,
-        }
-      );
+      processSelectedFiles(files, fallbackLabel, appendOverride);
     }
     e.target.value = '';
   };
@@ -347,20 +474,14 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
-    const files = Array.from(e.dataTransfer.files || []).filter((f) =>
-      f.type.startsWith('image/')
-    );
+    const files = Array.from(e.dataTransfer.files || []);
     if (files.length > 0) {
-      void processImageBlobs(
-        files.map((f, idx) => ({
-          blob: f,
-          label: f.name || `صورة ${idx + 1}`,
-        })),
-        { append: questionScope === 'multi' && uploadedImages.length > 0 }
-      );
+      processSelectedFiles(files, 'ملف مرفق');
       return;
     }
-    setErrorMsg('يرجى إفلات ملف صورة صالح (PNG, JPG, WebP).');
+    setErrorMsg(
+      'يرجى إفلات صورة أو ملف صالح (PNG, JPG, WebP, PDF, DOCX, TXT).'
+    );
   };
 
   const handleRemoveImage = (imageId: string) => {
@@ -370,8 +491,9 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     setStatusNotice('');
   };
 
-  const handleClearImages = () => {
+  const handleClearAttachments = () => {
     setUploadedImages([]);
+    setUploadedDocument(null);
     setDetectedQuestionCount(null);
     setCachedExtraction(null);
     setStatusNotice('');
@@ -534,6 +656,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     if (
       !canSubmitSnapSolve({
         images: imageUrls,
+        document: uploadedDocument,
         questionText,
         isLoading,
         questionScope,
@@ -544,8 +667,12 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
       if (isSingleQuestionConflict) {
         return;
       }
-      if (uploadedImages.length === 0 && !questionText.trim()) {
-        setErrorMsg('من فضلك أرفق صورة المسألة أو اكتب سؤالك أولاً.');
+      if (
+        uploadedImages.length === 0 &&
+        !uploadedDocument &&
+        !questionText.trim()
+      ) {
+        setErrorMsg('من فضلك أرفق صورة أو ملف أسئلة (PDF / Word / TXT) أو اكتب سؤالك أولاً.');
       }
       return;
     }
@@ -557,8 +684,8 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     let extractedContext = '';
     let resolvedQuestionCount: number | undefined = detectedQuestionCount ?? undefined;
 
-    // Step A: Image extraction & question counting via Gemini Direct (GEMINI_API_KEY)
-    if (uploadedImages.length > 0) {
+    // Step A: Image extraction & question counting via Gemini Direct (for uploaded images OR scanned PDF pages)
+    if (effectiveImageUrls.length > 0) {
       setIsLoading(true);
       setLoadingStage('extracting');
       try {
@@ -567,7 +694,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
           extraction = cachedExtraction.result;
         } else {
           extraction = await extractSnapSolveImagesWithGemini({
-            images: imageUrls,
+            images: effectiveImageUrls,
             subjectNameAr: selectedSubjectName,
             strictArabic: isStrictArabic,
           });
@@ -595,11 +722,20 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         );
         return;
       }
+    } else if (uploadedDocument && uploadedDocument.extractedText.trim()) {
+      // Text-based PDF / DOCX / TXT: feed extracted text directly into Step B (OpenRouter / Gemini fallback)
+      extractedContext = uploadedDocument.extractedText.trim();
     }
 
     const cleanQuestion = questionText.trim();
-    const defaultUserPrompt =
-      solveMode === 'socratic'
+    const isDocumentSubmission = Boolean(uploadedDocument);
+    const defaultUserPrompt = isDocumentSubmission
+      ? solveMode === 'socratic'
+        ? 'ساعدني أحل الأسئلة الموجودة في الملف المرفق خطوة بخطوة'
+        : questionScope === 'multi'
+          ? 'حل جميع الأسئلة الموجودة في الملف المرفق بالتفصيل سؤالاً بسؤال'
+          : 'حل الأسئلة الموجودة في الملف المرفق بالتفصيل'
+      : solveMode === 'socratic'
         ? questionScope === 'multi'
           ? 'ساعدني أحل الأسئلة اللي في الصور خطوة بخطوة'
           : 'ساعدني أحل المسألة اللي في الصورة خطوة بخطوة'
@@ -617,6 +753,17 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
             imageLabel: uploadedImages[0].label || 'صورة المسألة',
             imageDataUrls: imageUrls,
             imageLabels: uploadedImages.map((img) => img.label),
+          }
+        : {}),
+      ...(uploadedDocument
+        ? {
+            attachmentSummary: {
+              fileName: uploadedDocument.fileName,
+              kind: uploadedDocument.kind,
+              fileSizeBytes: uploadedDocument.fileSizeBytes,
+              pageCount: uploadedDocument.pageCount,
+              isScannedPdf: uploadedDocument.isScannedPdf,
+            },
           }
         : {}),
       ...(extractedContext ? { extractedContext } : {}),
@@ -654,6 +801,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     stopSpeech();
     stopVoiceInput();
     setUploadedImages([]);
+    setUploadedDocument(null);
     setDetectedQuestionCount(null);
     setCachedExtraction(null);
     setQuestionText('');
@@ -680,11 +828,37 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
 
   const canSubmit = canSubmitSnapSolve({
     images: uploadedImages.map((img) => img.dataUrl),
+    document: uploadedDocument,
     questionText,
     isLoading: isLoading || isProcessingImage,
     questionScope,
     detectedQuestionCount,
   });
+
+  const getDocumentBadgeStyle = (kind: SnapDocumentKind) => {
+    if (kind === 'pdf') {
+      return {
+        label: 'PDF',
+        badgeClass:
+          'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+        iconWrapClass: 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
+      };
+    }
+    if (kind === 'docx') {
+      return {
+        label: 'DOCX',
+        badgeClass:
+          'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30',
+        iconWrapClass: 'bg-blue-500/10 text-blue-600 dark:text-blue-400',
+      };
+    }
+    return {
+      label: 'TXT',
+      badgeClass:
+        'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+      iconWrapClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+    };
+  };
 
   return (
     <div className="space-y-5">
@@ -695,7 +869,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
             حل المسائل بالصورة والصوت
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            ارفع صورة الواجب أو الصق لقطة شاشة بـ <span dir="ltr" className="font-mono font-semibold">Ctrl+V</span> أو اسأل بصوتك، واختار بين الحل المفصل أو التلميح خطوة بخطوة.
+            ارفع صورة الواجب أو ملف أسئلة (<span dir="ltr" className="font-mono font-semibold">PDF, DOCX, TXT</span>) أو الصق لقطة شاشة بـ <span dir="ltr" className="font-mono font-semibold">Ctrl+V</span> أو اسأل بصوتك، واختار بين الحل المفصل أو التلميح خطوة بخطوة.
           </p>
         </div>
 
@@ -737,140 +911,203 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
           className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-4"
         >
           <form onSubmit={handleSubmitInitialSolve} className="flex flex-col gap-4 flex-1">
-            {/* Subject Selector */}
-            <div>
-              <label
-                htmlFor="snap-subject-select"
-                className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
-              >
-                المادة الدراسية
-              </label>
-              <select
-                id="snap-subject-select"
-                value={selectedSubjectId}
-                onChange={(e) => {
-                  setSelectedSubjectId(e.target.value as SubjectId);
-                  setErrorMsg('');
-                }}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-sm font-medium text-right text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                {state.subjects.map((sub) => (
-                  <option key={sub.id} value={sub.id}>
-                    {getSubjectDisplayName(sub, languageSchoolMode)}
-                  </option>
-                ))}
-              </select>
-              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                {isStrictArabic
-                  ? 'التزام كامل باللغة العربية الخالصة بدون أي كلمات إنجليزية أو حروف أجنبية.'
-                  : subjectActiveSources.length > 0
-                    ? `يتم ربط الحل تلقائياً بـ ${subjectActiveSources.length} مصدر نشط من مصادر المنهج والـ OCR الذكي.`
-                    : 'يمكنك إضافة كتب أو ملازم في مصادر المنهج لربط الحل بمنهجك تلقائياً.'}
-              </p>
-            </div>
+            {/* Collapsible Settings Container (Subject, Solve Mode, Question Scope) */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-3.5 py-2.5 transition-colors">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 shrink-0">
+                    إعدادات الحل
+                  </span>
+                </div>
 
-            {/* Solve Mode Toggle */}
-            <div>
-              <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                أسلوب الحل
-              </span>
-              <div
-                role="radiogroup"
-                aria-label="أسلوب الحل"
-                className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70"
-              >
-                {(['detailed', 'socratic'] as SnapSolveMode[]).map((modeKey) => {
-                  const active = solveMode === modeKey;
-                  return (
-                    <button
-                      key={modeKey}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => setSolveMode(modeKey)}
-                      className={`px-3 py-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap text-center ${
-                        active
-                          ? 'bg-indigo-600 text-white shadow-xs'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
-                      }`}
-                    >
-                      {SNAP_SOLVE_MODE_META[modeKey].label}
-                    </button>
-                  );
-                })}
+                <button
+                  type="button"
+                  onClick={() => setSettingsCollapsed((prev) => !prev)}
+                  aria-expanded={!settingsCollapsed}
+                  aria-controls="snap-solve-settings-panel"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500/60 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors shrink-0"
+                >
+                  <span>{settingsCollapsed ? 'إظهار إعدادات الحل' : 'طي الإعدادات'}</span>
+                  {settingsCollapsed ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-indigo-500" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5 text-indigo-500" />
+                  )}
+                </button>
               </div>
-              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                {SNAP_SOLVE_MODE_META[solveMode].shortDesc}
-              </p>
-            </div>
 
-            {/* Question Scope Selector: Single Question vs Multiple Questions / Page */}
-            <div>
-              <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                نطاق الصورة / الأسئلة
-              </span>
+              {settingsCollapsed && (
+                <button
+                  type="button"
+                  onClick={() => setSettingsCollapsed(false)}
+                  title="اضغط لتعديل إعدادات الحل"
+                  className="mt-2 w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-400/70 dark:hover:border-indigo-500/50 text-xs text-slate-700 dark:text-slate-200 transition-colors text-right truncate"
+                >
+                  <span className="truncate font-semibold">
+                    <bdi dir="auto">{selectedSubjectName}</bdi>
+                    {' · '}
+                    {SNAP_SOLVE_MODE_META[solveMode].label}
+                    {' · '}
+                    {SNAP_QUESTION_SCOPE_META[questionScope].label}
+                  </span>
+                </button>
+              )}
+
               <div
-                role="radiogroup"
-                aria-label="نطاق الصورة أو الأسئلة"
-                className="grid grid-cols-2 gap-2"
+                id="snap-solve-settings-panel"
+                className={`grid transition-all duration-300 ease-in-out ${
+                  settingsCollapsed
+                    ? 'grid-rows-[0fr] opacity-0'
+                    : 'grid-rows-[1fr] opacity-100 mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-800/80'
+                }`}
               >
-                {(['single', 'multi'] as SnapQuestionScope[]).map((scopeKey) => {
-                  const active = questionScope === scopeKey;
-                  return (
-                    <label
-                      key={scopeKey}
-                      className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border cursor-pointer transition-colors select-none ${
-                        active
-                          ? 'bg-indigo-600/10 dark:bg-indigo-500/15 border-indigo-500 text-indigo-700 dark:text-indigo-200'
-                          : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="snap-question-scope"
-                        value={scopeKey}
-                        checked={active}
-                        onChange={() => {
-                          setQuestionScope(scopeKey);
+                <div className="overflow-hidden">
+                  <div className="flex flex-col gap-4">
+                    {/* Subject Selector */}
+                    <div>
+                      <label
+                        htmlFor="snap-subject-select"
+                        className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        المادة الدراسية
+                      </label>
+                      <select
+                        id="snap-subject-select"
+                        value={selectedSubjectId}
+                        onChange={(e) => {
+                          setSelectedSubjectId(e.target.value as SubjectId);
                           setErrorMsg('');
                         }}
-                        className="w-4 h-4 accent-indigo-600 shrink-0"
-                      />
-                      <span className="text-xs font-bold whitespace-nowrap">
-                        {SNAP_QUESTION_SCOPE_META[scopeKey].label}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-sm font-medium text-right text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        {state.subjects.map((sub) => (
+                          <option key={sub.id} value={sub.id}>
+                            {getSubjectDisplayName(sub, languageSchoolMode)}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                        {isStrictArabic
+                          ? 'التزام كامل باللغة العربية الخالصة بدون أي كلمات إنجليزية أو حروف أجنبية.'
+                          : subjectActiveSources.length > 0
+                            ? `يتم ربط الحل تلقائياً بـ ${subjectActiveSources.length} مصدر نشط من مصادر المنهج والـ OCR الذكي.`
+                            : 'يمكنك إضافة كتب أو ملازم في مصادر المنهج لربط الحل بمنهجك تلقائياً.'}
+                      </p>
+                    </div>
+
+                    {/* Solve Mode Toggle */}
+                    <div>
+                      <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                        أسلوب الحل
                       </span>
-                    </label>
-                  );
-                })}
+                      <div
+                        role="radiogroup"
+                        aria-label="أسلوب الحل"
+                        className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70"
+                      >
+                        {(['detailed', 'socratic'] as SnapSolveMode[]).map((modeKey) => {
+                          const active = solveMode === modeKey;
+                          return (
+                            <button
+                              key={modeKey}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() => setSolveMode(modeKey)}
+                              className={`px-3 py-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap text-center ${
+                                active
+                                  ? 'bg-indigo-600 text-white shadow-xs'
+                                  : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
+                              }`}
+                            >
+                              {SNAP_SOLVE_MODE_META[modeKey].label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                        {SNAP_SOLVE_MODE_META[solveMode].shortDesc}
+                      </p>
+                    </div>
+
+                    {/* Question Scope Selector: Single Question vs Multiple Questions / Page */}
+                    <div>
+                      <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                        نطاق الصورة / الأسئلة
+                      </span>
+                      <div
+                        role="radiogroup"
+                        aria-label="نطاق الصورة أو الأسئلة"
+                        className="grid grid-cols-2 gap-2"
+                      >
+                        {(['single', 'multi'] as SnapQuestionScope[]).map((scopeKey) => {
+                          const active = questionScope === scopeKey;
+                          return (
+                            <label
+                              key={scopeKey}
+                              className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border cursor-pointer transition-colors select-none ${
+                                active
+                                  ? 'bg-indigo-600/10 dark:bg-indigo-500/15 border-indigo-500 text-indigo-700 dark:text-indigo-200'
+                                  : 'bg-white dark:bg-slate-950/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                              }`}
+                            >
+                              <input
+                                type="radio"
+                                name="snap-question-scope"
+                                value={scopeKey}
+                                checked={active}
+                                onChange={() => {
+                                  setQuestionScope(scopeKey);
+                                  setErrorMsg('');
+                                }}
+                                className="w-4 h-4 accent-indigo-600 shrink-0"
+                              />
+                              <span className="text-xs font-bold whitespace-nowrap">
+                                {SNAP_QUESTION_SCOPE_META[scopeKey].label}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                        {SNAP_QUESTION_SCOPE_META[questionScope].shortDesc}
+                      </p>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                {SNAP_QUESTION_SCOPE_META[questionScope].shortDesc}
-              </p>
             </div>
 
-            {/* Image Dropzone / Clipboard Paste / Camera Capture */}
+            {/* Image / Document Dropzone / Clipboard Paste / Camera Capture */}
             <div>
               <div className="flex items-center justify-between gap-2 mb-1.5">
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  {questionScope === 'multi'
-                    ? 'صور الأسئلة أو الصفحة'
-                    : 'صورة المسألة أو السؤال'}
+                  {uploadedDocument
+                    ? 'ملف الأسئلة المرفق'
+                    : questionScope === 'multi'
+                      ? 'صور أو ملف الأسئلة (PDF / Word / TXT)'
+                      : 'صورة أو ملف السؤال (PDF / Word / TXT)'}
                   {uploadedImages.length > 0 && (
                     <span className="mr-1.5 text-slate-500 dark:text-slate-400 font-medium tabular-nums">
                       ({uploadedImages.length})
                     </span>
                   )}
                 </span>
-                {uploadedImages.length > 0 && (
+                {(uploadedImages.length > 0 || uploadedDocument) && (
                   <button
                     type="button"
-                    onClick={handleClearImages}
-                    aria-label="إزالة الصور"
+                    onClick={handleClearAttachments}
+                    aria-label={uploadedDocument ? 'إزالة الملف' : 'إزالة الصور'}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>
-                      {uploadedImages.length > 1 ? 'إزالة كل الصور' : 'إزالة الصورة'}
+                      {uploadedDocument
+                        ? 'إزالة الملف'
+                        : uploadedImages.length > 1
+                          ? 'إزالة كل الصور'
+                          : 'إزالة الصورة'}
                     </span>
                   </button>
                 )}
@@ -900,10 +1137,10 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,.pdf,.docx,.txt"
                   multiple
-                  aria-label="رفع صورة المسألة"
-                  onChange={(e) => handleFileChange(e, 'صورة مرفوعة')}
+                  aria-label="رفع صورة المسألة أو ملف أسئلة"
+                  onChange={(e) => handleFileChange(e, 'ملف مرفوع')}
                   className="hidden"
                 />
                 <input
@@ -919,8 +1156,119 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                 {isProcessingImage ? (
                   <div className="py-8 flex flex-col items-center justify-center gap-2 text-slate-500 dark:text-slate-400">
                     <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
-                    <span className="text-xs font-medium">جاري تجهيز الصور...</span>
+                    <span className="text-xs font-medium">
+                      {processingLabel || 'جاري تجهيز الملف...'}
+                    </span>
                   </div>
+                ) : uploadedDocument ? (
+                  (() => {
+                    const style = getDocumentBadgeStyle(uploadedDocument.kind);
+                    return (
+                      <div className="space-y-3 text-right">
+                        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+                          <div className="flex items-start gap-3">
+                            <div
+                              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${style.iconWrapClass}`}
+                            >
+                              <FileText className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p
+                                  dir="auto"
+                                  title={uploadedDocument.fileName}
+                                  className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate max-w-full"
+                                >
+                                  {uploadedDocument.fileName}
+                                </p>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[11px] font-extrabold tracking-wide uppercase ${style.badgeClass}`}
+                                >
+                                  {style.label}
+                                </span>
+                                {uploadedDocument.isScannedPdf && (
+                                  <span className="px-2 py-0.5 rounded-md border bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[11px] font-bold">
+                                    مسح ضوئي
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                <span dir="ltr">
+                                  {formatSnapFileSize(uploadedDocument.fileSizeBytes)}
+                                </span>
+                                {typeof uploadedDocument.pageCount === 'number' &&
+                                  uploadedDocument.pageCount > 0 && (
+                                    <>
+                                      <span>·</span>
+                                      <span>
+                                        {uploadedDocument.pageCount === 1
+                                          ? 'صفحة واحدة'
+                                          : `${uploadedDocument.pageCount} صفحات`}
+                                      </span>
+                                    </>
+                                  )}
+                                {!uploadedDocument.isScannedPdf &&
+                                  uploadedDocument.extractedText.length > 0 && (
+                                    <>
+                                      <span>·</span>
+                                      <span>
+                                        {uploadedDocument.extractedText.length.toLocaleString(
+                                          'ar-EG'
+                                        )}{' '}
+                                        حرف مستخرج
+                                      </span>
+                                    </>
+                                  )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {uploadedDocument.isScannedPdf ? (
+                            <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 rounded-lg px-3 py-2 leading-relaxed">
+                              تم تحويل{' '}
+                              <strong className="tabular-nums">
+                                {uploadedDocument.renderedImageDataUrls?.length ||
+                                  uploadedDocument.pageCount ||
+                                  1}
+                              </strong>{' '}
+                              {(uploadedDocument.renderedImageDataUrls?.length ||
+                                uploadedDocument.pageCount ||
+                                1) === 1
+                                ? 'صفحة مصوّرة'
+                                : 'صفحات مصوّرة'}{' '}
+                              للقراءة الضوئية واستخراج المعادلات عبر الذكاء الاصطناعي.
+                            </p>
+                          ) : uploadedDocument.snippet ? (
+                            <p
+                              dir="auto"
+                              className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 rounded-lg px-3 py-2 leading-relaxed line-clamp-3"
+                            >
+                              {uploadedDocument.snippet}
+                            </p>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>تغيير الملف</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => cameraInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>تصوير بالكاميرا</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()
                 ) : uploadedImages.length === 1 ? (
                   <div className="space-y-3">
                     <img
@@ -936,7 +1284,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                       >
                         <ImagePlus className="w-3.5 h-3.5" />
                         <span>
-                          {questionScope === 'multi' ? 'إضافة صور أخرى' : 'تغيير الصورة'}
+                          {questionScope === 'multi' ? 'إضافة صور أو ملف' : 'تغيير الصورة / الملف'}
                         </span>
                       </button>
                       <button
@@ -1004,7 +1352,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     </div>
                     <div>
                       <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
-                        اسحب {questionScope === 'multi' ? 'الصور' : 'الصورة'} هنا أو اضغط{' '}
+                        اسحب {questionScope === 'multi' ? 'الصور أو ملف الأسئلة' : 'الصورة أو ملف السؤال'} هنا أو اضغط{' '}
                         <span dir="ltr" className="font-mono">
                           Ctrl+V
                         </span>{' '}
@@ -1022,7 +1370,9 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                       >
                         <ImagePlus className="w-4 h-4 text-indigo-500" />
                         <span>
-                          {questionScope === 'multi' ? 'اختيار صورة أو أكثر' : 'اختيار صورة'}
+                          {questionScope === 'multi'
+                            ? 'اختيار صور أو ملف'
+                            : 'اختيار صورة أو ملف'}
                         </span>
                       </button>
                       <button
@@ -1137,7 +1487,10 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                 )}
               </button>
 
-              {(conversation.length > 0 || uploadedImages.length > 0 || questionText.trim()) && (
+              {(conversation.length > 0 ||
+                uploadedImages.length > 0 ||
+                Boolean(uploadedDocument) ||
+                questionText.trim()) && (
                 <button
                   type="button"
                   onClick={handleResetAll}
@@ -1256,6 +1609,52 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     return (
                       <div key={msg.id} className="flex justify-start">
                         <div className="max-w-[90%] rounded-2xl bg-indigo-600/10 dark:bg-indigo-500/15 border border-indigo-500/25 px-4 py-3 text-slate-900 dark:text-slate-100 space-y-2">
+                          {msg.attachmentSummary &&
+                            (() => {
+                              const style = getDocumentBadgeStyle(
+                                msg.attachmentSummary.kind
+                              );
+                              return (
+                                <div className="flex items-center gap-2.5 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 px-3 py-2">
+                                  <div
+                                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${style.iconWrapClass}`}
+                                  >
+                                    <FileText className="w-4 h-4" />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p
+                                      dir="auto"
+                                      className="text-xs font-bold text-slate-900 dark:text-white truncate"
+                                    >
+                                      {msg.attachmentSummary.fileName}
+                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                      <span className="font-bold uppercase">
+                                        {style.label}
+                                      </span>
+                                      <span>·</span>
+                                      <span dir="ltr">
+                                        {formatSnapFileSize(
+                                          msg.attachmentSummary.fileSizeBytes
+                                        )}
+                                      </span>
+                                      {typeof msg.attachmentSummary.pageCount ===
+                                        'number' &&
+                                        msg.attachmentSummary.pageCount > 0 && (
+                                          <>
+                                            <span>·</span>
+                                            <span>
+                                              {msg.attachmentSummary.pageCount === 1
+                                                ? 'صفحة واحدة'
+                                                : `${msg.attachmentSummary.pageCount} صفحات`}
+                                            </span>
+                                          </>
+                                        )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           {msgImages.length === 1 && (
                             <img
                               src={msgImages[0]}
