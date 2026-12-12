@@ -164,3 +164,104 @@ test('websiteControl resolves snap-solve routes and descriptions accurately', ()
   assert.equal(extracted.commands.length, 1);
   assert.equal(extracted.commands[0].target, 'snap-solve');
 });
+
+test('single question mode disables submit on multiple files or detectedQuestionCount > 1, while multi mode allows them', async () => {
+  const {
+    SINGLE_QUESTION_CONFLICT_WARNING,
+    SNAP_QUESTION_SCOPE_META,
+    hasSingleQuestionConflict,
+  } = await import('./snapSolveLogic.ts');
+
+  assert.equal(SNAP_QUESTION_SCOPE_META.single.label, 'سؤال واحد');
+  assert.equal(SNAP_QUESTION_SCOPE_META.multi.label, 'اسئلة / صفحة');
+  assert.equal(SNAP_SOLVE_MODE_META.detailed.ctaLabel, 'حل المسائل بالتفصيل');
+  assert.ok(SINGLE_QUESTION_CONFLICT_WARNING.includes('تم اختيار وضع (سؤال واحد)'));
+
+  // 1 image in single mode -> allowed
+  assert.equal(
+    hasSingleQuestionConflict({ questionScope: 'single', imageCount: 1, detectedQuestionCount: 1 }),
+    false
+  );
+  assert.equal(
+    canSubmitSnapSolve({
+      images: [SAMPLE_PNG_DATA_URL],
+      questionScope: 'single',
+      detectedQuestionCount: 1,
+    }),
+    true
+  );
+
+  // 2 images in single mode -> conflict + disabled
+  assert.equal(
+    hasSingleQuestionConflict({ questionScope: 'single', imageCount: 2, detectedQuestionCount: null }),
+    true
+  );
+  assert.equal(
+    canSubmitSnapSolve({
+      images: [SAMPLE_PNG_DATA_URL, SAMPLE_PNG_DATA_URL],
+      questionScope: 'single',
+    }),
+    false
+  );
+
+  // 1 image containing >1 detected question in single mode -> conflict + disabled
+  assert.equal(
+    hasSingleQuestionConflict({ questionScope: 'single', imageCount: 1, detectedQuestionCount: 3 }),
+    true
+  );
+  assert.equal(
+    canSubmitSnapSolve({
+      images: [SAMPLE_PNG_DATA_URL],
+      questionScope: 'single',
+      detectedQuestionCount: 3,
+    }),
+    false
+  );
+
+  // Switching to multi mode clears conflict and re-enables submit
+  assert.equal(
+    hasSingleQuestionConflict({ questionScope: 'multi', imageCount: 2, detectedQuestionCount: 3 }),
+    false
+  );
+  assert.equal(
+    canSubmitSnapSolve({
+      images: [SAMPLE_PNG_DATA_URL, SAMPLE_PNG_DATA_URL],
+      questionScope: 'multi',
+      detectedQuestionCount: 3,
+    }),
+    true
+  );
+});
+
+test('buildSnapSolveSystemPrompt enforces numbered question-by-question formatting in multi mode while staying strict Arabic when required', () => {
+  const multiMath = buildSnapSolveSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'math',
+    subjectNameAr: 'Mathematics',
+    languageSchoolMode: true,
+    solveMode: 'detailed',
+    questionScope: 'multi',
+    detectedQuestionCount: 4,
+    activeSources: [],
+    userQuestion: 'حل كل الأسئلة',
+  });
+  assert.ok(multiMath.systemInstruction.includes('### السؤال 1'));
+  assert.ok(multiMath.systemInstruction.includes('### السؤال 2'));
+  assert.ok(multiMath.systemInstruction.includes('4 أسئلة'));
+
+  const multiArabic = buildSnapSolveSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'arabic',
+    subjectNameAr: 'اللغة العربية',
+    languageSchoolMode: true,
+    solveMode: 'detailed',
+    questionScope: 'multi',
+    detectedQuestionCount: 3,
+    activeSources: [],
+    userQuestion: 'أعرب الجمل التالية',
+  });
+  assert.equal(multiArabic.strictArabic, true);
+  assert.ok(multiArabic.systemInstruction.includes('### السؤال 1'));
+  assert.equal(/[A-Za-z]/.test(multiArabic.systemInstruction), false);
+});
+

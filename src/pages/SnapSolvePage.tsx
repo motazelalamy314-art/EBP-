@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BookOpen,
   Camera,
   Check,
@@ -16,17 +17,28 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type { AppState, PageId, SubjectId } from '../types/study';
 import { getSubjectDisplayName, isStrictArabicSubject } from '../utils/studyLogic';
-import { solveHomeworkMultimodal } from '../utils/aiClient';
 import {
+  extractSnapSolveImagesWithGemini,
+  formatExtractedQuestionsForOpenRouter,
+  solveHomeworkMultimodal,
+} from '../utils/aiClient';
+import {
+  SINGLE_QUESTION_CONFLICT_WARNING,
+  SNAP_QUESTION_SCOPE_META,
   SNAP_SOLVE_MODE_META,
   canSubmitSnapSolve,
+  hasSingleQuestionConflict,
   normalizeQuestionImageFile,
   stripMarkdownForSpeech,
+  type ExtractedSnapQuestionsResult,
+  type SnapQuestionScope,
   type SnapSolveMessage,
   type SnapSolveMode,
+  type UploadedSnapImage,
 } from '../utils/snapSolveLogic';
 import { recordUserEvent } from '../utils/eventTracker';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
@@ -86,9 +98,14 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     state.subjects[3]?.id || state.subjects[0]?.id || 'math'
   );
   const [solveMode, setSolveMode] = useState<SnapSolveMode>('detailed');
+  const [questionScope, setQuestionScope] = useState<SnapQuestionScope>('single');
 
-  const [imageDataUrl, setImageDataUrl] = useState<string>('');
-  const [imageName, setImageName] = useState<string>('');
+  const [uploadedImages, setUploadedImages] = useState<UploadedSnapImage[]>([]);
+  const [detectedQuestionCount, setDetectedQuestionCount] = useState<number | null>(null);
+  const [cachedExtraction, setCachedExtraction] = useState<{
+    signature: string;
+    result: ExtractedSnapQuestionsResult;
+  } | null>(null);
   const [questionText, setQuestionText] = useState<string>('');
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isProcessingImage, setIsProcessingImage] = useState<boolean>(false);
@@ -96,6 +113,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
   const [conversation, setConversation] = useState<SnapSolveMessage[]>([]);
   const [followUpDraft, setFollowUpDraft] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [loadingStage, setLoadingStage] = useState<'idle' | 'extracting' | 'solving'>('idle');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [statusNotice, setStatusNotice] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -180,45 +198,110 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     }
   }, [conversation.length, isLoading]);
 
-  const processImageBlob = useCallback(async (blob: Blob, label?: string) => {
-    setErrorMsg('');
-    setStatusNotice('');
-    setIsProcessingImage(true);
-    try {
-      const normalizedUrl = await normalizeQuestionImageFile(blob);
-      setImageDataUrl(normalizedUrl);
-      setImageName(label || 'لقطة مسألة');
-      setStatusNotice('تم تجهيز صورة المسألة بنجاح! تقدر تبدأ الحل دلوقتي.');
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'تعذر قراءة الصورة. جرّب صورة أخرى.'
-      );
-    } finally {
-      setIsProcessingImage(false);
-    }
-  }, []);
+  const imagesSignature = useMemo(
+    () => uploadedImages.map((img) => img.dataUrl).join('||'),
+    [uploadedImages]
+  );
+
+  const isSingleQuestionConflict = useMemo(
+    () =>
+      hasSingleQuestionConflict({
+        questionScope,
+        imageCount: uploadedImages.length,
+        detectedQuestionCount,
+      }),
+    [questionScope, uploadedImages.length, detectedQuestionCount]
+  );
+
+  const processImageBlobs = useCallback(
+    async (
+      blobs: Array<{ blob: Blob; label?: string }>,
+      options: { append?: boolean } = {}
+    ) => {
+      if (blobs.length === 0) return;
+      setErrorMsg('');
+      setStatusNotice('');
+      setIsProcessingImage(true);
+      try {
+        const capped = blobs.slice(0, 8);
+        const processed: UploadedSnapImage[] = [];
+        for (let i = 0; i < capped.length; i += 1) {
+          const item = capped[i];
+          const normalizedUrl = await normalizeQuestionImageFile(item.blob);
+          processed.push({
+            id: `snap_img_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+            dataUrl: normalizedUrl,
+            label: item.label || `صورة ${i + 1}`,
+          });
+        }
+
+        setDetectedQuestionCount(null);
+        setCachedExtraction(null);
+
+        setUploadedImages((prev) => {
+          const shouldAppend = options.append ?? questionScope === 'multi';
+          const next = shouldAppend ? [...prev, ...processed].slice(0, 8) : processed;
+          if (questionScope === 'single' && next.length > 1) {
+            setStatusNotice('');
+          } else {
+            setStatusNotice(
+              next.length === 1
+                ? 'تم تجهيز صورة المسألة بنجاح! تقدر تبدأ الحل دلوقتي.'
+                : `تم تجهيز ${next.length} صور بنجاح! تقدر تبدأ الحل دلوقتي.`
+            );
+          }
+          return next;
+        });
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'تعذر قراءة الصورة. جرّب صورة أخرى.'
+        );
+      } finally {
+        setIsProcessingImage(false);
+      }
+    },
+    [questionScope]
+  );
 
   const handlePasteEvent = useCallback(
     (clipboardData: DataTransfer | null) => {
       if (!clipboardData) return false;
       const items = Array.from(clipboardData.items || []);
-      const imageItem = items.find((item) => item.type.startsWith('image/'));
-      if (imageItem) {
-        const file = imageItem.getAsFile();
-        if (file) {
-          void processImageBlob(file, 'لقطة من الحافظة');
+      const imageItems = items.filter((item) => item.type.startsWith('image/'));
+      if (imageItems.length > 0) {
+        const blobs: Array<{ blob: Blob; label?: string }> = [];
+        for (let i = 0; i < imageItems.length; i += 1) {
+          const file = imageItems[i].getAsFile();
+          if (file) {
+            blobs.push({
+              blob: file,
+              label: file.name || `لقطة من الحافظة ${i + 1}`,
+            });
+          }
+        }
+        if (blobs.length > 0) {
+          void processImageBlobs(blobs, {
+            append: questionScope === 'multi',
+          });
           return true;
         }
       }
-      const files = Array.from(clipboardData.files || []);
-      const imageFile = files.find((f) => f.type.startsWith('image/'));
-      if (imageFile) {
-        void processImageBlob(imageFile, imageFile.name || 'لقطة من الحافظة');
+      const files = Array.from(clipboardData.files || []).filter((f) =>
+        f.type.startsWith('image/')
+      );
+      if (files.length > 0) {
+        void processImageBlobs(
+          files.map((f, idx) => ({
+            blob: f,
+            label: f.name || `لقطة من الحافظة ${idx + 1}`,
+          })),
+          { append: questionScope === 'multi' }
+        );
         return true;
       }
       return false;
     },
-    [processImageBlob]
+    [processImageBlobs, questionScope]
   );
 
   // Global Ctrl+V paste support anywhere on this page
@@ -235,10 +318,27 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     };
   }, [handlePasteEvent]);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, fallbackLabel: string) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      void processImageBlob(file, file.name || fallbackLabel);
+  const handleFileChange = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    fallbackLabel: string,
+    appendOverride?: boolean
+  ) => {
+    const files = Array.from(e.target.files || []).filter(
+      (f) => !f.type || f.type.startsWith('image/')
+    );
+    if (files.length > 0) {
+      void processImageBlobs(
+        files.map((file, idx) => ({
+          blob: file,
+          label: file.name || `${fallbackLabel} ${idx + 1}`,
+        })),
+        {
+          append:
+            appendOverride !== undefined
+              ? appendOverride
+              : questionScope === 'multi' && uploadedImages.length > 0,
+        }
+      );
     }
     e.target.value = '';
   };
@@ -247,13 +347,34 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
-    const files = Array.from(e.dataTransfer.files || []);
-    const imageFile = files.find((f) => f.type.startsWith('image/'));
-    if (imageFile) {
-      void processImageBlob(imageFile, imageFile.name);
+    const files = Array.from(e.dataTransfer.files || []).filter((f) =>
+      f.type.startsWith('image/')
+    );
+    if (files.length > 0) {
+      void processImageBlobs(
+        files.map((f, idx) => ({
+          blob: f,
+          label: f.name || `صورة ${idx + 1}`,
+        })),
+        { append: questionScope === 'multi' && uploadedImages.length > 0 }
+      );
       return;
     }
     setErrorMsg('يرجى إفلات ملف صورة صالح (PNG, JPG, WebP).');
+  };
+
+  const handleRemoveImage = (imageId: string) => {
+    setUploadedImages((prev) => prev.filter((img) => img.id !== imageId));
+    setDetectedQuestionCount(null);
+    setCachedExtraction(null);
+    setStatusNotice('');
+  };
+
+  const handleClearImages = () => {
+    setUploadedImages([]);
+    setDetectedQuestionCount(null);
+    setCachedExtraction(null);
+    setStatusNotice('');
   };
 
   const handleToggleVoice = (target: 'main' | 'followup') => {
@@ -358,10 +479,14 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     synth.speak(utterance);
   };
 
-  const runSolveTurn = async (historyToSend: SnapSolveMessage[]) => {
+  const runSolveTurn = async (
+    historyToSend: SnapSolveMessage[],
+    resolvedQuestionCount?: number
+  ) => {
     stopSpeech();
     setErrorMsg('');
     setIsLoading(true);
+    setLoadingStage('solving');
     try {
       const result = await solveHomeworkMultimodal({
         settings: state.settings,
@@ -369,6 +494,8 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         subjectNameAr: selectedSubjectName,
         languageSchoolMode,
         solveMode,
+        questionScope,
+        detectedQuestionCount: resolvedQuestionCount ?? detectedQuestionCount ?? undefined,
         activeSources: subjectActiveSources,
         messages: historyToSend,
       });
@@ -378,6 +505,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         role: 'model',
         content: result.text,
         solveMode,
+        questionScope,
         createdAt: new Date().toISOString(),
       };
       setConversation([...historyToSend, modelMsg]);
@@ -385,7 +513,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
       recordUserEvent({
         type: 'ai_action',
         label: `حل مسألة (${selectedSubjectName})`,
-        detail: SNAP_SOLVE_MODE_META[solveMode].label,
+        detail: `${SNAP_SOLVE_MODE_META[solveMode].label} · ${SNAP_QUESTION_SCOPE_META[questionScope].label}`,
         page: 'snap-solve',
       });
     } catch (err) {
@@ -396,35 +524,111 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
       );
     } finally {
       setIsLoading(false);
+      setLoadingStage('idle');
     }
   };
 
   const handleSubmitInitialSolve = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!canSubmitSnapSolve({ imageDataUrl, questionText, isLoading }) || isProcessingImage) {
-      if (!imageDataUrl && !questionText.trim()) {
+    const imageUrls = uploadedImages.map((img) => img.dataUrl);
+    if (
+      !canSubmitSnapSolve({
+        images: imageUrls,
+        questionText,
+        isLoading,
+        questionScope,
+        detectedQuestionCount,
+      }) ||
+      isProcessingImage
+    ) {
+      if (isSingleQuestionConflict) {
+        return;
+      }
+      if (uploadedImages.length === 0 && !questionText.trim()) {
         setErrorMsg('من فضلك أرفق صورة المسألة أو اكتب سؤالك أولاً.');
       }
       return;
     }
 
+    stopSpeech();
+    setErrorMsg('');
+    setStatusNotice('');
+
+    let extractedContext = '';
+    let resolvedQuestionCount: number | undefined = detectedQuestionCount ?? undefined;
+
+    // Step A: Image extraction & question counting via Gemini Direct (GEMINI_API_KEY)
+    if (uploadedImages.length > 0) {
+      setIsLoading(true);
+      setLoadingStage('extracting');
+      try {
+        let extraction: ExtractedSnapQuestionsResult;
+        if (cachedExtraction && cachedExtraction.signature === imagesSignature) {
+          extraction = cachedExtraction.result;
+        } else {
+          extraction = await extractSnapSolveImagesWithGemini({
+            images: imageUrls,
+            subjectNameAr: selectedSubjectName,
+            strictArabic: isStrictArabic,
+          });
+          setCachedExtraction({ signature: imagesSignature, result: extraction });
+        }
+
+        setDetectedQuestionCount(extraction.questionCount);
+        resolvedQuestionCount = extraction.questionCount;
+
+        // Halt BEFORE calling OpenRouter if single-question mode detects > 1 question
+        if (questionScope === 'single' && extraction.questionCount > 1) {
+          setIsLoading(false);
+          setLoadingStage('idle');
+          return;
+        }
+
+        extractedContext = formatExtractedQuestionsForOpenRouter(extraction);
+      } catch (err) {
+        setIsLoading(false);
+        setLoadingStage('idle');
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'تعذر استخراج النص والمعادلات من الصورة. تأكد من وضوح الصورة وحاول مرة أخرى.'
+        );
+        return;
+      }
+    }
+
     const cleanQuestion = questionText.trim();
+    const defaultUserPrompt =
+      solveMode === 'socratic'
+        ? questionScope === 'multi'
+          ? 'ساعدني أحل الأسئلة اللي في الصور خطوة بخطوة'
+          : 'ساعدني أحل المسألة اللي في الصورة خطوة بخطوة'
+        : questionScope === 'multi'
+          ? 'حل جميع الأسئلة اللي في الصور بالتفصيل سؤالاً بسؤال'
+          : 'حل المسألة اللي في الصورة بالتفصيل';
+
     const userMsg: SnapSolveMessage = {
       id: `snap_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
-      content:
-        cleanQuestion ||
-        (solveMode === 'socratic'
-          ? 'ساعدني أحل المسألة اللي في الصورة خطوة بخطوة'
-          : 'حل المسألة اللي في الصورة بالتفصيل'),
-      ...(imageDataUrl ? { imageDataUrl, imageLabel: imageName || 'صورة المسألة' } : {}),
+      content: cleanQuestion || defaultUserPrompt,
+      ...(uploadedImages.length > 0
+        ? {
+            imageDataUrl: uploadedImages[0].dataUrl,
+            imageLabel: uploadedImages[0].label || 'صورة المسألة',
+            imageDataUrls: imageUrls,
+            imageLabels: uploadedImages.map((img) => img.label),
+          }
+        : {}),
+      ...(extractedContext ? { extractedContext } : {}),
+      questionScope,
       createdAt: new Date().toISOString(),
     };
 
     const nextHistory = [userMsg];
     setConversation(nextHistory);
-    setStatusNotice('');
-    await runSolveTurn(nextHistory);
+
+    // Step B: Detailed explanation via OpenRouter (text-only extracted context, no raw images)
+    await runSolveTurn(nextHistory, resolvedQuestionCount);
   };
 
   const handleSendFollowUp = async (presetText?: string) => {
@@ -449,8 +653,9 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     if (isLoading) return;
     stopSpeech();
     stopVoiceInput();
-    setImageDataUrl('');
-    setImageName('');
+    setUploadedImages([]);
+    setDetectedQuestionCount(null);
+    setCachedExtraction(null);
     setQuestionText('');
     setConversation([]);
     setFollowUpDraft('');
@@ -474,9 +679,11 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
       : ['ليه عملنا الخطوة دي؟', 'اتأكدلي من الناتج بطريقة تانية', 'اديني مثال شبهها'];
 
   const canSubmit = canSubmitSnapSolve({
-    imageDataUrl,
+    images: uploadedImages.map((img) => img.dataUrl),
     questionText,
     isLoading: isLoading || isProcessingImage,
+    questionScope,
+    detectedQuestionCount,
   });
 
   return (
@@ -597,25 +804,74 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
               </p>
             </div>
 
+            {/* Question Scope Selector: Single Question vs Multiple Questions / Page */}
+            <div>
+              <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                نطاق الصورة / الأسئلة
+              </span>
+              <div
+                role="radiogroup"
+                aria-label="نطاق الصورة أو الأسئلة"
+                className="grid grid-cols-2 gap-2"
+              >
+                {(['single', 'multi'] as SnapQuestionScope[]).map((scopeKey) => {
+                  const active = questionScope === scopeKey;
+                  return (
+                    <label
+                      key={scopeKey}
+                      className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border cursor-pointer transition-colors select-none ${
+                        active
+                          ? 'bg-indigo-600/10 dark:bg-indigo-500/15 border-indigo-500 text-indigo-700 dark:text-indigo-200'
+                          : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="snap-question-scope"
+                        value={scopeKey}
+                        checked={active}
+                        onChange={() => {
+                          setQuestionScope(scopeKey);
+                          setErrorMsg('');
+                        }}
+                        className="w-4 h-4 accent-indigo-600 shrink-0"
+                      />
+                      <span className="text-xs font-bold whitespace-nowrap">
+                        {SNAP_QUESTION_SCOPE_META[scopeKey].label}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {SNAP_QUESTION_SCOPE_META[questionScope].shortDesc}
+              </p>
+            </div>
+
             {/* Image Dropzone / Clipboard Paste / Camera Capture */}
             <div>
               <div className="flex items-center justify-between gap-2 mb-1.5">
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  صورة المسألة أو السؤال
+                  {questionScope === 'multi'
+                    ? 'صور الأسئلة أو الصفحة'
+                    : 'صورة المسألة أو السؤال'}
+                  {uploadedImages.length > 0 && (
+                    <span className="mr-1.5 text-slate-500 dark:text-slate-400 font-medium tabular-nums">
+                      ({uploadedImages.length})
+                    </span>
+                  )}
                 </span>
-                {imageDataUrl && (
+                {uploadedImages.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setImageDataUrl('');
-                      setImageName('');
-                      setStatusNotice('');
-                    }}
-                    aria-label="إزالة الصورة"
+                    onClick={handleClearImages}
+                    aria-label="إزالة الصور"
                     className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>إزالة الصورة</span>
+                    <span>
+                      {uploadedImages.length > 1 ? 'إزالة كل الصور' : 'إزالة الصورة'}
+                    </span>
                   </button>
                 )}
               </div>
@@ -634,15 +890,18 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                   }
                 }}
                 className={`relative rounded-2xl border-2 border-dashed transition-colors p-4 text-center ${
-                  isDragging
-                    ? 'border-indigo-500 bg-indigo-500/10'
-                    : 'border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60'
+                  isSingleQuestionConflict
+                    ? 'border-amber-500/70 bg-amber-500/5'
+                    : isDragging
+                      ? 'border-indigo-500 bg-indigo-500/10'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60'
                 }`}
               >
                 <input
                   ref={fileInputRef}
                   type="file"
                   accept="image/*"
+                  multiple
                   aria-label="رفع صورة المسألة"
                   onChange={(e) => handleFileChange(e, 'صورة مرفوعة')}
                   className="hidden"
@@ -660,13 +919,13 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                 {isProcessingImage ? (
                   <div className="py-8 flex flex-col items-center justify-center gap-2 text-slate-500 dark:text-slate-400">
                     <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
-                    <span className="text-xs font-medium">جاري تجهيز الصورة...</span>
+                    <span className="text-xs font-medium">جاري تجهيز الصور...</span>
                   </div>
-                ) : imageDataUrl ? (
+                ) : uploadedImages.length === 1 ? (
                   <div className="space-y-3">
                     <img
-                      src={imageDataUrl}
-                      alt={imageName || 'معاينة صورة المسألة'}
+                      src={uploadedImages[0].dataUrl}
+                      alt={uploadedImages[0].label || 'معاينة صورة المسألة'}
                       className="max-h-60 w-full object-contain rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 mx-auto"
                     />
                     <div className="flex flex-wrap items-center justify-center gap-2">
@@ -676,7 +935,9 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
                       >
                         <ImagePlus className="w-3.5 h-3.5" />
-                        <span>تغيير الصورة</span>
+                        <span>
+                          {questionScope === 'multi' ? 'إضافة صور أخرى' : 'تغيير الصورة'}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -688,6 +949,54 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                       </button>
                     </div>
                   </div>
+                ) : uploadedImages.length > 1 ? (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {uploadedImages.map((img, idx) => (
+                        <div
+                          key={img.id}
+                          className="relative group rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1"
+                        >
+                          <img
+                            src={img.dataUrl}
+                            alt={img.label || `صورة ${idx + 1}`}
+                            className="h-24 w-full object-cover rounded-lg"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveImage(img.id)}
+                            aria-label={`إزالة الصورة ${idx + 1}`}
+                            className="absolute top-2 left-2 w-6 h-6 rounded-full bg-slate-900/80 hover:bg-rose-600 text-white flex items-center justify-center transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="block mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate px-1">
+                            {idx + 1}. {img.label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={uploadedImages.length >= 8}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        <span>إضافة صور أخرى</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cameraInputRef.current?.click()}
+                        disabled={uploadedImages.length >= 8}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>تصوير إضافي</span>
+                      </button>
+                    </div>
+                  </div>
                 ) : (
                   <div className="py-4 space-y-3">
                     <div className="w-11 h-11 rounded-xl bg-indigo-600/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto">
@@ -695,10 +1004,14 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     </div>
                     <div>
                       <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
-                        اسحب الصورة هنا أو اضغط <span dir="ltr" className="font-mono">Ctrl+V</span> للصق لقطة شاشة
+                        اسحب {questionScope === 'multi' ? 'الصور' : 'الصورة'} هنا أو اضغط{' '}
+                        <span dir="ltr" className="font-mono">
+                          Ctrl+V
+                        </span>{' '}
+                        للصق لقطة شاشة
                       </p>
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        يدعم صور الكتب، السبورة، أو لقطات الامتحان الواضحة
+                        {SNAP_QUESTION_SCOPE_META[questionScope].uploadHint}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -708,7 +1021,9 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
                       >
                         <ImagePlus className="w-4 h-4 text-indigo-500" />
-                        <span>اختيار صورة</span>
+                        <span>
+                          {questionScope === 'multi' ? 'اختيار صورة أو أكثر' : 'اختيار صورة'}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -722,7 +1037,29 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                   </div>
                 )}
               </div>
-              {statusNotice && (
+
+              {isSingleQuestionConflict && (
+                <div
+                  role="alert"
+                  className="mt-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-xs leading-relaxed space-y-2"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <span className="font-semibold">{SINGLE_QUESTION_CONFLICT_WARNING}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pr-6">
+                    <button
+                      type="button"
+                      onClick={() => setQuestionScope('multi')}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs transition-colors"
+                    >
+                      التبديل إلى (اسئلة / صفحة)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {statusNotice && !isSingleQuestionConflict && (
                 <p className="mt-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
                   {statusNotice}
                 </p>
@@ -786,7 +1123,11 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                 {isLoading ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>جاري التحليل والحل...</span>
+                    <span>
+                      {loadingStage === 'extracting'
+                        ? 'جاري استخراج الأسئلة من الصورة...'
+                        : 'جاري التحليل والحل...'}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -796,7 +1137,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                 )}
               </button>
 
-              {(conversation.length > 0 || imageDataUrl || questionText.trim()) && (
+              {(conversation.length > 0 || uploadedImages.length > 0 || questionText.trim()) && (
                 <button
                   type="button"
                   onClick={handleResetAll}
@@ -906,15 +1247,33 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
               <>
                 {conversation.map((msg) => {
                   if (msg.role === 'user') {
+                    const msgImages =
+                      Array.isArray(msg.imageDataUrls) && msg.imageDataUrls.length > 0
+                        ? msg.imageDataUrls
+                        : msg.imageDataUrl
+                          ? [msg.imageDataUrl]
+                          : [];
                     return (
                       <div key={msg.id} className="flex justify-start">
                         <div className="max-w-[90%] rounded-2xl bg-indigo-600/10 dark:bg-indigo-500/15 border border-indigo-500/25 px-4 py-3 text-slate-900 dark:text-slate-100 space-y-2">
-                          {msg.imageDataUrl && (
+                          {msgImages.length === 1 && (
                             <img
-                              src={msg.imageDataUrl}
+                              src={msgImages[0]}
                               alt={msg.imageLabel || 'صورة المسألة المرسلة'}
                               className="max-h-44 rounded-xl border border-slate-200 dark:border-slate-700 object-contain bg-white dark:bg-slate-950"
                             />
+                          )}
+                          {msgImages.length > 1 && (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              {msgImages.map((imgSrc, idx) => (
+                                <img
+                                  key={`${msg.id}_img_${idx}`}
+                                  src={imgSrc}
+                                  alt={msg.imageLabels?.[idx] || `صورة ${idx + 1}`}
+                                  className="h-24 w-full rounded-xl border border-slate-200 dark:border-slate-700 object-cover bg-white dark:bg-slate-950"
+                                />
+                              ))}
+                            </div>
                           )}
                           <p className="text-xs sm:text-sm font-medium leading-relaxed whitespace-pre-wrap">
                             {msg.content}
@@ -965,7 +1324,11 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                 {isLoading && (
                   <div className="flex items-center gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
                     <Loader2 className="w-4 h-4 animate-spin text-indigo-500 shrink-0" />
-                    <span>المدرس بيفحص المسألة وبيجهزلك الشرح...</span>
+                    <span>
+                      {loadingStage === 'extracting'
+                        ? 'جاري استخراج النص والمعادلات وعدّ الأسئلة من الصورة...'
+                        : 'المدرس بيفحص الأسئلة وبيجهزلك الشرح المفصل...'}
+                    </span>
                   </div>
                 )}
                 <div ref={boardEndRef} />

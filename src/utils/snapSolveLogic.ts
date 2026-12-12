@@ -14,15 +14,55 @@ import {
 
 export type SnapSolveMode = 'detailed' | 'socratic';
 
+export type SnapQuestionScope = 'single' | 'multi';
+
+export interface UploadedSnapImage {
+  id: string;
+  dataUrl: string;
+  label: string;
+}
+
+export interface ExtractedSnapQuestionsResult {
+  questionCount: number;
+  extractedText: string;
+  questions: string[];
+  diagramDescription?: string;
+  model?: string;
+  provider?: string;
+}
+
 export interface SnapSolveMessage {
   id: string;
   role: 'user' | 'model';
   content: string;
   imageDataUrl?: string;
   imageLabel?: string;
+  imageDataUrls?: string[];
+  imageLabels?: string[];
+  extractedContext?: string;
   solveMode?: SnapSolveMode;
+  questionScope?: SnapQuestionScope;
   createdAt: string;
 }
+
+export const SINGLE_QUESTION_CONFLICT_WARNING =
+  '⚠️ تم اختيار وضع (سؤال واحد)، لكن الصورة/الملفات تحتوي على أكثر من سؤال. ارفع صورة لسؤال واحد فقط أو اختر وضع (اسئلة / صفحة).';
+
+export const SNAP_QUESTION_SCOPE_META: Record<
+  SnapQuestionScope,
+  { label: string; shortDesc: string; uploadHint: string }
+> = {
+  single: {
+    label: 'سؤال واحد',
+    shortDesc: 'ارفع صورة واحدة مقصوصة تحتوي على سؤال واحد فقط للحصول على شرح أدق.',
+    uploadHint: 'مطلوب صورة واحدة مقصوصة تحتوي على سؤال واحد فقط.',
+  },
+  multi: {
+    label: 'اسئلة / صفحة',
+    shortDesc: 'ارفع صفحة كاملة أو عدة صور لأكثر من سؤال وسيتم حل كل سؤال مرقماً بالترتيب.',
+    uploadHint: 'يمكنك رفع صفحة كاملة أو عدة صور تحتوي على أكثر من سؤال (حتى 8 صور).',
+  },
+};
 
 export const SNAP_SOLVE_MODE_META: Record<
   SnapSolveMode,
@@ -31,7 +71,7 @@ export const SNAP_SOLVE_MODE_META: Record<
   detailed: {
     label: 'الحل الكامل بالتفصيل',
     shortDesc: 'شرح كامل خطوة بخطوة مع القوانين والنتيجة النهائية.',
-    ctaLabel: 'حل المسألة بالتفصيل',
+    ctaLabel: 'حل المسائل بالتفصيل',
   },
   socratic: {
     label: 'ساعدني خطوة بخطوة',
@@ -44,15 +84,52 @@ export function isValidSnapImageDataUrl(value: unknown): value is string {
   return isSafeSourceImageDataUrl(value);
 }
 
+export function hasSingleQuestionConflict(params: {
+  questionScope?: SnapQuestionScope;
+  imageCount?: number;
+  detectedQuestionCount?: number | null;
+}): boolean {
+  const scope = params.questionScope ?? 'single';
+  if (scope !== 'single') return false;
+  if (typeof params.imageCount === 'number' && params.imageCount > 1) {
+    return true;
+  }
+  if (
+    typeof params.detectedQuestionCount === 'number' &&
+    params.detectedQuestionCount > 1
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function canSubmitSnapSolve(params: {
   imageDataUrl?: string | null;
+  images?: Array<string | null | undefined> | null;
   questionText?: string | null;
   isLoading?: boolean;
+  questionScope?: SnapQuestionScope;
+  detectedQuestionCount?: number | null;
 }): boolean {
   if (params.isLoading) return false;
-  const hasImage = Boolean(
-    params.imageDataUrl && isValidSnapImageDataUrl(params.imageDataUrl)
-  );
+
+  const validImages = Array.isArray(params.images)
+    ? params.images.filter((img): img is string => isValidSnapImageDataUrl(img))
+    : params.imageDataUrl && isValidSnapImageDataUrl(params.imageDataUrl)
+      ? [params.imageDataUrl]
+      : [];
+
+  if (
+    hasSingleQuestionConflict({
+      questionScope: params.questionScope,
+      imageCount: validImages.length,
+      detectedQuestionCount: params.detectedQuestionCount,
+    })
+  ) {
+    return false;
+  }
+
+  const hasImage = validImages.length > 0;
   const hasText = Boolean((params.questionText || '').trim());
   return hasImage || hasText;
 }
@@ -132,6 +209,8 @@ export function buildSnapSolveSystemPrompt(params: {
   subjectNameAr: string;
   languageSchoolMode: boolean;
   solveMode: SnapSolveMode;
+  questionScope?: SnapQuestionScope;
+  detectedQuestionCount?: number;
   activeSources: SourceItem[];
   userQuestion: string;
 }): {
@@ -146,6 +225,8 @@ export function buildSnapSolveSystemPrompt(params: {
     subjectNameAr,
     languageSchoolMode,
     solveMode,
+    questionScope = 'single',
+    detectedQuestionCount,
     activeSources,
     userQuestion,
   } = params;
@@ -193,7 +274,7 @@ export function buildSnapSolveSystemPrompt(params: {
     sections.push(
       [
         '### وضع الحل المختار: الحل الكامل بالتفصيل',
-        '- اقرأ الصورة أو نص السؤال بدقة تامة أولاً، ولو فيها معطيات أو رسم أو معادلة لخص المعطيات بوضوح.',
+        '- اقرأ نص السؤال أو النص المستخرج من الصورة بدقة تامة أولاً، ولو فيها معطيات أو رسم أو معادلة لخص المعطيات بوضوح.',
         '- اشرح الحل كاملاً خطوة بخطوة بالترتيب المنطقي مع ذكر القاعدة أو القانون أو السبب وراء كل خطوة بالعامية المصرية الواضحة.',
         '- في النهاية اكتب خلاصة واضحة فيها الإجابة النهائية وطريقة سريعة للتحقق من الحل.',
         strictArabic
@@ -216,6 +297,35 @@ export function buildSnapSolveSystemPrompt(params: {
         .filter(Boolean)
         .join('\n')
     );
+  }
+
+  const isMultiQuestionMode =
+    questionScope === 'multi' ||
+    (typeof detectedQuestionCount === 'number' && detectedQuestionCount > 1);
+
+  if (isMultiQuestionMode) {
+    const countLabel =
+      typeof detectedQuestionCount === 'number' && detectedQuestionCount > 1
+        ? ` (تم رصد ${detectedQuestionCount} أسئلة في الصفحة/الصور)`
+        : '';
+    if (solveMode === 'detailed') {
+      sections.push(
+        [
+          `### تعليمات وضع (اسئلة / صفحة)${countLabel}:`,
+          '- يجب حل **جميع الأسئلة** الموجودة في النص المستخرج بالكامل دون اختصار أو تجاهل أو دمج أي سؤال.',
+          '- نسّق الإجابة بوضوح شديد سؤالاً بسؤال باستخدام العناوين المرقمة التالية بالضبط:',
+          '  `### السؤال 1` ثم الحل المفصل والإجابة النهائية، يليه `### السؤال 2` ثم الحل المفصل والإجابة النهائية، وهكذا حتى آخر سؤال في الصفحة.',
+          '- احرص على أن يكون شرح كل سؤال مرتباً ومكتملاً دون بتر أي خطوة.',
+        ].join('\n')
+      );
+    } else {
+      sections.push(
+        [
+          `### تعليمات وضع (اسئلة / صفحة)${countLabel}:`,
+          '- رتّب التوجيه سؤالاً بسؤال بدءاً من `### السؤال 1` بتلميح واحد مركّز، ولا تنتقل إلى `### السؤال 2` إلا بعد ما يشارك الطالب إجابته أو يطلب الانتقال للسؤال التالي.',
+        ].join('\n')
+      );
+    }
   }
 
   if (lookup.excerptsText) {

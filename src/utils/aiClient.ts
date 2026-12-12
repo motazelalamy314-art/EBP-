@@ -72,6 +72,8 @@ import {
 import {
   buildSnapSolveSystemPrompt,
   isValidSnapImageDataUrl,
+  type ExtractedSnapQuestionsResult,
+  type SnapQuestionScope,
   type SnapSolveMessage,
   type SnapSolveMode,
 } from './snapSolveLogic';
@@ -2710,12 +2712,96 @@ export interface SnapSolveTurnResult {
   matchedExcerptsCount: number;
 }
 
+export function formatExtractedQuestionsForOpenRouter(
+  extraction: ExtractedSnapQuestionsResult
+): string {
+  const blocks: string[] = [];
+
+  if (extraction.questions.length > 1) {
+    blocks.push(
+      `عدد الأسئلة المستخرجة من الصور: ${extraction.questionCount}`,
+      extraction.questions
+        .map((q, idx) => `--- السؤال ${idx + 1} ---\n${q.trim()}`)
+        .join('\n\n')
+    );
+  } else {
+    blocks.push(extraction.extractedText.trim());
+  }
+
+  if (extraction.diagramDescription && extraction.diagramDescription.trim()) {
+    blocks.push(`وصف الرسم/المعطيات البصرية:\n${extraction.diagramDescription.trim()}`);
+  }
+
+  return blocks.filter(Boolean).join('\n\n');
+}
+
+export async function extractSnapSolveImagesWithGemini(params: {
+  images: string[];
+  subjectNameAr?: string;
+  strictArabic?: boolean;
+}): Promise<ExtractedSnapQuestionsResult> {
+  const validImages = (params.images || []).filter((img) => isValidSnapImageDataUrl(img));
+  if (validImages.length === 0) {
+    throw new Error('يرجى رفع صورة صالحة واحدة على الأقل.');
+  }
+
+  const resp = await fetch('/api/snap-solve/extract', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      images: validImages,
+      subjectNameAr: params.subjectNameAr,
+      strictArabic: params.strictArabic === true,
+    }),
+  });
+
+  const data = await parseSafeJsonResponse<{
+    ok?: boolean;
+    questionCount?: number;
+    extractedText?: string;
+    questions?: string[];
+    diagramDescription?: string;
+    model?: string;
+    provider?: string;
+    error?: string;
+  }>(resp, 'تعذر استخراج نص الأسئلة من الصورة عبر Gemini');
+
+  const extractedText = (data?.extractedText || '').trim();
+  const questions = Array.isArray(data?.questions)
+    ? data.questions.map((q) => (typeof q === 'string' ? q.trim() : '')).filter(Boolean)
+    : extractedText
+      ? [extractedText]
+      : [];
+
+  if (!extractedText && questions.length === 0) {
+    throw new Error('لم يتمكن Gemini من استخراج نص واضح من الصورة. جرّب صورة أوضح.');
+  }
+
+  const rawCount =
+    typeof data?.questionCount === 'number' && Number.isFinite(data.questionCount)
+      ? Math.round(data.questionCount)
+      : questions.length;
+  const questionCount = Math.max(1, rawCount, questions.length);
+
+  return {
+    questionCount,
+    extractedText: extractedText || questions.join('\n\n'),
+    questions: questions.length > 0 ? questions : [extractedText],
+    diagramDescription:
+      typeof data?.diagramDescription === 'string' ? data.diagramDescription.trim() : '',
+    model: data?.model,
+    provider: data?.provider,
+  };
+}
+
 export async function solveHomeworkMultimodal(params: {
   settings: AppSettings;
   subjectId: SubjectId;
   subjectNameAr: string;
   languageSchoolMode?: boolean;
   solveMode: SnapSolveMode;
+  questionScope?: SnapQuestionScope;
+  detectedQuestionCount?: number;
   activeSources: SourceItem[];
   messages: SnapSolveMessage[];
 }): Promise<SnapSolveTurnResult> {
@@ -2725,22 +2811,37 @@ export async function solveHomeworkMultimodal(params: {
     subjectNameAr,
     languageSchoolMode = true,
     solveMode,
+    questionScope = 'single',
+    detectedQuestionCount,
     activeSources,
     messages,
   } = params;
 
   const validMessages = messages.filter(
-    (m) => m && (m.role === 'user' || m.role === 'model') && (m.content.trim() || m.imageDataUrl)
+    (m) =>
+      m &&
+      (m.role === 'user' || m.role === 'model') &&
+      (m.content.trim() ||
+        m.extractedContext?.trim() ||
+        m.imageDataUrl ||
+        (Array.isArray(m.imageDataUrls) && m.imageDataUrls.length > 0))
   );
   if (validMessages.length === 0) {
     throw new Error('من فضلك أرفق صورة المسألة أو اكتب سؤالك أولاً.');
   }
 
-  const latestUserQuestion =
-    [...validMessages]
-      .reverse()
-      .find((m) => m.role === 'user')
-      ?.content?.trim() || '';
+  const latestUserMsg = [...validMessages].reverse().find((m) => m.role === 'user');
+  const extractedContextAcrossHistory = validMessages
+    .filter((m) => m.role === 'user' && m.extractedContext?.trim())
+    .map((m) => m.extractedContext!.trim())
+    .join('\n');
+
+  const latestUserQuestion = [
+    latestUserMsg?.content?.trim() || '',
+    extractedContextAcrossHistory,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const promptPlan = buildSnapSolveSystemPrompt({
     basePersona: settings.systemInstruction,
@@ -2748,6 +2849,8 @@ export async function solveHomeworkMultimodal(params: {
     subjectNameAr,
     languageSchoolMode,
     solveMode,
+    questionScope,
+    detectedQuestionCount,
     activeSources,
     userQuestion: latestUserQuestion,
   });
@@ -2790,19 +2893,58 @@ export async function solveHomeworkMultimodal(params: {
     return snapWebImageForbidden ? stripWebImageDirectives(sanitized) : sanitized;
   };
 
-  const toOpenAiParts = (msg: SnapSolveMessage): string | Array<Record<string, unknown>> => {
-    const textBody =
-      msg.content.trim() ||
-      (msg.imageDataUrl
+  const buildTextBodyForMessage = (msg: SnapSolveMessage): string => {
+    const userNote = msg.content.trim();
+    const extracted = (msg.extractedContext || '').trim();
+    if (msg.role === 'user' && extracted) {
+      const header =
+        questionScope === 'multi'
+          ? 'النص والمعادلات المستخرجة من صور الأسئلة/الصفحة:'
+          : 'النص والمعادلات المستخرجة من صورة المسألة:';
+      const defaultRequest =
+        solveMode === 'socratic'
+          ? 'ساعدني أحل الأسئلة المستخرجة خطوة بخطوة بتلميح واحد فقط.'
+          : questionScope === 'multi'
+            ? 'حل جميع الأسئلة المستخرجة بالتفصيل سؤالاً بسؤال (### السؤال 1، ### السؤال 2، ...).'
+            : 'حل المسألة المستخرجة بالتفصيل خطوة بخطوة.';
+      return `${userNote || defaultRequest}\n\n${header}\n${extracted}`;
+    }
+
+    return (
+      userNote ||
+      (msg.imageDataUrl || (msg.imageDataUrls && msg.imageDataUrls.length > 0)
         ? solveMode === 'socratic'
           ? 'اقرأ المسألة اللي في الصورة دي وساعدني أحلها خطوة بخطوة بتلميح واحد فقط.'
           : 'اقرأ المسألة اللي في الصورة دي وحلها لي بالتفصيل خطوة بخطوة.'
-        : '');
+        : '')
+    );
+  };
 
-    if (msg.role === 'user' && msg.imageDataUrl && isValidSnapImageDataUrl(msg.imageDataUrl)) {
+  const toOpenAiParts = (
+    msg: SnapSolveMessage,
+    preferTextOnlyFromExtraction = false
+  ): string | Array<Record<string, unknown>> => {
+    const textBody = buildTextBodyForMessage(msg);
+
+    // Step B (OpenRouter): never re-send raw images once Gemini extracted the text/equations
+    if (preferTextOnlyFromExtraction && msg.extractedContext?.trim()) {
+      return textBody;
+    }
+
+    const msgImages =
+      Array.isArray(msg.imageDataUrls) && msg.imageDataUrls.length > 0
+        ? msg.imageDataUrls.filter((u) => isValidSnapImageDataUrl(u))
+        : msg.imageDataUrl && isValidSnapImageDataUrl(msg.imageDataUrl)
+          ? [msg.imageDataUrl]
+          : [];
+
+    if (msg.role === 'user' && msgImages.length > 0) {
       return [
         { type: 'text', text: textBody },
-        { type: 'image_url', image_url: { url: msg.imageDataUrl.trim() } },
+        ...msgImages.map((url) => ({
+          type: 'image_url',
+          image_url: { url: url.trim() },
+        })),
       ];
     }
     return textBody;
@@ -2824,14 +2966,15 @@ export async function solveHomeworkMultimodal(params: {
         messages: [
           { role: 'system', content: effectiveSystemInstruction },
           ...validMessages.map((msg) => {
+            const hasExtracted = Boolean(msg.extractedContext?.trim());
             const parsedImg =
-              msg.role === 'user' && msg.imageDataUrl
+              !hasExtracted && msg.role === 'user' && msg.imageDataUrl
                 ? parseDataUrlBase64(msg.imageDataUrl)
                 : null;
             return {
               role: msg.role === 'model' ? 'assistant' : 'user',
               content:
-                msg.content.trim() ||
+                buildTextBodyForMessage(msg) ||
                 'اقرأ المسألة اللي في الصورة دي واشرحها حسب الوضع المختار.',
               ...(parsedImg ? { images: [parsedImg.data] } : {}),
             };
@@ -2874,7 +3017,7 @@ export async function solveHomeworkMultimodal(params: {
           { role: 'system', content: effectiveSystemInstruction },
           ...validMessages.map((msg) => ({
             role: msg.role === 'model' ? 'assistant' : 'user',
-            content: toOpenAiParts(msg),
+            content: toOpenAiParts(msg, true),
           })),
         ],
       }),
@@ -2896,12 +3039,13 @@ export async function solveHomeworkMultimodal(params: {
       model: resolveBackendModel(settings),
       temperature: DEFAULT_CHAT_TEMPERATURE,
       top_p: DEFAULT_CHAT_TOP_P,
+      maxTokens: 4096,
       enableWebsiteControl: false,
       messages: [
         { role: 'system', content: effectiveSystemInstruction },
         ...validMessages.map((msg) => ({
           role: (msg.role === 'model' ? 'assistant' : 'user') as 'assistant' | 'user',
-          content: toOpenAiParts(msg),
+          content: toOpenAiParts(msg, true),
         })),
       ],
     });
@@ -2917,19 +3061,21 @@ export async function solveHomeworkMultimodal(params: {
   const apiKey = getRequiredGeminiKey(settings);
   const contents = validMessages.map((msg) => {
     const parts: GeminiPart[] = [];
-    if (msg.role === 'user' && msg.imageDataUrl) {
-      const parsedImg = parseDataUrlBase64(msg.imageDataUrl);
-      if (parsedImg) {
-        parts.push({ inlineData: parsedImg });
+    if (msg.role === 'user' && !msg.extractedContext?.trim()) {
+      const msgImages =
+        Array.isArray(msg.imageDataUrls) && msg.imageDataUrls.length > 0
+          ? msg.imageDataUrls
+          : msg.imageDataUrl
+            ? [msg.imageDataUrl]
+            : [];
+      for (const imgUrl of msgImages) {
+        const parsedImg = parseDataUrlBase64(imgUrl);
+        if (parsedImg) {
+          parts.push({ inlineData: parsedImg });
+        }
       }
     }
-    const textBody =
-      msg.content.trim() ||
-      (msg.imageDataUrl
-        ? solveMode === 'socratic'
-          ? 'اقرأ المسألة اللي في الصورة دي وساعدني أحلها خطوة بخطوة بتلميح واحد فقط.'
-          : 'اقرأ المسألة اللي في الصورة دي وحلها لي بالتفصيل خطوة بخطوة.'
-        : '');
+    const textBody = buildTextBodyForMessage(msg);
     if (textBody) {
       parts.push({ text: textBody });
     }

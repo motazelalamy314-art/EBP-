@@ -22,6 +22,10 @@ import {
   searchYouTubeVideos,
 } from './server/youtube.ts';
 import { ImageSearchError, searchWikipediaImages } from './server/images.ts';
+import {
+  SnapSolveExtractError,
+  extractSnapQuestionsWithGemini,
+} from './server/snapSolve.ts';
 
 let __filename = '';
 let __dirname = process.cwd();
@@ -292,6 +296,50 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
   apiRouter
     .route('/chat')
     .post(handleAiChat)
+    .all((_req: Request, res: Response) => {
+      res.status(405).json({
+        ok: false,
+        error: 'طريقة الطلب غير مدعومة. استخدم POST.',
+      });
+    });
+
+  const handleSnapSolveExtract = async (req: Request, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        images?: unknown;
+        subjectNameAr?: unknown;
+        strictArabic?: unknown;
+      };
+
+      const result = await extractSnapQuestionsWithGemini({
+        geminiApiKey: resolveGeminiApiKey(),
+        images: body.images,
+        subjectNameAr:
+          typeof body.subjectNameAr === 'string' ? body.subjectNameAr : undefined,
+        strictArabic: body.strictArabic === true,
+      });
+
+      res.json(result);
+    } catch (err) {
+      const status =
+        err instanceof SnapSolveExtractError &&
+        err.status >= 400 &&
+        err.status < 600
+          ? err.status
+          : 502;
+      const message =
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : 'تعذر استخراج الأسئلة من الصورة عبر Gemini.';
+      if (!res.headersSent) {
+        res.status(status).json({ ok: false, error: message });
+      }
+    }
+  };
+
+  apiRouter
+    .route('/snap-solve/extract')
+    .post(handleSnapSolveExtract)
     .all((_req: Request, res: Response) => {
       res.status(405).json({
         ok: false,
