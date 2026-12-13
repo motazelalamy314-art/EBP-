@@ -4,6 +4,7 @@ export const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completion
 
 export const OPENROUTER_MAX_MODELS = 3;
 export const OPENROUTER_DEFAULT_MAX_TOKENS = 4096;
+export const OPENROUTER_MAX_ALLOWED_TOKENS = 8192;
 
 export const OPENROUTER_VERIFIED_FREE_MODELS = [
   'openrouter/free',
@@ -29,6 +30,12 @@ export const OPENROUTER_VISION_MODELS = [
   'google/gemma-3-27b-it:free',
   'mistralai/mistral-small-3.1-24b-instruct:free',
   'openrouter/free',
+] as const;
+
+export const OPENROUTER_SNAP_SOLVE_MODELS = [
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'google/gemma-3-27b-it:free',
+  'qwen/qwen3-235b-a22b:free',
 ] as const;
 
 export const OPENROUTER_PROVIDER_ORDER = [
@@ -320,6 +327,8 @@ export function isExamOrQuizOrQaSystemPrompt(text: string): boolean {
     text.includes('وضع الشرح: "اجابة سؤال"') ||
     text.includes('وضع الشرح: "بنك اسئلة"') ||
     text.includes('وضع الشرح: "اسكريبت"') ||
+    text.includes('### وضع الحل المختار:') ||
+    text.includes('قواعد الدقة المنهجية ومراجعة صياغة السؤال') ||
     text.includes('اختبار تحقق إلزامي') ||
     text.includes('نموذج امتحان رسمي') ||
     text.includes('امتحان شامل متكامل') ||
@@ -507,7 +516,7 @@ export function buildOpenRouterPayload(params: {
     typeof params.maxTokens === 'number' &&
     Number.isFinite(params.maxTokens) &&
     params.maxTokens > 0
-      ? Math.min(OPENROUTER_DEFAULT_MAX_TOKENS, Math.floor(params.maxTokens))
+      ? Math.min(OPENROUTER_MAX_ALLOWED_TOKENS, Math.floor(params.maxTokens))
       : OPENROUTER_DEFAULT_MAX_TOKENS;
 
   const payload: OpenRouterRequestPayload = {
@@ -555,6 +564,122 @@ export function extractOpenRouterText(data: unknown): string {
       .trim();
   }
   return '';
+}
+
+export function extractOpenRouterFinishReason(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const root = data as {
+    choices?: Array<{
+      finish_reason?: unknown;
+      native_finish_reason?: unknown;
+    }>;
+  };
+  const first = root.choices?.[0];
+  if (typeof first?.finish_reason === 'string' && first.finish_reason.trim()) {
+    return first.finish_reason.trim();
+  }
+  if (typeof first?.native_finish_reason === 'string' && first.native_finish_reason.trim()) {
+    return first.native_finish_reason.trim();
+  }
+  return undefined;
+}
+
+function toAsciiDigitsServer(input: string): string {
+  return (input || '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+export function isLikelyTruncatedOrIncompleteAnswer(params: {
+  text: string;
+  finishReason?: string;
+  expectedQuestionCount?: number;
+}): {
+  incomplete: boolean;
+  reasons: string[];
+  coveredQuestions: number;
+} {
+  const raw = (params.text || '').trim();
+  const expected =
+    typeof params.expectedQuestionCount === 'number' &&
+    Number.isFinite(params.expectedQuestionCount) &&
+    params.expectedQuestionCount > 0
+      ? Math.floor(params.expectedQuestionCount)
+      : 1;
+  const reasons: string[] = [];
+
+  if (!raw) {
+    return { incomplete: true, reasons: ['empty'], coveredQuestions: 0 };
+  }
+
+  const normReason = (params.finishReason || '').trim().toLowerCase();
+  if (normReason === 'length' || normReason === 'max_tokens') {
+    reasons.push('max_tokens');
+  }
+
+  const fenceMatches = raw.match(/```/g);
+  if (fenceMatches && fenceMatches.length % 2 === 1) {
+    reasons.push('unclosed_code_fence');
+  }
+  const mathMatches = raw.match(/\$\$/g);
+  if (mathMatches && mathMatches.length % 2 === 1) {
+    reasons.push('unclosed_math_block');
+  }
+
+  if (raw.length >= 60) {
+    const tail = raw.slice(-40).trim();
+    const danglingPunct = /[:،,(\[«=+\-×÷/\\]$/.test(tail);
+    const danglingWord =
+      /(?:^|\s)(?:و|أو|او|في|من|إلى|الى|على|علي|عن|أن|ان|لأن|لان|حيث|مثل|بسبب|نتيجة|وهو|وهي|التي|الذي|بين|عند|فإن|فان|إذن|اذن|وبالتالي|لذلك|كما|ثم|بعد|قبل)$/u.test(
+        tail
+      );
+    if (danglingPunct || danglingWord) {
+      reasons.push('mid_sentence_cutoff');
+    }
+  }
+
+  let coveredQuestions = 1;
+  if (expected > 1) {
+    const ascii = toAsciiDigitsServer(raw);
+    const answered = new Set<number>();
+    const headingRe =
+      /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?\s*(?:السؤال|سؤال|المسألة|مسألة|س)\s*(?:رقم\s*)?[:#-]?\s*(\d{1,2})\b/gm;
+    let match: RegExpExecArray | null;
+    while ((match = headingRe.exec(ascii)) !== null) {
+      const n = Number.parseInt(match[1], 10);
+      if (n >= 1 && n <= expected) answered.add(n);
+    }
+    if (answered.size < expected) {
+      const listRe = /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?\s*(\d{1,2})\s*[.)\-–—:]\s+\S/gm;
+      while ((match = listRe.exec(ascii)) !== null) {
+        const n = Number.parseInt(match[1], 10);
+        if (n >= 1 && n <= expected) answered.add(n);
+      }
+    }
+    const arabicOrdinals: Array<[RegExp, number]> = [
+      [/السؤال\s+(?:الأول|الاول)/, 1],
+      [/السؤال\s+الثاني/, 2],
+      [/السؤال\s+الثالث/, 3],
+      [/السؤال\s+الرابع/, 4],
+      [/السؤال\s+الخامس/, 5],
+      [/السؤال\s+السادس/, 6],
+      [/السؤال\s+السابع/, 7],
+      [/السؤال\s+الثامن/, 8],
+    ];
+    for (const [re, idx] of arabicOrdinals) {
+      if (idx <= expected && re.test(raw)) answered.add(idx);
+    }
+    coveredQuestions = answered.size;
+    if (coveredQuestions < expected) {
+      reasons.push('missing_questions');
+    }
+  }
+
+  return {
+    incomplete: reasons.length > 0,
+    reasons,
+    coveredQuestions,
+  };
 }
 
 function parseToolArgumentsObject(rawArgs: unknown): Record<string, unknown> | null {
@@ -754,6 +879,7 @@ async function callDirectGeminiFallback(params: {
   text: string;
   model: string;
   provider: string;
+  finishReason?: string;
   toolCalls: WebsiteControlToolCall[];
   tool_calls: OpenRouterRawToolCall[];
 }> {
@@ -846,6 +972,7 @@ async function callDirectGeminiFallback(params: {
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': params.apiKey,
+        'User-Agent': 'aistudio-build',
       },
       body: JSON.stringify(body),
     });
@@ -871,12 +998,14 @@ async function callDirectGeminiFallback(params: {
 
   const parsed = JSON.parse(rawText) as {
     candidates?: Array<{
+      finishReason?: string;
       content?: {
         parts?: Array<{ text?: string; thought?: boolean }>;
       };
     }>;
   };
-  const candidateParts = parsed.candidates?.[0]?.content?.parts || [];
+  const firstCandidate = parsed.candidates?.[0];
+  const candidateParts = firstCandidate?.content?.parts || [];
   const text = candidateParts
     .filter((p) => !p.thought && typeof p.text === 'string')
     .map((p) => p.text || '')
@@ -895,6 +1024,10 @@ async function callDirectGeminiFallback(params: {
     text,
     model: usedModel,
     provider: 'Google Gemini (Direct)',
+    finishReason:
+      typeof firstCandidate?.finishReason === 'string'
+        ? firstCandidate.finishReason
+        : undefined,
     toolCalls: [],
     tool_calls: [],
   };
@@ -975,6 +1108,8 @@ export async function callOpenRouterChat(params: {
   maxTokens?: number;
   jsonMode?: boolean;
   enableWebsiteControl?: boolean;
+  preferHighReasoning?: boolean;
+  expectedQuestionCount?: number;
   appUrl?: string;
   fetchFn?: typeof fetch;
   scrapeUrlFn?: typeof scrapeExternalSource;
@@ -982,6 +1117,8 @@ export async function callOpenRouterChat(params: {
   text: string;
   model: string;
   provider?: string;
+  finishReason?: string;
+  truncated?: boolean;
   toolCalls: WebsiteControlToolCall[];
   tool_calls: OpenRouterRawToolCall[];
 }> {
@@ -1009,11 +1146,33 @@ export async function callOpenRouterChat(params: {
       : 'http://localhost:3000';
   const hasImages = messagesContainImages(params.messages);
   const shouldSendTools = params.enableWebsiteControl !== false && !params.jsonMode;
+  const preferHighReasoning = params.preferHighReasoning === true;
+  const expectedQuestionCount =
+    typeof params.expectedQuestionCount === 'number' &&
+    Number.isFinite(params.expectedQuestionCount) &&
+    params.expectedQuestionCount > 0
+      ? Math.floor(params.expectedQuestionCount)
+      : undefined;
+
+  const cleanRequested = sanitizeOpenRouterFreeModel(params.model);
+  const explicitStrongOpenRouterModel =
+    cleanRequested && cleanRequested !== 'openrouter/free' ? cleanRequested : '';
+
+  const highReasoningModelsOverride: string[] | undefined = preferHighReasoning
+    ? Array.from(
+        new Set<string>([
+          ...(explicitStrongOpenRouterModel ? [explicitStrongOpenRouterModel] : []),
+          ...OPENROUTER_SNAP_SOLVE_MODELS,
+        ])
+      )
+    : undefined;
 
   const basePrepared = buildOpenRouterPayload({
     messages: params.messages,
-    model: params.model,
-    modelsOverride: hasImages ? [...OPENROUTER_VISION_MODELS] : undefined,
+    model: preferHighReasoning ? explicitStrongOpenRouterModel || undefined : params.model,
+    modelsOverride: hasImages
+      ? [...OPENROUTER_VISION_MODELS]
+      : highReasoningModelsOverride,
     temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
     top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
     maxTokens: params.maxTokens,
@@ -1021,15 +1180,116 @@ export async function callOpenRouterChat(params: {
     enableWebsiteControl: shouldSendTools,
   });
 
-  const candidateFreeModels = Array.from(
-    new Set<string>([
-      ...basePrepared.models,
-      ...(hasImages ? [...OPENROUTER_VISION_MODELS] : []),
-      ...OPENROUTER_VERIFIED_FREE_MODELS,
-    ])
-  );
+  const candidateFreeModels = preferHighReasoning
+    ? Array.from(
+        new Set<string>([
+          ...(explicitStrongOpenRouterModel ? [explicitStrongOpenRouterModel] : []),
+          ...OPENROUTER_SNAP_SOLVE_MODELS,
+        ])
+      )
+    : Array.from(
+        new Set<string>([
+          ...basePrepared.models,
+          ...(hasImages ? [...OPENROUTER_VISION_MODELS] : []),
+          ...OPENROUTER_VERIFIED_FREE_MODELS,
+        ])
+      );
 
   let lastOpenRouterError: OpenRouterError | null = null;
+  const directMaxTokens = basePrepared.max_tokens ?? OPENROUTER_DEFAULT_MAX_TOKENS;
+
+  type CandidateChatResult = {
+    text: string;
+    model: string;
+    provider?: string;
+    finishReason?: string;
+    truncated?: boolean;
+    toolCalls: WebsiteControlToolCall[];
+    tool_calls: OpenRouterRawToolCall[];
+    coveredQuestions: number;
+  };
+
+  let bestIncompleteCandidate: CandidateChatResult | null = null;
+  const considerIncomplete = (
+    res: {
+      text: string;
+      model: string;
+      provider?: string;
+      finishReason?: string;
+      toolCalls: WebsiteControlToolCall[];
+      tool_calls: OpenRouterRawToolCall[];
+    },
+    coveredQuestions: number
+  ) => {
+    if (
+      !bestIncompleteCandidate ||
+      coveredQuestions > bestIncompleteCandidate.coveredQuestions ||
+      (coveredQuestions === bestIncompleteCandidate.coveredQuestions &&
+        res.text.length > bestIncompleteCandidate.text.length)
+    ) {
+      bestIncompleteCandidate = {
+        ...res,
+        truncated: true,
+        coveredQuestions,
+      };
+    }
+  };
+
+  let geminiDirectAttempted = false;
+  const tryGeminiDirect = async (): Promise<CandidateChatResult | null> => {
+    if (!geminiKey || geminiDirectAttempted) return null;
+    geminiDirectAttempted = true;
+    try {
+      const gemResult = await callDirectGeminiFallback({
+        apiKey: geminiKey,
+        messages: basePrepared.messages,
+        temperature: basePrepared.temperature,
+        topP: basePrepared.top_p,
+        maxTokens: directMaxTokens,
+        jsonMode: params.jsonMode,
+        fetchFn: fetchImpl,
+      });
+      if (!preferHighReasoning) {
+        return { ...gemResult, truncated: false, coveredQuestions: expectedQuestionCount ?? 1 };
+      }
+      const check = isLikelyTruncatedOrIncompleteAnswer({
+        text: gemResult.text,
+        finishReason: gemResult.finishReason,
+        expectedQuestionCount,
+      });
+      if (!check.incomplete) {
+        return { ...gemResult, truncated: false, coveredQuestions: check.coveredQuestions };
+      }
+      considerIncomplete(gemResult, check.coveredQuestions);
+      return null;
+    } catch (err) {
+      lastOpenRouterError =
+        err instanceof OpenRouterError
+          ? err
+          : new OpenRouterError(
+              err instanceof Error ? err.message : 'تعذر الاتصال بـ Gemini Direct.',
+              502
+            );
+      return null;
+    }
+  };
+
+  // For SnapSolve high-reasoning mode, prioritize Gemini Direct (gemini-3.5-flash-lite) first
+  // unless an explicit strong OpenRouter model was specifically requested.
+  if (preferHighReasoning && geminiKey && !explicitStrongOpenRouterModel) {
+    const directWinner = await tryGeminiDirect();
+    if (directWinner) {
+      return {
+        text: directWinner.text,
+        model: directWinner.model,
+        provider: directWinner.provider,
+        finishReason: directWinner.finishReason,
+        truncated: false,
+        toolCalls: directWinner.toolCalls,
+        tool_calls: directWinner.tool_calls,
+      };
+    }
+  }
 
   if (apiKey) {
     const sendRaw = async (payload: OpenRouterRequestPayload) => {
@@ -1188,10 +1448,13 @@ export async function callOpenRouterChat(params: {
       }
 
       const meta = data as { model?: string; provider?: string };
+      const finishReason = extractOpenRouterFinishReason(data);
       return {
         text,
         model: meta.model || payload.model,
         provider: typeof meta.provider === 'string' ? meta.provider : undefined,
+        finishReason,
+        truncated: false,
         toolCalls,
         tool_calls: rawToolCalls,
       };
@@ -1216,7 +1479,19 @@ export async function callOpenRouterChat(params: {
       });
 
       try {
-        return await sendRequest(attemptPayload, candidateGroup);
+        const res = await sendRequest(attemptPayload, candidateGroup);
+        if (preferHighReasoning) {
+          const check = isLikelyTruncatedOrIncompleteAnswer({
+            text: res.text,
+            finishReason: res.finishReason,
+            expectedQuestionCount,
+          });
+          if (check.incomplete) {
+            considerIncomplete(res, check.coveredQuestions);
+            continue;
+          }
+        }
+        return res;
       } catch (err) {
         let finalAttemptErr: unknown = err;
 
@@ -1306,34 +1581,23 @@ export async function callOpenRouterChat(params: {
     }
   }
 
-  // Direct API fallbacks when all OpenRouter :free models fail (402/429/5xx) or OPENROUTER_API_KEY is absent
-  const directMaxTokens = basePrepared.max_tokens ?? OPENROUTER_DEFAULT_MAX_TOKENS;
-
-  if (geminiKey) {
-    try {
-      return await callDirectGeminiFallback({
-        apiKey: geminiKey,
-        messages: basePrepared.messages,
-        temperature: basePrepared.temperature,
-        topP: basePrepared.top_p,
-        maxTokens: directMaxTokens,
-        jsonMode: params.jsonMode,
-        fetchFn: fetchImpl,
-      });
-    } catch (err) {
-      lastOpenRouterError =
-        err instanceof OpenRouterError
-          ? err
-          : new OpenRouterError(
-              err instanceof Error ? err.message : 'تعذر الاتصال بـ Gemini Direct.',
-              502
-            );
-    }
+  // Direct API fallbacks when all OpenRouter models fail or return incomplete/truncated outputs
+  const geminiFallbackWinner = await tryGeminiDirect();
+  if (geminiFallbackWinner) {
+    return {
+      text: geminiFallbackWinner.text,
+      model: geminiFallbackWinner.model,
+      provider: geminiFallbackWinner.provider,
+      finishReason: geminiFallbackWinner.finishReason,
+      truncated: false,
+      toolCalls: geminiFallbackWinner.toolCalls,
+      tool_calls: geminiFallbackWinner.tool_calls,
+    };
   }
 
   if (mistralKey) {
     try {
-      return await callDirectOpenAiCompatibleFallback({
+      const mistralRes = await callDirectOpenAiCompatibleFallback({
         endpoint: MISTRAL_DIRECT_ENDPOINT,
         apiKey: mistralKey,
         model: MISTRAL_DIRECT_MODEL,
@@ -1345,6 +1609,17 @@ export async function callOpenRouterChat(params: {
         jsonMode: params.jsonMode,
         fetchFn: fetchImpl,
       });
+      if (!preferHighReasoning) {
+        return { ...mistralRes, truncated: false };
+      }
+      const check = isLikelyTruncatedOrIncompleteAnswer({
+        text: mistralRes.text,
+        expectedQuestionCount,
+      });
+      if (!check.incomplete) {
+        return { ...mistralRes, truncated: false };
+      }
+      considerIncomplete(mistralRes, check.coveredQuestions);
     } catch (err) {
       lastOpenRouterError =
         err instanceof OpenRouterError
@@ -1354,6 +1629,19 @@ export async function callOpenRouterChat(params: {
               502
             );
     }
+  }
+
+  if (bestIncompleteCandidate) {
+    const partial: CandidateChatResult = bestIncompleteCandidate;
+    return {
+      text: partial.text,
+      model: partial.model,
+      provider: partial.provider,
+      finishReason: partial.finishReason,
+      truncated: true,
+      toolCalls: partial.toolCalls,
+      tool_calls: partial.tool_calls,
+    };
   }
 
   throw (

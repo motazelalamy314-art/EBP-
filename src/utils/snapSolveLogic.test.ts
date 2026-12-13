@@ -1,11 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SNAP_CURRICULUM_EXCERPTS_MAX_CHARS,
+  SNAP_MINISTRY_CURRICULUM_RULE,
+  SNAP_QUESTION_WORDING_VERIFICATION_RULE,
   SNAP_SOLVE_MODE_META,
+  SNAP_SOLVE_MODE_ORDER,
   buildSnapSolveSystemPrompt,
   canSubmitSnapSolve,
+  extractSnapSolveCurriculumChunks,
+  getSnapSolveMaxTokens,
+  inferExpectedQuestionCount,
   isValidSnapImageDataUrl,
   stripMarkdownForSpeech,
+  verifySnapSolveCompleteness,
 } from './snapSolveLogic.ts';
 import {
   DEFAULT_SYSTEM_INSTRUCTION,
@@ -33,7 +41,7 @@ test('canSubmitSnapSolve validates non-empty text or valid base64 image and resp
   assert.equal(isValidSnapImageDataUrl('https://evil.example/a.png'), false);
 });
 
-test('buildSnapSolveSystemPrompt distinguishes detailed vs socratic tutor mode and grounds active sources', () => {
+test('buildSnapSolveSystemPrompt distinguishes steps, fast, and model_answer modes with tailored prompts and maxTokens', () => {
   const sources: SourceItem[] = [
     {
       id: 'src_math_1',
@@ -48,39 +56,62 @@ test('buildSnapSolveSystemPrompt distinguishes detailed vs socratic tutor mode a
     },
   ];
 
-  const detailedPlan = buildSnapSolveSystemPrompt({
+  assert.deepEqual(SNAP_SOLVE_MODE_ORDER, ['steps', 'fast', 'model_answer']);
+  assert.equal(SNAP_SOLVE_MODE_META.steps.label, 'حل بالخطوات');
+  assert.equal(SNAP_SOLVE_MODE_META.fast.label, 'حل بسرعه');
+  assert.equal(SNAP_SOLVE_MODE_META.model_answer.label, 'حل نموذجي');
+  assert.equal(getSnapSolveMaxTokens('steps'), 4096);
+  assert.equal(getSnapSolveMaxTokens('fast'), 1200);
+  assert.equal(getSnapSolveMaxTokens('model_answer'), 8192);
+
+  const stepsPlan = buildSnapSolveSystemPrompt({
     basePersona: DEFAULT_SYSTEM_INSTRUCTION,
     subjectId: 'math',
     subjectNameAr: 'Mathematics',
     languageSchoolMode: true,
-    solveMode: 'detailed',
+    solveMode: 'steps',
     activeSources: sources,
     userQuestion: 'احسب نوع جذري المعادلة باستخدام قانون المميز',
   });
 
-  assert.equal(detailedPlan.strictArabic, false);
-  assert.equal(detailedPlan.usedSourcesCount, 1);
-  assert.ok(detailedPlan.systemInstruction.includes('الحل الكامل بالتفصيل'));
-  assert.ok(detailedPlan.systemInstruction.includes('قانون المميز'));
-  assert.equal(SNAP_SOLVE_MODE_META.detailed.label, 'الحل الكامل بالتفصيل');
-  assert.equal(SNAP_SOLVE_MODE_META.socratic.label, 'ساعدني خطوة بخطوة');
+  assert.equal(stepsPlan.strictArabic, false);
+  assert.equal(stepsPlan.usedSourcesCount, 1);
+  assert.ok(stepsPlan.systemInstruction.includes('حل بالخطوات'));
+  assert.ok(stepsPlan.systemInstruction.includes('الخطوة 1'));
+  assert.ok(stepsPlan.systemInstruction.includes('الخطوة 2'));
+  assert.ok(stepsPlan.systemInstruction.includes('قانون المميز'));
 
-  const socraticPlan = buildSnapSolveSystemPrompt({
+  const fastPlan = buildSnapSolveSystemPrompt({
     basePersona: DEFAULT_SYSTEM_INSTRUCTION,
     subjectId: 'math',
     subjectNameAr: 'Mathematics',
     languageSchoolMode: true,
-    solveMode: 'socratic',
+    solveMode: 'fast',
     activeSources: sources,
     userQuestion: 'احسب نوع جذري المعادلة',
   });
 
-  assert.ok(socraticPlan.systemInstruction.includes('ساعدني خطوة بخطوة'));
-  assert.ok(socraticPlan.systemInstruction.includes('تلميحاً واحداً فقط'));
-  assert.ok(socraticPlan.systemInstruction.includes('ممنوع تماماً'));
+  assert.ok(fastPlan.systemInstruction.includes('حل بسرعه'));
+  assert.ok(fastPlan.systemInstruction.includes('الإجابة النهائية المباشرة فقط'));
+  assert.ok(fastPlan.systemInstruction.includes('ممنوع تماماً'));
+
+  const modelAnswerPlan = buildSnapSolveSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'math',
+    subjectNameAr: 'Mathematics',
+    languageSchoolMode: true,
+    solveMode: 'model_answer',
+    activeSources: sources,
+    userQuestion: 'احسب نوع جذري المعادلة',
+  });
+
+  assert.ok(modelAnswerPlan.systemInstruction.includes('إجابة نموذجية كاملة'));
+  assert.ok(modelAnswerPlan.systemInstruction.includes('المعطيات'));
+  assert.ok(modelAnswerPlan.systemInstruction.includes('القوانين المستخدمة'));
+  assert.ok(modelAnswerPlan.systemInstruction.includes('التحقق من الحل'));
 });
 
-test('buildSnapSolveSystemPrompt enforces strict zero-English Arabic for Philosophy, Arabic, History, and Religion', () => {
+test('buildSnapSolveSystemPrompt enforces strict zero-English Arabic across all 3 modes for Philosophy, Arabic, History, and Religion', () => {
   const dirtySource: SourceItem = {
     id: 'src_phil_1',
     subjectId: 'philosophy',
@@ -98,20 +129,22 @@ test('buildSnapSolveSystemPrompt enforces strict zero-English Arabic for Philoso
     { id: 'history' as const, name: 'التاريخ' },
     { id: 'religion' as const, name: 'التربية الدينية' },
   ]) {
-    const plan = buildSnapSolveSystemPrompt({
-      basePersona: DEFAULT_SYSTEM_INSTRUCTION,
-      subjectId: subject.id,
-      subjectNameAr: subject.name,
-      languageSchoolMode: true,
-      solveMode: 'detailed',
-      activeSources: subject.id === 'philosophy' ? [dirtySource] : [],
-      userQuestion: 'اشرح السؤال ده',
-    });
+    for (const mode of SNAP_SOLVE_MODE_ORDER) {
+      const plan = buildSnapSolveSystemPrompt({
+        basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+        subjectId: subject.id,
+        subjectNameAr: subject.name,
+        languageSchoolMode: true,
+        solveMode: mode,
+        activeSources: subject.id === 'philosophy' ? [dirtySource] : [],
+        userQuestion: 'اشرح السؤال ده',
+      });
 
-    assert.equal(plan.strictArabic, true);
-    assert.ok(plan.systemInstruction.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION));
-    // Verify no English words leak from DEFAULT_SYSTEM_INSTRUCTION or dirty source
-    assert.equal(/[A-Za-z]/.test(plan.systemInstruction), false);
+      assert.equal(plan.strictArabic, true);
+      assert.ok(plan.systemInstruction.includes(STRICT_ARABIC_SYSTEM_INSTRUCTION));
+      // Verify no English words leak from DEFAULT_SYSTEM_INSTRUCTION or dirty source
+      assert.equal(/[A-Za-z]/.test(plan.systemInstruction), false);
+    }
   }
 });
 
@@ -174,7 +207,9 @@ test('single question mode disables submit on multiple files or detectedQuestion
 
   assert.equal(SNAP_QUESTION_SCOPE_META.single.label, 'سؤال واحد');
   assert.equal(SNAP_QUESTION_SCOPE_META.multi.label, 'اسئلة / صفحة');
-  assert.equal(SNAP_SOLVE_MODE_META.detailed.ctaLabel, 'حل المسائل بالتفصيل');
+  assert.equal(SNAP_SOLVE_MODE_META.steps.ctaLabel, 'حل بالخطوات');
+  assert.equal(SNAP_SOLVE_MODE_META.fast.ctaLabel, 'حل بسرعه');
+  assert.equal(SNAP_SOLVE_MODE_META.model_answer.ctaLabel, 'حل نموذجي');
   assert.ok(SINGLE_QUESTION_CONFLICT_WARNING.includes('تم اختيار وضع (سؤال واحد)'));
 
   // 1 image in single mode -> allowed
@@ -239,7 +274,7 @@ test('buildSnapSolveSystemPrompt enforces numbered question-by-question formatti
     subjectId: 'math',
     subjectNameAr: 'Mathematics',
     languageSchoolMode: true,
-    solveMode: 'detailed',
+    solveMode: 'steps',
     questionScope: 'multi',
     detectedQuestionCount: 4,
     activeSources: [],
@@ -254,7 +289,7 @@ test('buildSnapSolveSystemPrompt enforces numbered question-by-question formatti
     subjectId: 'arabic',
     subjectNameAr: 'اللغة العربية',
     languageSchoolMode: true,
-    solveMode: 'detailed',
+    solveMode: 'model_answer',
     questionScope: 'multi',
     detectedQuestionCount: 3,
     activeSources: [],
@@ -262,6 +297,7 @@ test('buildSnapSolveSystemPrompt enforces numbered question-by-question formatti
   });
   assert.equal(multiArabic.strictArabic, true);
   assert.ok(multiArabic.systemInstruction.includes('### السؤال 1'));
+  assert.ok(multiArabic.systemInstruction.includes('إجابة نموذجية كاملة'));
   assert.equal(/[A-Za-z]/.test(multiArabic.systemInstruction), false);
 });
 
@@ -382,4 +418,101 @@ test('mammoth extracts Arabic and math questions accurately from a real .docx bu
   assert.ok(extracted.value.includes('وحدة قياس القوة'));
 });
 
+test('extractSnapSolveCurriculumChunks and buildSnapSolveSystemPrompt inject keyword-matched Ministry chunks capped at 4000 chars with accuracy rules', () => {
+  const filler = 'فقرة عامة عن الاقتصاد والزراعة في العصور المختلفة. '.repeat(120);
+  const historyBook: SourceItem = {
+    id: 'src_hist_ministry',
+    subjectId: 'history',
+    title: 'كتاب الوزارة - التاريخ للصف الأول الثانوي',
+    type: 'ministry_book',
+    content: [
+      `--- [صفحة 10] ---\n${filler}`,
+      '--- [صفحة 42] ---\nخاض الملك أحمس معركة تحرير مصر من الهكسوس واستخدم العجلات الحربية لأول مرة بنجاح في طردهم من عاصمتهم أواريس.',
+      `--- [صفحة 85] ---\n${filler}`,
+      '--- [صفحة 112] ---\nمعركة مجدو هي أول معركة كبرى قادها تحتمس الثالث ضد حلف أمراء آسيا بقيادة أمير قادش، وانتصر فيها بمفاجأة العدو.',
+    ].join('\n\n'),
+    charCount: 15000,
+    pageCount: 120,
+    active: true,
+    createdAt: '2026-12-01T10:00:00Z',
+  };
 
+  const retrieved = extractSnapSolveCurriculumChunks({
+    activeSources: [historyBook],
+    queryText:
+      'السؤال 1: ما هي أول معركة كبرى قادها تحتمس الثالث ضد حلف أمراء آسيا؟ (أ) قادش (ب) مجدو (ج) أواريس (د) حطين',
+  });
+
+  assert.ok(retrieved.matchedCount >= 1);
+  assert.ok(retrieved.excerptsText.length <= SNAP_CURRICULUM_EXCERPTS_MAX_CHARS);
+  assert.ok(retrieved.excerptsText.includes('معركة مجدو'));
+  assert.ok(retrieved.excerptsText.includes('تحتمس الثالث'));
+
+  const histPlan = buildSnapSolveSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'history',
+    subjectNameAr: 'التاريخ',
+    languageSchoolMode: true,
+    solveMode: 'steps',
+    activeSources: [historyBook],
+    userQuestion: 'أول معركة قادها تحتمس الثالث ضد حلف أمراء آسيا',
+  });
+
+  assert.equal(histPlan.strictArabic, true);
+  assert.equal(/[A-Za-z]/.test(histPlan.systemInstruction), false);
+  assert.ok(histPlan.systemInstruction.includes(SNAP_MINISTRY_CURRICULUM_RULE));
+  assert.ok(histPlan.systemInstruction.includes(SNAP_QUESTION_WORDING_VERIFICATION_RULE));
+  assert.ok(histPlan.systemInstruction.includes('معركة مجدو'));
+});
+
+test('verifySnapSolveCompleteness detects mid-sentence cutoffs, max_tokens truncation, and missing questions accurately', () => {
+  // Complete 3-question answer passes cleanly
+  const completeAnswer = [
+    '### السؤال 1\nالإجابة الصحيحة هي (ب) معركة مجدو لأنها أول معركة قادها تحتمس الثالث.',
+    '### السؤال 2\nالإجابة الصحيحة هي (أ) أواريس لأنها عاصمة الهكسوس في شرق الدلتا.',
+    '### السؤال 3\nالإجابة الصحيحة هي (ج) عصر الدولة الحديثة لأنه عصر المجد الحربي.',
+  ].join('\n\n');
+
+  const okCheck = verifySnapSolveCompleteness({
+    text: completeAnswer,
+    expectedQuestionCount: 3,
+    finishReason: 'stop',
+  });
+  assert.equal(okCheck.isComplete, true);
+  assert.equal(okCheck.coveredQuestionCount, 3);
+  assert.deepEqual(okCheck.missingQuestionNumbers, []);
+
+  // Missing Question 3 detected
+  const missingQ3 = verifySnapSolveCompleteness({
+    text: '### السؤال 1\nالإجابة (أ).\n\n### السؤال 2\nالإجابة (ب).',
+    expectedQuestionCount: 3,
+    finishReason: 'stop',
+  });
+  assert.equal(missingQ3.isComplete, false);
+  assert.ok(missingQ3.reasons.includes('missing_questions'));
+  assert.deepEqual(missingQ3.missingQuestionNumbers, [3]);
+
+  // Mid-sentence cutoff detected
+  const cutOff = verifySnapSolveCompleteness({
+    text: 'الخطوة 1: نستخدم قانون نيوتن الثاني لحساب القوة المحصلة المؤثرة على الجسم، وبالتعويض في المعادلة نجد أن القوة تساوي بسبب',
+    expectedQuestionCount: 1,
+    finishReason: 'stop',
+  });
+  assert.equal(cutOff.isComplete, false);
+  assert.ok(cutOff.reasons.includes('mid_sentence_cutoff'));
+
+  // finishReason length detected
+  const lengthTrunc = verifySnapSolveCompleteness({
+    text: 'الإجابة النهائية هي 5.',
+    expectedQuestionCount: 1,
+    finishReason: 'length',
+  });
+  assert.equal(lengthTrunc.isComplete, false);
+  assert.ok(lengthTrunc.reasons.includes('max_tokens'));
+
+  // inferExpectedQuestionCount parses numbered multi-question document text
+  assert.equal(
+    inferExpectedQuestionCount('السؤال 1: ما السبب؟\nالسؤال 2: دلل تاريخياً.\nالسؤال 3: قارن بينهما.'),
+    3
+  );
+});

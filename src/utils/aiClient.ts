@@ -71,7 +71,10 @@ import {
 } from './aiResilience';
 import {
   buildSnapSolveSystemPrompt,
+  getSnapSolveMaxTokens,
+  inferExpectedQuestionCount,
   isValidSnapImageDataUrl,
+  verifySnapSolveCompleteness,
   type ExtractedSnapQuestionsResult,
   type SnapQuestionScope,
   type SnapSolveMessage,
@@ -480,8 +483,14 @@ async function callBackendOpenRouterWithTools(params: {
   jsonMode?: boolean;
   response_format?: { type: 'json_object' };
   enableWebsiteControl?: boolean;
+  preferHighReasoning?: boolean;
+  expectedQuestionCount?: number;
 }): Promise<{
   text: string;
+  model?: string;
+  provider?: string;
+  finishReason?: string;
+  truncated?: boolean;
   toolCalls: WebsiteControlCommand[];
   tool_calls: unknown[];
 }> {
@@ -522,6 +531,10 @@ async function callBackendOpenRouterWithTools(params: {
 
   const data = await parseSafeJsonResponse<{
     text?: string;
+    model?: string;
+    provider?: string;
+    finishReason?: string;
+    truncated?: boolean;
     toolCalls?: WebsiteControlCommand[];
     tool_calls?: unknown[];
     error?: string;
@@ -554,6 +567,10 @@ async function callBackendOpenRouterWithTools(params: {
     }
     return {
       text: cleanText,
+      model: data?.model,
+      provider: data?.provider,
+      finishReason: data?.finishReason,
+      truncated: data?.truncated === true,
       toolCalls: mergedCommands,
       tool_calls: rawToolCalls,
     };
@@ -564,6 +581,10 @@ async function callBackendOpenRouterWithTools(params: {
   }
   return {
     text: rawText || describeFallbackTool(structuredToolCalls[0]),
+    model: data?.model,
+    provider: data?.provider,
+    finishReason: data?.finishReason,
+    truncated: data?.truncated === true,
     toolCalls: structuredToolCalls,
     tool_calls: rawToolCalls,
   };
@@ -2714,6 +2735,10 @@ export interface SnapSolveTurnResult {
   text: string;
   usedSourcesCount: number;
   matchedExcerptsCount: number;
+  isIncomplete?: boolean;
+  missingQuestionNumbers?: number[];
+  model?: string;
+  provider?: string;
 }
 
 export function formatExtractedQuestionsForOpenRouter(
@@ -2849,6 +2874,12 @@ export async function solveHomeworkMultimodal(params: {
     .filter(Boolean)
     .join('\n');
 
+  const isInitialOrExtractedTurn =
+    validMessages.length === 1 || Boolean(latestUserMsg?.extractedContext?.trim());
+  const effectiveExpectedQuestionCount = isInitialOrExtractedTurn
+    ? inferExpectedQuestionCount(latestUserQuestion, detectedQuestionCount)
+    : undefined;
+
   const promptPlan = buildSnapSolveSystemPrompt({
     basePersona: settings.systemInstruction,
     subjectId,
@@ -2856,7 +2887,7 @@ export async function solveHomeworkMultimodal(params: {
     languageSchoolMode,
     solveMode,
     questionScope,
-    detectedQuestionCount,
+    detectedQuestionCount: effectiveExpectedQuestionCount ?? detectedQuestionCount,
     activeSources,
     userQuestion: latestUserQuestion,
   });
@@ -2911,20 +2942,28 @@ export async function solveHomeworkMultimodal(params: {
           ? 'النص والمعادلات المستخرجة من صور الأسئلة/الصفحة:'
           : 'النص والمعادلات المستخرجة من صورة المسألة:';
       const defaultRequest =
-        solveMode === 'socratic'
-          ? 'ساعدني أحل الأسئلة المستخرجة خطوة بخطوة بتلميح واحد فقط.'
-          : questionScope === 'multi'
-            ? 'حل جميع الأسئلة المستخرجة بالتفصيل سؤالاً بسؤال (### السؤال 1، ### السؤال 2، ...).'
-            : 'حل المسألة المستخرجة بالتفصيل خطوة بخطوة.';
+        solveMode === 'fast'
+          ? questionScope === 'multi'
+            ? 'أجب عن جميع الأسئلة المستخرجة بسرعة بالإجابة النهائية المختصرة فقط سؤالاً بسؤال (### السؤال 1، ### السؤال 2، ...).'
+            : 'أعطني الإجابة النهائية المختصرة مباشرة في سطور قليلة بدون خطوات مطولة.'
+          : solveMode === 'model_answer'
+            ? questionScope === 'multi'
+              ? 'قدّم إجابة نموذجية كاملة وشاملة لجميع الأسئلة المستخرجة سؤالاً بسؤال (### السؤال 1، ### السؤال 2، ...) بكل القوانين والخطوات والتحقق بدون اختصار.'
+              : 'قدّم أفضل وأشمل إجابة نموذجية كاملة للمسألة بكل المعطيات والقوانين والاشتقاقات والتحقق بدون اختصار.'
+            : questionScope === 'multi'
+              ? 'حل جميع الأسئلة المستخرجة خطوة بخطوة سؤالاً بسؤال (### السؤال 1، ### السؤال 2، ...).'
+              : 'حل المسألة المستخرجة خطوة بخطوة بوضوح (الخطوة 1، الخطوة 2، ...) حتى الإجابة النهائية.';
       return `${userNote || defaultRequest}\n\n${header}\n${extracted}`;
     }
 
     return (
       userNote ||
       (msg.imageDataUrl || (msg.imageDataUrls && msg.imageDataUrls.length > 0)
-        ? solveMode === 'socratic'
-          ? 'اقرأ المسألة اللي في الصورة دي وساعدني أحلها خطوة بخطوة بتلميح واحد فقط.'
-          : 'اقرأ المسألة اللي في الصورة دي وحلها لي بالتفصيل خطوة بخطوة.'
+        ? solveMode === 'fast'
+          ? 'اقرأ المسألة اللي في الصورة دي وأعطني الإجابة النهائية المختصرة مباشرة في سطور قليلة.'
+          : solveMode === 'model_answer'
+            ? 'اقرأ المسألة اللي في الصورة دي وقدّم إجابة نموذجية كاملة وشاملة بكل المعطيات والقوانين والخطوات والتحقق بدون اختصار.'
+            : 'اقرأ المسألة اللي في الصورة دي وحلها لي خطوة بخطوة بوضوح حتى الإجابة النهائية.'
         : '')
     );
   };
@@ -3005,6 +3044,7 @@ export async function solveHomeworkMultimodal(params: {
   }
 
   const model = resolveEffectiveModel(settings);
+  const resolvedMaxTokens = getSnapSolveMaxTokens(solveMode);
 
   if (settings.provider === 'openai_compatible') {
     const cleanUrl = validateExternalOpenAiUrl(settings.openAiBaseUrl || '');
@@ -3022,6 +3062,7 @@ export async function solveHomeworkMultimodal(params: {
         model,
         temperature: DEFAULT_CHAT_TEMPERATURE,
         top_p: DEFAULT_CHAT_TOP_P,
+        max_tokens: resolvedMaxTokens,
         messages: [
           { role: 'system', content: effectiveSystemInstruction },
           ...validMessages.map((msg) => ({
@@ -3044,26 +3085,79 @@ export async function solveHomeworkMultimodal(params: {
   }
 
   if (shouldUseBackendOpenRouter(settings)) {
+    const baseChatMessages: Array<{
+      role: 'system' | 'user' | 'assistant';
+      content: string | Array<Record<string, unknown>>;
+    }> = [
+      { role: 'system', content: effectiveSystemInstruction },
+      ...validMessages.map((msg) => ({
+        role: (msg.role === 'model' ? 'assistant' : 'user') as 'assistant' | 'user',
+        content: toOpenAiParts(msg, true),
+      })),
+    ];
+
     const backendResult = await callBackendOpenRouterWithTools({
       model: resolveBackendModel(settings),
       temperature: DEFAULT_CHAT_TEMPERATURE,
       top_p: DEFAULT_CHAT_TOP_P,
-      maxTokens: 4096,
+      maxTokens: resolvedMaxTokens,
       enableWebsiteControl: false,
-      messages: [
-        { role: 'system', content: effectiveSystemInstruction },
-        ...validMessages.map((msg) => ({
-          role: (msg.role === 'model' ? 'assistant' : 'user') as 'assistant' | 'user',
-          content: toOpenAiParts(msg, true),
-        })),
-      ],
+      preferHighReasoning: true,
+      expectedQuestionCount: effectiveExpectedQuestionCount,
+      messages: baseChatMessages,
     });
-    const reply = finalizeSnapText(backendResult.text);
-    if (!reply) throw new Error('لم يُرجع خادم OpenRouter أي حل للمسألة.');
+    let reply = finalizeSnapText(backendResult.text);
+    if (!reply) throw new Error('لم يُرجع الخادم أي حل للمسألة.');
+
+    const initialCheck = verifySnapSolveCompleteness({
+      text: reply,
+      expectedQuestionCount: effectiveExpectedQuestionCount,
+      finishReason: backendResult.truncated ? 'length' : backendResult.finishReason,
+    });
+
+    let finalCheck = initialCheck;
+    if (!initialCheck.isComplete) {
+      try {
+        const continuationPrompt =
+          initialCheck.missingQuestionNumbers.length > 0
+            ? `الإجابة السابقة لم تكتمل أو توقفت قبل إنهاء جميع الأسئلة. أكمل الحل مباشرة بدون تكرار ما تمت الإجابة عنه بالفعل، وتأكد من حل الأسئلة المتبقية بالأرقام: (${initialCheck.missingQuestionNumbers.join('، ')}) حتى النهاية.`
+            : 'الإجابة السابقة توقفت في منتصف الجملة قبل اكتمال الحل. أكمل مباشرة من حيث توقفت دون إعادة كتابة الأجزاء السابقة حتى تصل للإجابة النهائية الكاملة.';
+
+        const contResult = await callBackendOpenRouterWithTools({
+          model: resolveBackendModel(settings),
+          temperature: DEFAULT_CHAT_TEMPERATURE,
+          top_p: DEFAULT_CHAT_TOP_P,
+          maxTokens: Math.max(2048, resolvedMaxTokens),
+          enableWebsiteControl: false,
+          preferHighReasoning: true,
+          messages: [
+            ...baseChatMessages,
+            { role: 'assistant', content: reply },
+            { role: 'user', content: continuationPrompt },
+          ],
+        });
+        const contText = finalizeSnapText(contResult.text);
+        if (contText) {
+          reply = `${reply}\n\n${contText}`;
+          finalCheck = verifySnapSolveCompleteness({
+            text: reply,
+            expectedQuestionCount: effectiveExpectedQuestionCount,
+            finishReason: contResult.truncated ? 'length' : contResult.finishReason,
+          });
+        }
+      } catch {
+        // Keep the initial response cleanly if continuation fails
+      }
+    }
+
     return {
       text: reply,
       usedSourcesCount: promptPlan.usedSourcesCount,
       matchedExcerptsCount: promptPlan.matchedExcerptsCount,
+      isIncomplete: !finalCheck.isComplete,
+      missingQuestionNumbers: finalCheck.missingQuestionNumbers,
+      model: backendResult.model,
+      provider: backendResult.provider,
     };
   }
 

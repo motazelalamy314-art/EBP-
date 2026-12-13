@@ -9,10 +9,21 @@ import {
 } from './studyLogic.ts';
 import {
   extractRelevantSourceExcerpts,
+  extractSearchKeywords,
+  isBareUrlOnlySourceContent,
   isSafeSourceImageDataUrl,
+  normalizeSearchText,
+  sanitizeWebSourceContent,
+  splitSourceIntoBookPages,
 } from './sourceLookup.ts';
 
-export type SnapSolveMode = 'detailed' | 'socratic';
+export type SnapSolveMode = 'steps' | 'fast' | 'model_answer';
+
+export const SNAP_SOLVE_MODE_ORDER: readonly SnapSolveMode[] = [
+  'steps',
+  'fast',
+  'model_answer',
+] as const;
 
 export type SnapQuestionScope = 'single' | 'multi';
 
@@ -66,6 +77,8 @@ export interface SnapSolveMessage {
   extractedContext?: string;
   solveMode?: SnapSolveMode;
   questionScope?: SnapQuestionScope;
+  isIncomplete?: boolean;
+  missingQuestionNumbers?: number[];
   createdAt: string;
 }
 
@@ -90,19 +103,49 @@ export const SNAP_QUESTION_SCOPE_META: Record<
 
 export const SNAP_SOLVE_MODE_META: Record<
   SnapSolveMode,
-  { label: string; shortDesc: string; ctaLabel: string }
+  {
+    label: string;
+    shortDesc: string;
+    ctaLabel: string;
+    badgeLabel: string;
+    maxTokens: number;
+  }
 > = {
-  detailed: {
-    label: 'الحل الكامل بالتفصيل',
-    shortDesc: 'شرح كامل خطوة بخطوة مع القوانين والنتيجة النهائية.',
-    ctaLabel: 'حل المسائل بالتفصيل',
+  steps: {
+    label: 'حل بالخطوات',
+    shortDesc: 'شرح واضح ومرتب خطوة بخطوة لكل مسألة حتى الوصول للنتيجة النهائية.',
+    ctaLabel: 'حل بالخطوات',
+    badgeLabel: 'حل بالخطوات',
+    maxTokens: 4096,
   },
-  socratic: {
-    label: 'ساعدني خطوة بخطوة',
-    shortDesc: 'تلميح واحد في كل مرة يخليك تفكر وتحل بإيدك.',
-    ctaLabel: 'ابدأ بأول تلميح',
+  fast: {
+    label: 'حل بسرعه',
+    shortDesc: 'الإجابة النهائية المختصرة مباشرة في سطور قليلة بدون خطوات مطولة.',
+    ctaLabel: 'حل بسرعه',
+    badgeLabel: 'حل سريع ومختصر',
+    maxTokens: 1200,
+  },
+  model_answer: {
+    label: 'حل نموذجي',
+    shortDesc:
+      'أفضل وأشمل إجابة نموذجية متكاملة بجميع القوانين والتفاصيل مهما كان السؤال طويلاً أو معقداً.',
+    ctaLabel: 'حل نموذجي',
+    badgeLabel: 'إجابة نموذجية كاملة',
+    maxTokens: 8192,
   },
 };
+
+export const SNAP_CURRICULUM_EXCERPTS_MAX_CHARS = 4000;
+
+export const SNAP_MINISTRY_CURRICULUM_RULE =
+  'الالتزام التام بمنهج وزارة التربية والتعليم المصرية والمصادر المرفوعة للمادة — لا تعتمد على التخمين العام إذا تعارض مع نص كتاب الوزارة.';
+
+export const SNAP_QUESTION_WORDING_VERIFICATION_RULE =
+  'انتبه بدقة للألفاظ المفتاحية في السؤال (مثل: لأول مرة، أول معركة، أقدم، ترتب على، دلل، أوجه الشبه) وقارن كل اختيار من الاختيارات الأربعة قبل اختيار الإجابة الصحيحة.';
+
+export function getSnapSolveMaxTokens(solveMode: SnapSolveMode): number {
+  return SNAP_SOLVE_MODE_META[solveMode]?.maxTokens ?? 4096;
+}
 
 export function isValidSnapImageDataUrl(value: unknown): value is string {
   return isSafeSourceImageDataUrl(value);
@@ -300,6 +343,433 @@ export function stripMarkdownForSpeech(markdownText: string): string {
     .trim();
 }
 
+const SNAP_QUERY_BOILERPLATE_WORDS = new Set([
+  'السوال',
+  'السؤال',
+  'سوال',
+  'سؤال',
+  'الاسئله',
+  'اسئله',
+  'اختر',
+  'الاجابه',
+  'اجابه',
+  'الصحيحه',
+  'صحيحه',
+  'مما',
+  'ياتي',
+  'يلي',
+  'بين',
+  'القوسين',
+  'الاختيارات',
+  'التالي',
+  'التاليه',
+  'الصوره',
+  'الصور',
+  'الملف',
+  'المرفق',
+  'بالتفصيل',
+  'خطوه',
+  'بخطوه',
+  'حل',
+  'اشرح',
+  'وضح',
+  'اكتب',
+  'اعطني',
+  'النص',
+  'المستخرج',
+  'المساله',
+  'المسائل',
+]);
+
+function trimCleanLines(text: string, maxChars: number): string {
+  const clean = (text || '').trim();
+  if (clean.length <= maxChars) return clean;
+  const slice = clean.slice(0, maxChars);
+  const lastNewline = slice.lastIndexOf('\n');
+  if (lastNewline > maxChars * 0.55) {
+    return slice.slice(0, lastNewline).trim();
+  }
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace > maxChars * 0.7) {
+    return slice.slice(0, lastSpace).trim();
+  }
+  return slice.trim();
+}
+
+export function extractSnapSolveCurriculumChunks(params: {
+  activeSources: SourceItem[];
+  queryText: string;
+  maxTotalChars?: number;
+  arabicOnlyLabels?: boolean;
+}): {
+  excerptsText: string;
+  matchedCount: number;
+} {
+  const {
+    activeSources,
+    queryText,
+    maxTotalChars = SNAP_CURRICULUM_EXCERPTS_MAX_CHARS,
+    arabicOnlyLabels = false,
+  } = params;
+
+  if (!Array.isArray(activeSources) || activeSources.length === 0) {
+    return { excerptsText: '', matchedCount: 0 };
+  }
+
+  const usableSources = activeSources.filter((src) => {
+    const raw = (src.content || '').trim();
+    if (!raw) return false;
+    if (src.type === 'video_link' && isBareUrlOnlySourceContent(raw)) return false;
+    return true;
+  });
+
+  if (usableSources.length === 0) {
+    return { excerptsText: '', matchedCount: 0 };
+  }
+
+  const rawKeywords = extractSearchKeywords(queryText || '').filter(
+    (kw) => kw.length >= 3 && !SNAP_QUERY_BOILERPLATE_WORDS.has(kw)
+  );
+  const keywords = rawKeywords.slice(0, 60);
+
+  if (keywords.length === 0) {
+    const fallback = extractRelevantSourceExcerpts({
+      activeSources: usableSources,
+      userQuery: queryText,
+      maxTotalChars,
+      maxImages: 0,
+      arabicOnlyLabels,
+    });
+    const capped = trimCleanLines(fallback.excerptsText, maxTotalChars);
+    return {
+      excerptsText: capped,
+      matchedCount: capped ? Math.max(1, fallback.matchedCount) : 0,
+    };
+  }
+
+  interface ScoredChunk {
+    sourceTitle: string;
+    sourceType: SourceItem['type'];
+    pageLabel: string;
+    text: string;
+    score: number;
+    distinctHits: number;
+    sourceIdx: number;
+    orderKey: number;
+  }
+
+  const allCandidates: ScoredChunk[] = [];
+  const CHUNK_SIZE = 760;
+  const CHUNK_STEP = 560;
+
+  for (let sIdx = 0; sIdx < usableSources.length; sIdx += 1) {
+    const src = usableSources[sIdx];
+    const cleanBody =
+      src.type === 'web_article'
+        ? sanitizeWebSourceContent(src.content || '')
+        : (src.content || '').trim();
+    if (!cleanBody) continue;
+
+    const ministryBonus = src.type === 'ministry_book' ? 1.25 : 1;
+    const pages = splitSourceIntoBookPages(cleanBody);
+    const hasExplicitPages = pages.filter((p) => p.pageNumber !== null).length >= 2;
+
+    const rawSegments: Array<{ text: string; pageLabel: string; orderKey: number }> = [];
+    if (hasExplicitPages) {
+      for (const page of pages) {
+        const body = page.bodyText.trim();
+        if (!body) continue;
+        if (body.length <= CHUNK_SIZE + 260) {
+          rawSegments.push({
+            text: body,
+            pageLabel: page.pageLabel,
+            orderKey: page.index * 100,
+          });
+        } else {
+          let partIdx = 0;
+          for (let pos = 0; pos < body.length; pos += CHUNK_STEP) {
+            const slice = body.slice(pos, Math.min(body.length, pos + CHUNK_SIZE)).trim();
+            if (slice.length >= 40) {
+              rawSegments.push({
+                text: slice,
+                pageLabel: page.pageLabel,
+                orderKey: page.index * 100 + partIdx,
+              });
+              partIdx += 1;
+            }
+            if (pos + CHUNK_SIZE >= body.length) break;
+          }
+        }
+      }
+    } else if (cleanBody.length <= CHUNK_SIZE + 300) {
+      rawSegments.push({ text: cleanBody, pageLabel: '', orderKey: 0 });
+    } else {
+      let partIdx = 0;
+      for (let pos = 0; pos < cleanBody.length; pos += CHUNK_STEP) {
+        const slice = cleanBody
+          .slice(pos, Math.min(cleanBody.length, pos + CHUNK_SIZE))
+          .trim();
+        if (slice.length >= 40) {
+          rawSegments.push({ text: slice, pageLabel: '', orderKey: partIdx });
+          partIdx += 1;
+        }
+        if (pos + CHUNK_SIZE >= cleanBody.length) break;
+      }
+    }
+
+    for (const seg of rawSegments) {
+      const normSeg = normalizeSearchText(seg.text);
+      if (!normSeg) continue;
+
+      let distinctHits = 0;
+      let weightedScore = 0;
+
+      for (const kw of keywords) {
+        if (normSeg.includes(kw)) {
+          distinctHits += 1;
+          weightedScore += kw.length >= 6 ? 6 : 4;
+        }
+      }
+
+      if (distinctHits > 0) {
+        // Penalize dot-leader table-of-contents lines
+        const isToc = /\.{3,}\s*\d+/.test(seg.text);
+        const finalScore =
+          (weightedScore + distinctHits * 3) * ministryBonus * (isToc ? 0.35 : 1);
+        allCandidates.push({
+          sourceTitle: src.title,
+          sourceType: src.type,
+          pageLabel: seg.pageLabel,
+          text: seg.text,
+          score: finalScore,
+          distinctHits,
+          sourceIdx: sIdx,
+          orderKey: seg.orderKey,
+        });
+      }
+    }
+  }
+
+  if (allCandidates.length === 0) {
+    const fallback = extractRelevantSourceExcerpts({
+      activeSources: usableSources,
+      userQuery: queryText,
+      maxTotalChars,
+      maxImages: 0,
+      arabicOnlyLabels,
+    });
+    const capped = trimCleanLines(fallback.excerptsText, maxTotalChars);
+    return {
+      excerptsText: capped,
+      matchedCount: capped ? Math.max(1, fallback.matchedCount) : 0,
+    };
+  }
+
+  allCandidates.sort((a, b) => b.score - a.score || b.distinctHits - a.distinctHits);
+
+  const selected: ScoredChunk[] = [];
+  let usedChars = 0;
+  const maxChunks = 6;
+
+  for (const cand of allCandidates) {
+    if (selected.length >= maxChunks) break;
+    // Avoid picking near-duplicate overlapping slices from the same spot
+    const isNearDuplicate = selected.some(
+      (s) =>
+        s.sourceIdx === cand.sourceIdx &&
+        Math.abs(s.orderKey - cand.orderKey) <= 1 &&
+        s.pageLabel === cand.pageLabel
+    );
+    if (isNearDuplicate) continue;
+
+    const sourceKindLabel =
+      cand.sourceType === 'ministry_book'
+        ? 'كتاب الوزارة'
+        : cand.sourceType === 'summary_sheet'
+          ? 'ملزمة'
+          : 'مصدر منهج';
+    const header = cand.pageLabel
+      ? `[${cand.sourceTitle} (${sourceKindLabel}) · ${cand.pageLabel}]`
+      : `[${cand.sourceTitle} (${sourceKindLabel})]`;
+    const remaining = maxTotalChars - usedChars - header.length - 6;
+    if (remaining < 160) break;
+
+    const body = trimCleanLines(cand.text, Math.min(900, remaining));
+    if (!body) continue;
+
+    selected.push({ ...cand, text: `${header}\n${body}` });
+    usedChars += header.length + body.length + 4;
+  }
+
+  // Restore natural reading order per source
+  selected.sort((a, b) => a.sourceIdx - b.sourceIdx || a.orderKey - b.orderKey);
+
+  const combined = trimCleanLines(
+    selected.map((s) => s.text).join('\n\n'),
+    maxTotalChars
+  );
+
+  return {
+    excerptsText: combined,
+    matchedCount: selected.length,
+  };
+}
+
+function toAsciiDigitsLocal(input: string): string {
+  return (input || '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+export function inferExpectedQuestionCount(
+  extractedText: string,
+  explicitCount?: number
+): number | undefined {
+  if (typeof explicitCount === 'number' && Number.isFinite(explicitCount) && explicitCount > 0) {
+    return Math.floor(explicitCount);
+  }
+  const clean = toAsciiDigitsLocal(extractedText || '');
+  if (!clean.trim()) return undefined;
+
+  const foundNumbers = new Set<number>();
+  const patterns = [
+    /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*\*)?\s*(?:السؤال|سؤال|س)\s*[:#-]?\s*(\d{1,2})\b/gm,
+    /(?:^|\n)\s*(?:\*\*)?\s*(\d{1,2})\s*[.)\-–—]\s+\S/gm,
+  ];
+  for (const regex of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(clean)) !== null) {
+      const n = Number.parseInt(match[1], 10);
+      if (Number.isFinite(n) && n >= 1 && n <= 40) {
+        foundNumbers.add(n);
+      }
+    }
+  }
+  return foundNumbers.size > 1 ? foundNumbers.size : undefined;
+}
+
+export interface SnapSolveCompletenessCheck {
+  isComplete: boolean;
+  reasons: string[];
+  coveredQuestionCount: number;
+  expectedQuestionCount: number;
+  missingQuestionNumbers: number[];
+}
+
+export function verifySnapSolveCompleteness(params: {
+  text: string;
+  expectedQuestionCount?: number;
+  finishReason?: string;
+}): SnapSolveCompletenessCheck {
+  const raw = (params.text || '').trim();
+  const expected =
+    typeof params.expectedQuestionCount === 'number' &&
+    Number.isFinite(params.expectedQuestionCount) &&
+    params.expectedQuestionCount > 0
+      ? Math.floor(params.expectedQuestionCount)
+      : 1;
+  const reasons: string[] = [];
+
+  if (!raw) {
+    return {
+      isComplete: false,
+      reasons: ['empty_response'],
+      coveredQuestionCount: 0,
+      expectedQuestionCount: expected,
+      missingQuestionNumbers:
+        expected > 1 ? Array.from({ length: expected }, (_, i) => i + 1) : [],
+    };
+  }
+
+  const normalizedReason = (params.finishReason || '').trim().toLowerCase();
+  if (normalizedReason === 'length' || normalizedReason === 'max_tokens') {
+    reasons.push('max_tokens');
+  }
+
+  // Check unclosed markdown code fence or unclosed display LaTeX block
+  const fenceMatches = raw.match(/```/g);
+  if (fenceMatches && fenceMatches.length % 2 === 1) {
+    reasons.push('unclosed_code_fence');
+  }
+  const displayMathMatches = raw.match(/\$\$/g);
+  if (displayMathMatches && displayMathMatches.length % 2 === 1) {
+    reasons.push('unclosed_math_block');
+  }
+
+  // Check abrupt mid-sentence cutoff (ending on dangling colon, comma, open paren, math op, or Arabic connector)
+  if (raw.length >= 60) {
+    const tail = raw.slice(-40).trim();
+    const endsWithDanglingPunctuation = /[:،,(\[«=+\-×÷/\\]$/.test(tail);
+    const endsWithDanglingWord =
+      /(?:^|\s)(?:و|أو|او|في|من|إلى|الى|على|علي|عن|أن|ان|لأن|لان|حيث|مثل|بسبب|نتيجة|وهو|وهي|التي|الذي|بين|عند|فإن|فان|إذن|اذن|وبالتالي|لذلك|كما|ثم|بعد|قبل)$/u.test(
+        tail
+      );
+    if (endsWithDanglingPunctuation || endsWithDanglingWord) {
+      reasons.push('mid_sentence_cutoff');
+    }
+  }
+
+  // Verify coverage of ALL extracted questions when expected > 1
+  let coveredQuestionCount = 1;
+  const missingQuestionNumbers: number[] = [];
+
+  if (expected > 1) {
+    const asciiText = toAsciiDigitsLocal(raw);
+    const answeredNumbers = new Set<number>();
+
+    const headingRegex =
+      /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?\s*(?:السؤال|سؤال|المسألة|مسألة|س)\s*(?:رقم\s*)?[:#-]?\s*(\d{1,2})\b/gm;
+    let m: RegExpExecArray | null;
+    while ((m = headingRegex.exec(asciiText)) !== null) {
+      const n = Number.parseInt(m[1], 10);
+      if (n >= 1 && n <= expected) answeredNumbers.add(n);
+    }
+
+    if (answeredNumbers.size < expected) {
+      const numberedItemRegex = /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?\s*(\d{1,2})\s*[.)\-–—:]\s+\S/gm;
+      while ((m = numberedItemRegex.exec(asciiText)) !== null) {
+        const n = Number.parseInt(m[1], 10);
+        if (n >= 1 && n <= expected) answeredNumbers.add(n);
+      }
+    }
+
+    const arabicOrdinals: Array<[RegExp, number]> = [
+      [/السؤال\s+(?:الأول|الاول)/, 1],
+      [/السؤال\s+الثاني/, 2],
+      [/السؤال\s+الثالث/, 3],
+      [/السؤال\s+الرابع/, 4],
+      [/السؤال\s+الخامس/, 5],
+      [/السؤال\s+السادس/, 6],
+      [/السؤال\s+السابع/, 7],
+      [/السؤال\s+الثامن/, 8],
+    ];
+    for (const [re, idx] of arabicOrdinals) {
+      if (idx <= expected && re.test(raw)) {
+        answeredNumbers.add(idx);
+      }
+    }
+
+    coveredQuestionCount = answeredNumbers.size;
+    for (let q = 1; q <= expected; q += 1) {
+      if (!answeredNumbers.has(q)) {
+        missingQuestionNumbers.push(q);
+      }
+    }
+
+    if (missingQuestionNumbers.length > 0) {
+      reasons.push('missing_questions');
+    }
+  }
+
+  return {
+    isComplete: reasons.length === 0,
+    reasons,
+    coveredQuestionCount,
+    expectedQuestionCount: expected,
+    missingQuestionNumbers,
+  };
+}
+
 export function buildSnapSolveSystemPrompt(params: {
   basePersona: string;
   subjectId: SubjectId;
@@ -335,11 +805,10 @@ export function buildSnapSolveSystemPrompt(params: {
     ? sanitizePersonaForStrictArabic(basePersona)
     : (basePersona || '').trim();
 
-  const lookup = extractRelevantSourceExcerpts({
+  const lookup = extractSnapSolveCurriculumChunks({
     activeSources,
-    userQuery: userQuestion,
-    maxTotalChars: 14000,
-    maxImages: 2,
+    queryText: userQuestion,
+    maxTotalChars: SNAP_CURRICULUM_EXCERPTS_MAX_CHARS,
     arabicOnlyLabels: strictArabic,
   });
 
@@ -356,9 +825,17 @@ export function buildSnapSolveSystemPrompt(params: {
   }
 
   sections.push(
-    strictArabic
-      ? `أنت معلم مصري خبير في حل مسائل وأسئلة مادة (${subjectNameAr}) للصف الأول الثانوي (نظام البكالوريا المصرية) انطلاقاً من الصور أو النص أو الصوت المرسل من الطالب.`
-      : `أنت معلم مصري خبير في حل مسائل وأسئلة مادة (${subjectNameAr}) للصف الأول الثانوي (نظام البكالوريا المصرية) انطلاقاً من الصور أو النص أو الصوت المرسل من الطالب.`
+    `أنت معلم مصري خبير في حل مسائل وأسئلة مادة (${subjectNameAr}) للصف الأول الثانوي (نظام البكالوريا المصرية) انطلاقاً من الصور أو النص أو الصوت المرسل من الطالب.`
+  );
+
+  // Mandatory Egyptian Ministry of Education curriculum accuracy & careful question-wording verification
+  sections.push(
+    [
+      '### قواعد الدقة المنهجية ومراجعة صياغة السؤال (إلزامي):',
+      `- ${SNAP_MINISTRY_CURRICULUM_RULE}`,
+      `- ${SNAP_QUESTION_WORDING_VERIFICATION_RULE}`,
+      '- تأكد من استكمال الإجابة حتى نهايتها بالكامل دون بتر أي جملة أو خطوة أو سؤال.',
+    ].join('\n')
   );
 
   if (englishStem) {
@@ -367,32 +844,47 @@ export function buildSnapSolveSystemPrompt(params: {
     );
   }
 
-  if (solveMode === 'detailed') {
+  if (solveMode === 'steps') {
     sections.push(
       [
-        '### وضع الحل المختار: الحل الكامل بالتفصيل',
-        '- اقرأ نص السؤال أو النص المستخرج من الصورة بدقة تامة أولاً، ولو فيها معطيات أو رسم أو معادلة لخص المعطيات بوضوح.',
-        '- اشرح الحل كاملاً خطوة بخطوة بالترتيب المنطقي مع ذكر القاعدة أو القانون أو السبب وراء كل خطوة بالعامية المصرية الواضحة.',
-        '- في النهاية اكتب خلاصة واضحة فيها الإجابة النهائية وطريقة سريعة للتحقق من الحل.',
+        '### وضع الحل المختار: حل بالخطوات',
+        '- اقرأ نص السؤال أو المحتوى المستخرج بدقة تامة أولاً.',
+        '- قسّم حل كل مسألة إلى خطوات مرقمة ومتسلسلة وواضحة (`الخطوة 1`، `الخطوة 2`، `الخطوة 3`، ...) بالترتيب المنطقي.',
+        '- في كل خطوة، وضّح القاعدة أو القانون أو المعادلة المستخدمة وسبب تطبيقها بالعامية المصرية الواضحة.',
+        '- اختم الحل بإبراز **الإجابة النهائية** بوضوح تام.',
         strictArabic
           ? '- التزم تماماً باللغة العربية الخالصة وصفر كلمات إنجليزية أو حروف لاتينية في أي خطوة أو عنوان.'
           : '- استخدم تنسيق المعادلات الرياضية الواضح ($...$ أو $$...$$) عند وجود معادلات أو كسور.',
       ].join('\n')
     );
+  } else if (solveMode === 'fast') {
+    sections.push(
+      [
+        '### وضع الحل المختار: حل بسرعه',
+        '- قدّم **الإجابة النهائية المباشرة فقط** في سطور قليلة جداً ومختصرة بأقصى سرعة ووضوح.',
+        '- في أسئلة الاختيار من متعدد، قارن الاختيارات الأربعة ذهنياً بدقة ثم اكتب الاختيار الصحيح مباشرة مع تعليل مختصر جداً في سطر إلى سطرين بحد أقصى.',
+        '- **ممنوع تماماً** كتابة اشتقاقات طويلة أو خطوات مطولة أو مقدمات وخواتيم غير ضرورية.',
+        strictArabic
+          ? '- التزم تماماً باللغة العربية الخالصة وصفر كلمات إنجليزية أو حروف لاتينية.'
+          : '- اكتب النتيجة النهائية أو المعادلة المختصرة بصيغة واضحة ($...$) دون أي إطالة.',
+      ].join('\n')
+    );
   } else {
     sections.push(
       [
-        '### وضع الحل المختار: ساعدني خطوة بخطوة (المعلم السقراطي)',
-        '- **ممنوع تماماً** كشف الحل النهائي أو حل المسألة كاملة في رسالة واحدة!',
-        '- في كل رد، قدّم **تلميحاً واحداً فقط (1) مركّزاً** بالعامية المصرية يوجّه الطالب للخطوة التالية مباشرة، ثم اسأله سؤالاً قصيراً يشجعه يجرّب يحل الخطوة دي بنفسه.',
-        '- لو الطالب بعت إجابة صح أو محاولة قريبة في المتابعة، شجّعه وصحّح أي غلطة بسيطة، ثم قدّم التلميح الواحد للخطوة اللي بعدها فقط.',
-        '- لو الطالب قالك «مش عارف» أو طلب توضيح، بسّط نفس الخطوة أكتر بمثال صغير من غير ما تحرق باقي الحل، لحد ما توصلوا للنتيجة النهائية سوا.',
+        '### وضع الحل المختار: حل نموذجي (إجابة نموذجية كاملة)',
+        '- قدّم **إجابة نموذجية كاملة** بمستوى الدرجة النهائية في الامتحان، متكاملة ومرتبة مهما كان السؤال طويلاً أو متعدد الأجزاء أو معقداً.',
+        '- نظّم الحل النموذجي ليشمل جميع العناصر التالية بوضوح:',
+        '  1) **المعطيات**: تلخيص جميع المعطيات والشروط والمطلوب بدقة.',
+        '  2) **القوانين المستخدمة**: ذكر كل قانون أو قاعدة أو نظرية مستخدمة مع شروط تطبيقها.',
+        '  3) **الخطوات والاشتقاق الكامل**: عرض جميع الخطوات والتعويضات والتحويلات كاملة بالتفصيل المنطقي دون قفز أو اختصار.',
+        '  4) **الحالات الخاصة والتنبيهات**: توضيح أي حالات شاذة أو شروط حدودية أو أخطاء شائعة يجب الانتباه لها.',
+        '  5) **الإجابة النهائية والتحقق من الحل**: إبراز النتيجة النهائية بدقة مع خطوة تحقق واضحة للتأكد من صحة الحل.',
+        '- **ممنوع تماماً** الاختصار المخل أو بتر الإجابة أو حذف أي جزئية من السؤال مهما طال الحل.',
         strictArabic
-          ? '- التزم تماماً باللغة العربية الخالصة وصفر كلمات إنجليزية أو حروف لاتينية.'
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n')
+          ? '- التزم تماماً باللغة العربية الخالصة وصفر كلمات إنجليزية أو حروف لاتينية في أي قسم أو عنوان.'
+          : '- استخدم تنسيق المعادلات الرياضية الدقيقة ($...$ أو $$...$$) والمصطلحات العلمية الإنجليزية كما هي في المنهج.',
+      ].join('\n')
     );
   }
 
@@ -405,21 +897,31 @@ export function buildSnapSolveSystemPrompt(params: {
       typeof detectedQuestionCount === 'number' && detectedQuestionCount > 1
         ? ` (تم رصد ${detectedQuestionCount} أسئلة في الصفحة/الصور)`
         : '';
-    if (solveMode === 'detailed') {
+    if (solveMode === 'fast') {
       sections.push(
         [
           `### تعليمات وضع (اسئلة / صفحة)${countLabel}:`,
-          '- يجب حل **جميع الأسئلة** الموجودة في النص المستخرج بالكامل دون اختصار أو تجاهل أو دمج أي سؤال.',
+          '- أجب عن **جميع الأسئلة** في الصفحة/الملف بالكامل دون تجاهل أي سؤال، وبصيغة سريعة ومختصرة جداً.',
+          '- نسّق الإجابة سؤالاً بسؤال باستخدام العناوين المرقمة بالضبط: `### السؤال 1` ثم الإجابة النهائية المختصرة (مع تعليل سطر إلى سطرين بحد أقصى)، يليه `### السؤال 2` وهكذا حتى آخر سؤال.',
+        ].join('\n')
+      );
+    } else if (solveMode === 'model_answer') {
+      sections.push(
+        [
+          `### تعليمات وضع (اسئلة / صفحة)${countLabel}:`,
+          '- يجب تقديم **إجابة نموذجية كاملة** لـ **جميع الأسئلة** الموجودة في النص المستخرج دون أي اختصار أو بتر أو دمج لأي سؤال.',
           '- نسّق الإجابة بوضوح شديد سؤالاً بسؤال باستخدام العناوين المرقمة التالية بالضبط:',
-          '  `### السؤال 1` ثم الحل المفصل والإجابة النهائية، يليه `### السؤال 2` ثم الحل المفصل والإجابة النهائية، وهكذا حتى آخر سؤال في الصفحة.',
-          '- احرص على أن يكون شرح كل سؤال مرتباً ومكتملاً دون بتر أي خطوة.',
+          '  `### السؤال 1` ثم المعطيات والقوانين والخطوات الكاملة والتحقق والإجابة النهائية، يليه `### السؤال 2` وهكذا حتى آخر سؤال في الصفحة.',
         ].join('\n')
       );
     } else {
       sections.push(
         [
           `### تعليمات وضع (اسئلة / صفحة)${countLabel}:`,
-          '- رتّب التوجيه سؤالاً بسؤال بدءاً من `### السؤال 1` بتلميح واحد مركّز، ولا تنتقل إلى `### السؤال 2` إلا بعد ما يشارك الطالب إجابته أو يطلب الانتقال للسؤال التالي.',
+          '- يجب حل **جميع الأسئلة** الموجودة في النص المستخرج بالكامل دون اختصار أو تجاهل أو دمج أي سؤال.',
+          '- نسّق الإجابة بوضوح شديد سؤالاً بسؤال باستخدام العناوين المرقمة التالية بالضبط:',
+          '  `### السؤال 1` ثم الحل مرتباً (`الخطوة 1`، `الخطوة 2`، ...) حتى الإجابة النهائية، يليه `### السؤال 2` وهكذا حتى آخر سؤال في الصفحة.',
+          '- احرص على أن يكون شرح كل سؤال مرتباً ومكتملاً دون بتر أي خطوة.',
         ].join('\n')
       );
     }
@@ -431,8 +933,8 @@ export function buildSnapSolveSystemPrompt(params: {
       : lookup.excerptsText;
     sections.push(
       [
-        '### مقتطفات ذات صلة من مصادر المنهج النشطة للطالب:',
-        'اعتمد على القواعد والتعريفات والمنهجية الواردة في المصادر التالية إن كانت مرتبطة بالسؤال:',
+        '### مقتطفات مرجعية مطابقة من مصادر المنهج النشطة للطالب:',
+        `(${SNAP_MINISTRY_CURRICULUM_RULE})`,
         cleanExcerpts,
       ].join('\n')
     );

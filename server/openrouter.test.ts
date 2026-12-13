@@ -13,6 +13,7 @@ import {
   OPENROUTER_DEFAULT_TOP_P,
   OPENROUTER_ENDPOINT,
   OPENROUTER_PROVIDER_ORDER,
+  OPENROUTER_SNAP_SOLVE_MODELS,
   OPENROUTER_VERIFIED_FREE_MODELS,
   OpenRouterError,
   SCRAPE_WEBPAGE_TOOL_DEFINITION,
@@ -23,6 +24,7 @@ import {
   callOpenRouterChat,
   extractOpenRouterText,
   extractOpenRouterToolCalls,
+  isLikelyTruncatedOrIncompleteAnswer,
   sanitizeOpenRouterFreeModel,
   testOpenRouterConnection,
   validateChatMessages,
@@ -91,7 +93,14 @@ test('buildOpenRouterPayload enforces verified :free models, max_tokens 4096 cap
     maxTokens: 16000,
   });
   assert.equal(rejectedPaidPayload.model, 'openrouter/free');
-  assert.equal(rejectedPaidPayload.max_tokens, 4096);
+  assert.equal(rejectedPaidPayload.max_tokens, 8192);
+
+  // Explicit 8192 maxTokens (used by "حل نموذجي") is preserved without truncation
+  const modelAnswerPayload = buildOpenRouterPayload({
+    messages: [{ role: 'user', content: 'حل نموذجي مفصل' }],
+    maxTokens: 8192,
+  });
+  assert.equal(modelAnswerPayload.max_tokens, 8192);
   assert.deepEqual(rejectedPaidPayload.models, [
     'openrouter/free',
     'google/gemma-3-27b-it:free',
@@ -873,3 +882,138 @@ test('callOpenRouterChat treats HTTP 402 as retryable across :free models and fa
   assert.equal(resMistral.model, 'mistral-small-latest');
   assert.equal(resMistral.text, 'رد مباشر من Mistral البديل');
 });
+
+test('callOpenRouterChat with preferHighReasoning prioritizes Gemini Direct (gemini-3.5-flash-lite), avoids weak openrouter/free, and falls back to Gemini if OpenRouter truncates', async () => {
+  assert.deepEqual(
+    [...OPENROUTER_SNAP_SOLVE_MODELS],
+    [
+      'meta-llama/llama-3.3-70b-instruct:free',
+      'google/gemma-3-27b-it:free',
+      'qwen/qwen3-235b-a22b:free',
+    ]
+  );
+
+  // 1) When geminiApiKey is set and default model ('openrouter/free') is passed, preferHighReasoning calls Gemini Direct first
+  const calls1: string[] = [];
+  const resDirectFirst = await callOpenRouterChat({
+    apiKey: 'or-key',
+    geminiApiKey: 'gem-key',
+    model: 'openrouter/free',
+    preferHighReasoning: true,
+    expectedQuestionCount: 2,
+    maxTokens: 4096,
+    enableWebsiteControl: false,
+    messages: [
+      { role: 'system', content: '### وضع الحل المختار: حل بالخطوات' },
+      { role: 'user', content: 'حل السؤال 1 والسؤال 2' },
+    ],
+    fetchFn: (async (url: string | URL | Request) => {
+      const u = String(url);
+      calls1.push(u);
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: '### السؤال 1\nالخطوة 1: الحل هو 4.\n\n### السؤال 2\nالخطوة 1: الحل هو 9.',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch,
+  });
+
+  assert.equal(calls1.length, 1);
+  assert.ok(calls1[0].includes('models/gemini-3.5-flash-lite:generateContent'));
+  assert.equal(resDirectFirst.model, 'gemini-3.5-flash-lite');
+  assert.equal(resDirectFirst.truncated, false);
+
+  // 2) When OpenRouter runs first (explicit strong model) and returns a truncated / missing-question response,
+  // it skips weak openrouter/free and automatically falls back to Gemini Direct (gemini-3.5-flash-lite)
+  const attemptedOrModels: string[] = [];
+  let hitGeminiFallback = false;
+  const resFallbackAfterTruncation = await callOpenRouterChat({
+    apiKey: 'or-key',
+    geminiApiKey: 'gem-key',
+    model: 'meta-llama/llama-3.3-70b-instruct:free',
+    preferHighReasoning: true,
+    expectedQuestionCount: 2,
+    maxTokens: 4096,
+    enableWebsiteControl: false,
+    messages: [
+      { role: 'system', content: '### وضع الحل المختار: حل بالخطوات' },
+      { role: 'user', content: 'حل السؤال 1 والسؤال 2' },
+    ],
+    fetchFn: (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('openrouter.ai')) {
+        const body = JSON.parse(String(init?.body || '{}')) as { model: string; messages: Array<{ content: string }> };
+        attemptedOrModels.push(body.model);
+        // Verify SnapSolve prompts do NOT get bloated with diagram JSON rules
+        assert.equal(String(body.messages[0].content).includes('1–2 مخطط تفصيلي على الأقل'), false);
+        return new Response(
+          JSON.stringify({
+            model: body.model,
+            choices: [
+              {
+                finish_reason: 'length',
+                message: {
+                  content: '### السؤال 1\nالإجابة الأولى هي كذا لأن السبب يرجع إلى',
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      hitGeminiFallback = true;
+      assert.ok(u.includes('models/gemini-3.5-flash-lite:generateContent'));
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: '### السؤال 1\nالإجابة الكاملة للسؤال الأول.\n\n### السؤال 2\nالإجابة الكاملة للسؤال الثاني.',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch,
+  });
+
+  assert.equal(attemptedOrModels.includes('openrouter/free'), false);
+  assert.deepEqual(attemptedOrModels, [
+    'meta-llama/llama-3.3-70b-instruct:free',
+    'google/gemma-3-27b-it:free',
+    'qwen/qwen3-235b-a22b:free',
+  ]);
+  assert.equal(hitGeminiFallback, true);
+  assert.equal(resFallbackAfterTruncation.model, 'gemini-3.5-flash-lite');
+  assert.equal(resFallbackAfterTruncation.truncated, false);
+  assert.ok(resFallbackAfterTruncation.text.includes('السؤال 2'));
+
+  // Direct unit check on truncation helper
+  assert.equal(
+    isLikelyTruncatedOrIncompleteAnswer({
+      text: '### السؤال 1\nالحل هو 5.',
+      finishReason: 'stop',
+      expectedQuestionCount: 2,
+    }).incomplete,
+    true
+  );
+});
+

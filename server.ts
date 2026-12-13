@@ -238,6 +238,8 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         maxTokens?: unknown;
         jsonMode?: unknown;
         enableWebsiteControl?: unknown;
+        preferHighReasoning?: unknown;
+        expectedQuestionCount?: unknown;
         mistralApiKey?: unknown;
       };
 
@@ -251,6 +253,13 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       const jsonMode = body.jsonMode === true;
       const enableWebsiteControl =
         body.enableWebsiteControl !== false && !jsonMode;
+      const preferHighReasoning = body.preferHighReasoning === true;
+      const expectedQuestionCount =
+        typeof body.expectedQuestionCount === 'number' &&
+        Number.isFinite(body.expectedQuestionCount) &&
+        body.expectedQuestionCount > 0
+          ? Math.floor(body.expectedQuestionCount)
+          : undefined;
 
       const result = await callOpenRouterChat({
         apiKey: resolveApiKey(),
@@ -263,6 +272,8 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         maxTokens,
         jsonMode,
         enableWebsiteControl,
+        preferHighReasoning,
+        expectedQuestionCount,
         appUrl: resolveRequestAppUrl(req),
       });
 
@@ -270,6 +281,8 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         text: result.text,
         model: result.model,
         provider: result.provider,
+        finishReason: result.finishReason,
+        truncated: result.truncated === true,
         toolCalls: result.toolCalls,
         tool_calls: result.tool_calls,
       });

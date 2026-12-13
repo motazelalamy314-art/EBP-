@@ -34,6 +34,7 @@ import {
   SINGLE_QUESTION_CONFLICT_WARNING,
   SNAP_QUESTION_SCOPE_META,
   SNAP_SOLVE_MODE_META,
+  SNAP_SOLVE_MODE_ORDER,
   canSubmitSnapSolve,
   detectSnapFileKind,
   formatSnapFileSize,
@@ -107,7 +108,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
   const [selectedSubjectId, setSelectedSubjectId] = useState<SubjectId>(
     state.subjects[3]?.id || state.subjects[0]?.id || 'math'
   );
-  const [solveMode, setSolveMode] = useState<SnapSolveMode>('detailed');
+  const [solveMode, setSolveMode] = useState<SnapSolveMode>('steps');
   const [questionScope, setQuestionScope] = useState<SnapQuestionScope>('single');
   const [settingsCollapsed, setSettingsCollapsed] = useState<boolean>(() => {
     try {
@@ -673,6 +674,8 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         content: result.text,
         solveMode,
         questionScope,
+        isIncomplete: result.isIncomplete,
+        missingQuestionNumbers: result.missingQuestionNumbers,
         createdAt: new Date().toISOString(),
       };
       setConversation([...historyToSend, modelMsg]);
@@ -786,18 +789,28 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     const cleanQuestion = questionText.trim();
     const isDocumentSubmission = Boolean(uploadedDocument);
     const defaultUserPrompt = isDocumentSubmission
-      ? solveMode === 'socratic'
-        ? 'ساعدني أحل الأسئلة الموجودة في الملف المرفق خطوة بخطوة'
-        : questionScope === 'multi'
-          ? 'حل جميع الأسئلة الموجودة في الملف المرفق بالتفصيل سؤالاً بسؤال'
-          : 'حل الأسئلة الموجودة في الملف المرفق بالتفصيل'
-      : solveMode === 'socratic'
+      ? solveMode === 'fast'
         ? questionScope === 'multi'
-          ? 'ساعدني أحل الأسئلة اللي في الصور خطوة بخطوة'
-          : 'ساعدني أحل المسألة اللي في الصورة خطوة بخطوة'
-        : questionScope === 'multi'
-          ? 'حل جميع الأسئلة اللي في الصور بالتفصيل سؤالاً بسؤال'
-          : 'حل المسألة اللي في الصورة بالتفصيل';
+          ? 'اعطني الإجابات النهائية المختصرة فقط لجميع الأسئلة الموجودة في الملف المرفق'
+          : 'اعطني الإجابة النهائية المختصرة مباشرة للسؤال الموجود في الملف المرفق'
+        : solveMode === 'model_answer'
+          ? questionScope === 'multi'
+            ? 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل لكل الأسئلة الموجودة في الملف المرفق'
+            : 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل للسؤال الموجود في الملف المرفق'
+          : questionScope === 'multi'
+            ? 'حل جميع الأسئلة الموجودة في الملف المرفق خطوة بخطوة بشكل واضح ومرتب'
+            : 'حل المسألة الموجودة في الملف المرفق خطوة بخطوة حتى الوصول للنتيجة النهائية'
+      : solveMode === 'fast'
+        ? questionScope === 'multi'
+          ? 'اعطني الإجابات النهائية المختصرة فقط لكل الأسئلة اللي في الصور'
+          : 'اعطني الإجابة النهائية المختصرة مباشرة للمسألة اللي في الصورة'
+        : solveMode === 'model_answer'
+          ? questionScope === 'multi'
+            ? 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل لكل الأسئلة اللي في الصور'
+            : 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل للمسألة اللي في الصورة'
+          : questionScope === 'multi'
+            ? 'حل جميع الأسئلة اللي في الصور خطوة بخطوة بشكل واضح ومرتب'
+            : 'حل المسألة اللي في الصورة خطوة بخطوة حتى الوصول للنتيجة النهائية';
 
     const userMsg: SnapSolveMessage = {
       id: `snap_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -886,9 +899,11 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
   };
 
   const quickFollowUps =
-    solveMode === 'socratic'
-      ? ['وضّحلي التلميح ده أكتر', 'اديني التلميح اللي بعده', 'ليه عملنا الخطوة دي؟']
-      : ['ليه عملنا الخطوة دي؟', 'اتأكدلي من الناتج بطريقة تانية', 'اديني مثال شبهها'];
+    solveMode === 'fast'
+      ? ['اشرحلي خطوات الحل بالتفصيل', 'ليه اخترنا الإجابة دي؟', 'اديني مثال شبهها']
+      : solveMode === 'model_answer'
+        ? ['لخصلي الإجابة النموذجية في نقاط سريعة', 'إيه الأخطاء الشائعة في السؤال ده؟', 'اديني سؤال امتحان شبهه']
+        : ['ليه عملنا الخطوة دي؟', 'اتأكدلي من الناتج بطريقة تانية', 'اديني مثال شبهها'];
 
   const canSubmit =
     !isStudyLocked &&
@@ -935,7 +950,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
             حل المسائل بالصورة والصوت
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            ارفع صورة الواجب أو ملف أسئلة (<span dir="ltr" className="font-mono font-semibold">PDF, DOCX, TXT</span>) أو الصق لقطة شاشة بـ <span dir="ltr" className="font-mono font-semibold">Ctrl+V</span> أو اسأل بصوتك، واختار بين الحل المفصل أو التلميح خطوة بخطوة.
+            ارفع صورة الواجب أو ملف أسئلة (<span dir="ltr" className="font-mono font-semibold">PDF, DOCX, TXT</span>) أو الصق لقطة شاشة بـ <span dir="ltr" className="font-mono font-semibold">Ctrl+V</span> أو اسأل بصوتك، واختار بين الحل بالخطوات أو الحل السريع أو الحل النموذجي الكامل.
           </p>
         </div>
 
@@ -1070,9 +1085,9 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                       <div
                         role="radiogroup"
                         aria-label="أسلوب الحل"
-                        className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70"
+                        className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70"
                       >
-                        {(['detailed', 'socratic'] as SnapSolveMode[]).map((modeKey) => {
+                        {SNAP_SOLVE_MODE_ORDER.map((modeKey) => {
                           const active = solveMode === modeKey;
                           return (
                             <button
@@ -1081,7 +1096,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                               role="radio"
                               aria-checked={active}
                               onClick={() => setSolveMode(modeKey)}
-                              className={`px-3 py-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap text-center ${
+                              className={`px-2 py-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap text-center ${
                                 active
                                   ? 'bg-indigo-600 text-white shadow-xs'
                                   : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
@@ -1092,7 +1107,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                           );
                         })}
                       </div>
-                      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                         {SNAP_SOLVE_MODE_META[solveMode].shortDesc}
                       </p>
                     </div>
@@ -1648,13 +1663,13 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     type="button"
                     onClick={() => {
                       setSelectedSubjectId('philosophy');
-                      setSolveMode('socratic');
+                      setSolveMode('model_answer');
                       setQuestionText('فرّق لي بين التفكير الفلسفي والتفكير العلمي بمثال واضح');
                     }}
                     className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 hover:border-indigo-500/50 text-xs text-slate-700 dark:text-slate-300 transition-colors text-right"
                   >
                     <span className="block font-bold text-slate-900 dark:text-white mb-0.5">
-                      مثال فلسفة (تلميح)
+                      مثال فلسفة (حل نموذجي)
                     </span>
                     <span className="text-slate-500 dark:text-slate-400">
                       التفكير الفلسفي والعلمي بدون إنجليزي
@@ -1755,9 +1770,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     >
                       <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-800">
                         <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                          {(msg.solveMode ?? solveMode) === 'socratic'
-                            ? 'تلميح المدرس'
-                            : 'الشرح والحل'}
+                          {SNAP_SOLVE_MODE_META[msg.solveMode ?? solveMode]?.badgeLabel ?? 'حل بالخطوات'}
                         </span>
                         <button
                           type="button"
@@ -1782,6 +1795,32 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                         content={msg.content}
                         sources={subjectActiveSources}
                       />
+                      {msg.isIncomplete && (
+                        <div className="pt-2 border-t border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            {Array.isArray(msg.missingQuestionNumbers) &&
+                            msg.missingQuestionNumbers.length > 0
+                              ? `قد تكون بعض الأسئلة لم تكتمل بعد (${msg.missingQuestionNumbers.join('، ')}).`
+                              : 'يبدو أن الإجابة لم تكتمل بالكامل.'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isLoading || isStudyLocked}
+                            onClick={() =>
+                              handleSendFollowUp(
+                                Array.isArray(msg.missingQuestionNumbers) &&
+                                  msg.missingQuestionNumbers.length > 0
+                                  ? `أكمل حل الأسئلة المتبقية (${msg.missingQuestionNumbers.join('، ')}) بدون تكرار الأسئلة المحلولة.`
+                                  : 'أكمل باقي الحل من حيث توقفت حتى الإجابة النهائية.'
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-900 dark:text-amber-100 font-bold transition-colors whitespace-nowrap disabled:opacity-50"
+                          >
+                            أكمل باقي الحل
+                          </button>
+                        </div>
+                      )}
                     </article>
                   );
                 })}
@@ -1792,7 +1831,11 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     <span>
                       {loadingStage === 'extracting'
                         ? 'جاري استخراج النص والمعادلات وعدّ الأسئلة من الصورة...'
-                        : 'المدرس بيفحص الأسئلة وبيجهزلك الشرح المفصل...'}
+                        : solveMode === 'fast'
+                          ? 'جاري استخراج الإجابة النهائية المختصرة...'
+                          : solveMode === 'model_answer'
+                            ? 'جاري إعداد الإجابة النموذجية الكاملة بجميع القوانين والتفاصيل...'
+                            : 'جاري تحليل المسألة وترتيب خطوات الحل...'}
                     </span>
                   </div>
                 )}
