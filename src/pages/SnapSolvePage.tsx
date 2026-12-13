@@ -703,51 +703,54 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     }
   };
 
-  const handleSubmitInitialSolve = async (e?: React.FormEvent) => {
+  const handleSolve = async (e?: React.FormEvent) => {
     e?.preventDefault();
+
     if (isStudyLocked) {
       notifyBreakStudyBlocked();
-      return;
-    }
-    const imageUrls = uploadedImages.map((img) => img.dataUrl);
-    if (
-      !canSubmitSnapSolve({
-        images: imageUrls,
-        document: uploadedDocument,
-        questionText,
-        isLoading,
-        questionScope,
-        detectedQuestionCount,
-      }) ||
-      isProcessingImage
-    ) {
-      if (isSingleQuestionConflict) {
-        return;
-      }
-      if (
-        uploadedImages.length === 0 &&
-        !uploadedDocument &&
-        !questionText.trim()
-      ) {
-        setErrorMsg('من فضلك أرفق صورة أو ملف أسئلة (PDF / Word / TXT) أو اكتب سؤالك أولاً.');
-      }
+      setErrorMsg(
+        'المذاكرة وحل المسائل متوقفة مؤقتاً أثناء وقت الراحة (بومودورو). استرخِ قليلاً أو أنهِ الاستراحة للمتابعة.'
+      );
       return;
     }
 
+    if (isLoading || isProcessingImage) {
+      return;
+    }
+
+    if (isSingleQuestionConflict) {
+      setErrorMsg(SINGLE_QUESTION_CONFLICT_WARNING);
+      return;
+    }
+
+    const hasInput =
+      uploadedImages.length > 0 ||
+      Boolean(uploadedDocument) ||
+      questionText.trim().length > 0;
+
+    if (!hasInput) {
+      setErrorMsg(
+        'من فضلك أرفق صورة أو ملف أسئلة (PDF / Word / TXT) أو اكتب سؤالك أولاً.'
+      );
+      return;
+    }
+
+    // Immediately show loading feedback & clear any previous error before any async work
     const activeSessionId = solveSessionRef.current + 1;
     solveSessionRef.current = activeSessionId;
-    stopSpeech();
+    setIsLoading(true);
     setErrorMsg('');
     setStatusNotice('');
+    setLoadingStage(effectiveImageUrls.length > 0 ? 'extracting' : 'solving');
+    stopSpeech();
 
-    let extractedContext = '';
-    let resolvedQuestionCount: number | undefined = detectedQuestionCount ?? undefined;
+    try {
+      const imageUrls = uploadedImages.map((img) => img.dataUrl);
+      let extractedContext = '';
+      let resolvedQuestionCount: number | undefined = detectedQuestionCount ?? undefined;
 
-    // Step A: Image extraction & question counting via Gemini Direct (for uploaded images OR scanned PDF pages)
-    if (effectiveImageUrls.length > 0) {
-      setIsLoading(true);
-      setLoadingStage('extracting');
-      try {
+      // Step A: Image extraction & question counting via Gemini Direct (for uploaded images OR scanned PDF pages)
+      if (effectiveImageUrls.length > 0) {
         let extraction: ExtractedSnapQuestionsResult;
         if (cachedExtraction && cachedExtraction.signature === imagesSignature) {
           extraction = cachedExtraction.result;
@@ -757,103 +760,147 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
             subjectNameAr: selectedSubjectName,
             strictArabic: isStrictArabic,
           });
+          if (solveSessionRef.current !== activeSessionId) {
+            return;
+          }
           setCachedExtraction({ signature: imagesSignature, result: extraction });
         }
 
         setDetectedQuestionCount(extraction.questionCount);
         resolvedQuestionCount = extraction.questionCount;
 
-        // Halt BEFORE calling OpenRouter if single-question mode detects > 1 question
+        // Halt BEFORE calling solver if single-question mode detects > 1 question, and surface warning visibly
         if (questionScope === 'single' && extraction.questionCount > 1) {
-          setIsLoading(false);
-          setLoadingStage('idle');
+          setErrorMsg(SINGLE_QUESTION_CONFLICT_WARNING);
           return;
         }
 
         extractedContext = formatExtractedQuestionsForOpenRouter(extraction);
-      } catch (err) {
-        setIsLoading(false);
-        setLoadingStage('idle');
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : 'تعذر استخراج النص والمعادلات من الصورة. تأكد من وضوح الصورة وحاول مرة أخرى.'
-        );
+      } else if (uploadedDocument && uploadedDocument.extractedText.trim()) {
+        // Text-based PDF / DOCX / TXT: feed extracted text directly into Step B
+        extractedContext = uploadedDocument.extractedText.trim();
+      }
+
+      const cleanQuestion = questionText.trim();
+      const isDocumentSubmission = Boolean(uploadedDocument);
+      const defaultUserPrompt = isDocumentSubmission
+        ? solveMode === 'fast'
+          ? questionScope === 'multi'
+            ? 'اعطني الإجابات النهائية المختصرة فقط لجميع الأسئلة الموجودة في الملف المرفق'
+            : 'اعطني الإجابة النهائية المختصرة مباشرة للسؤال الموجود في الملف المرفق'
+          : solveMode === 'model_answer'
+            ? questionScope === 'multi'
+              ? 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل لكل الأسئلة الموجودة في الملف المرفق'
+              : 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل للسؤال الموجود في الملف المرفق'
+            : questionScope === 'multi'
+              ? 'حل جميع الأسئلة الموجودة في الملف المرفق خطوة بخطوة بشكل واضح ومرتب'
+              : 'حل المسألة الموجودة في الملف المرفق خطوة بخطوة حتى الوصول للنتيجة النهائية'
+        : solveMode === 'fast'
+          ? questionScope === 'multi'
+            ? 'اعطني الإجابات النهائية المختصرة فقط لكل الأسئلة اللي في الصور'
+            : 'اعطني الإجابة النهائية المختصرة مباشرة للمسألة اللي في الصورة'
+          : solveMode === 'model_answer'
+            ? questionScope === 'multi'
+              ? 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل لكل الأسئلة اللي في الصور'
+              : 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل للمسألة اللي في الصورة'
+            : questionScope === 'multi'
+              ? 'حل جميع الأسئلة اللي في الصور خطوة بخطوة بشكل واضح ومرتب'
+              : 'حل المسألة اللي في الصورة خطوة بخطوة حتى الوصول للنتيجة النهائية';
+
+      const userMsg: SnapSolveMessage = {
+        id: `snap_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        role: 'user',
+        content: cleanQuestion || defaultUserPrompt,
+        ...(uploadedImages.length > 0
+          ? {
+              imageDataUrl: uploadedImages[0].dataUrl,
+              imageLabel: uploadedImages[0].label || 'صورة المسألة',
+              imageDataUrls: imageUrls,
+              imageLabels: uploadedImages.map((img) => img.label),
+            }
+          : {}),
+        ...(uploadedDocument
+          ? {
+              attachmentSummary: {
+                fileName: uploadedDocument.fileName,
+                kind: uploadedDocument.kind,
+                fileSizeBytes: uploadedDocument.fileSizeBytes,
+                pageCount: uploadedDocument.pageCount,
+                isScannedPdf: uploadedDocument.isScannedPdf,
+              },
+            }
+          : {}),
+        ...(extractedContext ? { extractedContext } : {}),
+        questionScope,
+        createdAt: new Date().toISOString(),
+      };
+
+      if (solveSessionRef.current !== activeSessionId) {
         return;
       }
-    } else if (uploadedDocument && uploadedDocument.extractedText.trim()) {
-      // Text-based PDF / DOCX / TXT: feed extracted text directly into Step B (OpenRouter / Gemini fallback)
-      extractedContext = uploadedDocument.extractedText.trim();
+
+      const nextHistory = [userMsg];
+      setConversation(nextHistory);
+      setLoadingStage('solving');
+
+      // Step B: Solve via backend high-reasoning pipeline
+      const result = await solveHomeworkMultimodal({
+        settings: state.settings,
+        subjectId: selectedSubjectId,
+        subjectNameAr: selectedSubjectName,
+        languageSchoolMode,
+        solveMode,
+        questionScope,
+        detectedQuestionCount: resolvedQuestionCount ?? detectedQuestionCount ?? undefined,
+        activeSources: subjectActiveSources,
+        messages: nextHistory,
+      });
+
+      if (solveSessionRef.current !== activeSessionId) {
+        return;
+      }
+
+      const modelMsg: SnapSolveMessage = {
+        id: `snap_m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        role: 'model',
+        content: result.text,
+        solveMode,
+        questionScope,
+        isIncomplete: result.isIncomplete,
+        missingQuestionNumbers: result.missingQuestionNumbers,
+        createdAt: new Date().toISOString(),
+      };
+      setConversation([...nextHistory, modelMsg]);
+
+      recordUserEvent({
+        type: 'ai_action',
+        label: `حل مسألة (${selectedSubjectName})`,
+        detail: `${SNAP_SOLVE_MODE_META[solveMode].label} · ${SNAP_QUESTION_SCOPE_META[questionScope].label}`,
+        page: 'snap-solve',
+      });
+    } catch (err: unknown) {
+      if (solveSessionRef.current !== activeSessionId) {
+        return;
+      }
+      const message =
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : 'حدث خطأ أثناء إرسال المسألة، حاول مرة أخرى.';
+      setErrorMsg(message);
+    } finally {
+      if (solveSessionRef.current === activeSessionId) {
+        setIsLoading(false);
+        setLoadingStage('idle');
+      }
     }
-
-    const cleanQuestion = questionText.trim();
-    const isDocumentSubmission = Boolean(uploadedDocument);
-    const defaultUserPrompt = isDocumentSubmission
-      ? solveMode === 'fast'
-        ? questionScope === 'multi'
-          ? 'اعطني الإجابات النهائية المختصرة فقط لجميع الأسئلة الموجودة في الملف المرفق'
-          : 'اعطني الإجابة النهائية المختصرة مباشرة للسؤال الموجود في الملف المرفق'
-        : solveMode === 'model_answer'
-          ? questionScope === 'multi'
-            ? 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل لكل الأسئلة الموجودة في الملف المرفق'
-            : 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل للسؤال الموجود في الملف المرفق'
-          : questionScope === 'multi'
-            ? 'حل جميع الأسئلة الموجودة في الملف المرفق خطوة بخطوة بشكل واضح ومرتب'
-            : 'حل المسألة الموجودة في الملف المرفق خطوة بخطوة حتى الوصول للنتيجة النهائية'
-      : solveMode === 'fast'
-        ? questionScope === 'multi'
-          ? 'اعطني الإجابات النهائية المختصرة فقط لكل الأسئلة اللي في الصور'
-          : 'اعطني الإجابة النهائية المختصرة مباشرة للمسألة اللي في الصورة'
-        : solveMode === 'model_answer'
-          ? questionScope === 'multi'
-            ? 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل لكل الأسئلة اللي في الصور'
-            : 'اكتب إجابة نموذجية كاملة وشاملة بجميع القوانين والتفاصيل للمسألة اللي في الصورة'
-          : questionScope === 'multi'
-            ? 'حل جميع الأسئلة اللي في الصور خطوة بخطوة بشكل واضح ومرتب'
-            : 'حل المسألة اللي في الصورة خطوة بخطوة حتى الوصول للنتيجة النهائية';
-
-    const userMsg: SnapSolveMessage = {
-      id: `snap_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      role: 'user',
-      content: cleanQuestion || defaultUserPrompt,
-      ...(uploadedImages.length > 0
-        ? {
-            imageDataUrl: uploadedImages[0].dataUrl,
-            imageLabel: uploadedImages[0].label || 'صورة المسألة',
-            imageDataUrls: imageUrls,
-            imageLabels: uploadedImages.map((img) => img.label),
-          }
-        : {}),
-      ...(uploadedDocument
-        ? {
-            attachmentSummary: {
-              fileName: uploadedDocument.fileName,
-              kind: uploadedDocument.kind,
-              fileSizeBytes: uploadedDocument.fileSizeBytes,
-              pageCount: uploadedDocument.pageCount,
-              isScannedPdf: uploadedDocument.isScannedPdf,
-            },
-          }
-        : {}),
-      ...(extractedContext ? { extractedContext } : {}),
-      questionScope,
-      createdAt: new Date().toISOString(),
-    };
-
-    if (solveSessionRef.current !== activeSessionId) {
-      return;
-    }
-
-    const nextHistory = [userMsg];
-    setConversation(nextHistory);
-
-    // Step B: Detailed explanation via OpenRouter (text-only extracted context, no raw images)
-    await runSolveTurn(nextHistory, resolvedQuestionCount, activeSessionId);
   };
 
   const handleSendFollowUp = async (presetText?: string) => {
     if (isStudyLocked) {
       notifyBreakStudyBlocked();
+      setErrorMsg(
+        'المذاكرة وحل المسائل متوقفة مؤقتاً أثناء وقت الراحة (بومودورو). استرخِ قليلاً أو أنهِ الاستراحة للمتابعة.'
+      );
       return;
     }
     const clean = (presetText ?? followUpDraft).trim();
@@ -905,16 +952,25 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         ? ['لخصلي الإجابة النموذجية في نقاط سريعة', 'إيه الأخطاء الشائعة في السؤال ده؟', 'اديني سؤال امتحان شبهه']
         : ['ليه عملنا الخطوة دي؟', 'اتأكدلي من الناتج بطريقة تانية', 'اديني مثال شبهها'];
 
+  const hasAnySubmittableInput =
+    uploadedImages.length > 0 ||
+    Boolean(uploadedDocument) ||
+    questionText.trim().length > 0;
+
+  // Keep button clickable when Pomodoro break lock is active so clicking surfaces the in-app break warning instead of failing silently
   const canSubmit =
-    !isStudyLocked &&
-    canSubmitSnapSolve({
-      images: uploadedImages.map((img) => img.dataUrl),
-      document: uploadedDocument,
-      questionText,
-      isLoading: isLoading || isProcessingImage,
-      questionScope,
-      detectedQuestionCount,
-    });
+    !isLoading &&
+    !isProcessingImage &&
+    !isSingleQuestionConflict &&
+    (hasAnySubmittableInput ||
+      canSubmitSnapSolve({
+        images: uploadedImages.map((img) => img.dataUrl),
+        document: uploadedDocument,
+        questionText,
+        isLoading: false,
+        questionScope,
+        detectedQuestionCount,
+      }));
 
   const getDocumentBadgeStyle = (kind: SnapDocumentKind) => {
     if (kind === 'pdf') {
@@ -991,7 +1047,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
           aria-label="إدخال المسألة"
           className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-4"
         >
-          <form onSubmit={handleSubmitInitialSolve} className="flex flex-col gap-4 flex-1">
+          <form noValidate onSubmit={handleSolve} className="flex flex-col gap-4 flex-1">
             {/* Collapsible Settings Container (Subject, Solve Mode, Question Scope) */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-3.5 py-2.5 transition-colors">
               <div className="flex items-center justify-between gap-2">
@@ -1481,7 +1537,10 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                   <div className="flex flex-wrap items-center gap-2 pr-6">
                     <button
                       type="button"
-                      onClick={() => setQuestionScope('multi')}
+                      onClick={() => {
+                        setQuestionScope('multi');
+                        setErrorMsg('');
+                      }}
                       className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs transition-colors"
                     >
                       التبديل إلى (اسئلة / صفحة)
@@ -1556,7 +1615,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     <Loader2 className="w-4 h-4 animate-spin" />
                     <span>
                       {loadingStage === 'extracting'
-                        ? 'جاري استخراج الأسئلة من الصورة...'
+                        ? 'جاري استخراج وحل المسائل...'
                         : 'جاري التحليل والحل...'}
                     </span>
                   </>
@@ -1630,7 +1689,17 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
 
           {/* Solution Transcript / Empty Focal Area */}
           <div className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-4 max-h-[530px]">
-            {conversation.length === 0 ? (
+            {errorMsg && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-700 dark:text-rose-200 text-xs sm:text-sm flex items-start gap-2.5"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+                <span className="leading-relaxed font-medium">{errorMsg}</span>
+              </div>
+            )}
+
+            {conversation.length === 0 && !isLoading ? (
               <div className="h-full min-h-[340px] flex flex-col items-center justify-center text-center max-w-md mx-auto py-8">
                 <div className="w-14 h-14 rounded-2xl bg-indigo-600/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mb-4">
                   <BookOpen className="w-7 h-7" />
@@ -1830,7 +1899,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     <Loader2 className="w-4 h-4 animate-spin text-indigo-500 shrink-0" />
                     <span>
                       {loadingStage === 'extracting'
-                        ? 'جاري استخراج النص والمعادلات وعدّ الأسئلة من الصورة...'
+                        ? 'جاري استخراج وحل المسائل من الصورة...'
                         : solveMode === 'fast'
                           ? 'جاري استخراج الإجابة النهائية المختصرة...'
                           : solveMode === 'model_answer'
