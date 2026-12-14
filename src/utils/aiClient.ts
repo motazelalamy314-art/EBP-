@@ -2761,6 +2761,12 @@ export function formatExtractedQuestionsForOpenRouter(
     blocks.push(`وصف الرسم/المعطيات البصرية:\n${extraction.diagramDescription.trim()}`);
   }
 
+  if (extraction.visualCues && extraction.visualCues.trim()) {
+    blocks.push(
+      `ملاحظات بصرية في ورقة الأسئلة (تظليل/تسطير/دوائر — للعلم فقط مع ضرورة التحقق المنهجي المستقل):\n${extraction.visualCues.trim()}`
+    );
+  }
+
   return blocks.filter(Boolean).join('\n\n');
 }
 
@@ -2791,6 +2797,7 @@ export async function extractSnapSolveImagesWithGemini(params: {
     extractedText?: string;
     questions?: string[];
     diagramDescription?: string;
+    visualCues?: string;
     model?: string;
     provider?: string;
     error?: string;
@@ -2819,6 +2826,8 @@ export async function extractSnapSolveImagesWithGemini(params: {
     questions: questions.length > 0 ? questions : [extractedText],
     diagramDescription:
       typeof data?.diagramDescription === 'string' ? data.diagramDescription.trim() : '',
+    visualCues:
+      typeof data?.visualCues === 'string' ? data.visualCues.trim() : '',
     model: data?.model,
     provider: data?.provider,
   };

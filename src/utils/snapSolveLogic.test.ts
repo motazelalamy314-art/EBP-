@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SNAP_CHRONOLOGICAL_COMPARISON_RULE,
   SNAP_CURRICULUM_EXCERPTS_MAX_CHARS,
+  SNAP_FIRST_APPEARANCE_VS_PEAK_RULE,
   SNAP_MINISTRY_CURRICULUM_RULE,
   SNAP_QUESTION_WORDING_VERIFICATION_RULE,
   SNAP_SOLVE_MODE_META,
   SNAP_SOLVE_MODE_ORDER,
   buildSnapSolveSystemPrompt,
   canSubmitSnapSolve,
+  extractSnapQuestionSegments,
   extractSnapSolveCurriculumChunks,
   getSnapSolveMaxTokens,
   inferExpectedQuestionCount,
@@ -515,4 +518,78 @@ test('verifySnapSolveCompleteness detects mid-sentence cutoffs, max_tokens trunc
     inferExpectedQuestionCount('السؤال 1: ما السبب؟\nالسؤال 2: دلل تاريخياً.\nالسؤال 3: قارن بينهما.'),
     3
   );
+});
+
+test('extractSnapQuestionSegments and extractSnapSolveCurriculumChunks cover stem + ALL 4 MCQ choices (including Sneferu/40 ships synonym match) up to 6000 chars', () => {
+  assert.equal(SNAP_CURRICULUM_EXCERPTS_MAX_CHARS, 6000);
+
+  const mcqQuestion = [
+    'عرفت مصر الفرعونية الأساطيل البحرية لأول مرة في عصر ......',
+    '(أ) الوحدة التاريخية',
+    '(ب) بناة الأهرام',
+    '(ج) الرخاء الاقتصادي',
+    '(د) المجد الحربي',
+  ].join('\n');
+
+  const segments = extractSnapQuestionSegments(mcqQuestion);
+  assert.ok(segments.stem.includes('الأساطيل البحرية'));
+  assert.equal(segments.options.length, 4);
+  assert.ok(segments.options[0].includes('الوحدة التاريخية'));
+  assert.ok(segments.options[1].includes('بناة الأهرام'));
+  assert.ok(segments.options[2].includes('الرخاء الاقتصادي'));
+  assert.ok(segments.options[3].includes('المجد الحربي'));
+
+  const filler = 'فقرة عامة عن الجغرافيا والمناخ والمحاصيل الزراعية في وادي النيل. '.repeat(90);
+  const textbookSource: SourceItem = {
+    id: 'src_hist_full',
+    subjectId: 'history',
+    title: 'كتاب الوزارة - التاريخ أولى ثانوي',
+    type: 'ministry_book',
+    content: [
+      `--- [صفحة 10] ---\nالعصر العتيق: نجح الملك مينا (نعرمر) في تحقيق الوحدة التاريخية وتوحيد القطرين عام 3200 ق.م وبناء مدينة منف.`,
+      `--- [صفحة 18] ---\n${filler}`,
+      `--- [صفحة 26] ---\nعصر الدولة القديمة (بناة الأهرام): أرسل الملك سنفرو مؤسس الأسرة الرابعة بعثة مكونة من 40 سفينة إلى فينيقيا لجلب خشب الأرز.`,
+      `--- [صفحة 35] ---\n${filler}`,
+      `--- [صفحة 44] ---\nعصر الدولة الوسطى (الرخاء الاقتصادي): اهتم الملك سنوسرت الثالث بحفر قناة سيزوستريس وبنى أمنمحات الثالث سد اللاهون.`,
+      `--- [صفحة 55] ---\n${filler}`,
+      `--- [صفحة 68] ---\nعصر الدولة الحديثة (المجد الحربي): انتصر الملك رمسيس الثالث على شعوب البحر في أول معركة بحرية كبرى دفاعاً عن حدود مصر.`,
+    ].join('\n\n'),
+    charCount: 25000,
+    pageCount: 70,
+    active: true,
+    createdAt: '2026-12-01T10:00:00Z',
+  };
+
+  const retrieved = extractSnapSolveCurriculumChunks({
+    activeSources: [textbookSource],
+    queryText: mcqQuestion,
+  });
+
+  assert.ok(retrieved.excerptsText.length <= 6000);
+  assert.ok(retrieved.matchedCount >= 4);
+  // Every single one of the 4 MCQ options must have its textbook evidence retrieved
+  assert.ok(retrieved.excerptsText.includes('الوحدة التاريخية'));
+  assert.ok(retrieved.excerptsText.includes('سنفرو'));
+  assert.ok(retrieved.excerptsText.includes('40 سفينة'));
+  assert.ok(retrieved.excerptsText.includes('الرخاء الاقتصادي'));
+  assert.ok(retrieved.excerptsText.includes('رمسيس الثالث'));
+
+  // Fast mode must still enforce silent chronological & first-appearance vs peak verification with zero English in strict Arabic subjects
+  const fastHistoryPlan = buildSnapSolveSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'history',
+    subjectNameAr: 'التاريخ',
+    languageSchoolMode: true,
+    solveMode: 'fast',
+    activeSources: [textbookSource],
+    userQuestion: mcqQuestion,
+  });
+
+  assert.equal(fastHistoryPlan.strictArabic, true);
+  assert.equal(/[A-Za-z]/.test(fastHistoryPlan.systemInstruction), false);
+  assert.ok(fastHistoryPlan.systemInstruction.includes(SNAP_FIRST_APPEARANCE_VS_PEAK_RULE));
+  assert.ok(fastHistoryPlan.systemInstruction.includes(SNAP_CHRONOLOGICAL_COMPARISON_RULE));
+  assert.ok(fastHistoryPlan.systemInstruction.includes('سنفرو'));
+  assert.ok(fastHistoryPlan.systemInstruction.includes('40 سفينة'));
+  assert.ok(fastHistoryPlan.systemInstruction.includes('رمسيس الثالث'));
 });

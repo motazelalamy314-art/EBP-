@@ -63,6 +63,14 @@ export const STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE =
 export const ARABIC_NAHW_ACCURACY_SYSTEM_RULE =
   'قواعد الدقة الصارمة في اللغة العربية والنحو والالتزام بمصادر الطالب: (1) استند في جميع التعريفات، وشروط الإعمال، والأمثلة، والإعراب حصرياً على مصادر الطالب المرفوعة والنشطة متى توفرت، وممنوع تماماً اختراع أمثلة ركيكة أو غير صحيحة نحوياً. (2) راجع الصيغة الصرفية للمشتقات والوظيفة الإعرابية للمعمول مرتين قبل الكتابة: فرّق بدقة بين اسم الفاعل (المشتق من الفعل المبني للمعلوم والذي يرفع فاعلاً وقد ينصب مفعولاً به) وبين اسم المفعول (المشتق من الفعل المبني للمجهول والذي يرفع نائب فاعل مرفوع دائماً)، وتحقق من شروط الإعمال (المقترن بـ «ال» يعمل مطلقاً بلا شروط، والمجرد من «ال» يعمل بشرط الدلالة على الحال أو الاستقبال والاعتماد على نفي أو استفهام أو مبتدأ أو موصوف أو نداء).';
 
+export const SNAP_SOLVE_VERIFICATION_SYSTEM_RULE =
+  'قواعد التحقق الزمني والمنهجي الصامت قبل الإجابة (إلزامي حتى في وضع حل بسرعه): (1) راجع ذهنياً وبصمت جميع الاختيارات الأربعة ورتّبها زمنياً وفق كتاب وزارة التربية والتعليم المصرية، وتحقق من أقدم حدث أو أدق نص منهجي يطابق صيغة السؤال قبل كتابة الإجابة النهائية والتعليل. (2) قاعدة التمييز الدقيق بين «أول ظهور / بداية» وبين «أول معركة / ذروة»: في منهج التاريخ المصري (أولى ثانوي)، يجب التفريق بدقة بين أول ظهور للأسطول البحري في مصر الفرعونية (عصر الدولة القديمة / بناة الأهرام في عهد الملك سنفرو الذي أرسل أسطولاً من 40 سفينة لجلب خشب الأرز من فينيقيا) وبين أول معركة بحرية (عصر الدولة الحديثة / المجد الحربي في عهد رمسيس الثالث ضد شعوب البحر)، وينطبق نفس التمييز الدقيق بين البداية والذروة في الفلسفة واللغة العربية والعلوم.';
+
+const SNAP_SOLVE_STRONG_EXPLICIT_MODELS = new Set<string>([
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'qwen/qwen3-235b-a22b:free',
+]);
+
 export const VISUAL_DIAGRAM_SYSTEM_RULE =
   'عند شرح أي درس أو مفهوم تعليمي جوهري في جميع المواد أو في محادثة المعلم (باستثناء أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة والاسكريبت)، يجب أن يتضمن الشرح 1–2 مخطط تفصيلي على الأقل بصيغة ```diagram بداخلها كائن JSON صالح بهذا البناء الحرفي: {"title": "عنوان المخطط", "type": "hierarchy", "nodes": [{"id": "1", "parentId": null, "title": "الفكرة الرئيسية", "subtitle": "شرح مختصر"}, {"id": "2", "parentId": "1", "title": "الفرع الأول", "subtitle": "القاعدة والمثال"}, {"id": "3", "parentId": "1", "title": "الفرع الثاني", "subtitle": "القاعدة والمثال"}]} (ويمكن استخدام "type": "comparison" عند المقارنات). يُمنع تماماً استخدام صيغة mermaid أو flowchart أو mindmap أو كتابة كود <svg> خام. في المواد غير الإنسانية (العلوم المتكاملة، الرياضيات، الفيزياء، الكيمياء، الأحياء، البرمجة، الإنجليزية، الألمانية) يجب الحفاظ على المصطلحات العلمية والرياضية والرموز والأكواد (مثل Atmospheric Pressure, Solar Radiation, for loop, Array, API, async/await) ومفردات وجمل اللغة الأجنبية مقترنة بالعامية المصرية سواء داخل النص أو داخل بطاقات ```diagram. أما في مواد اللغة العربية والفلسفة والمنطق والتربية الدينية فيُمنع منعاً باتاً استخدام [[WEB_IMAGE: ...]] أو أي كلمات أجنبية، بينما في التاريخ والعلوم المتكاملة والجغرافيا تُستخدم [[WEB_IMAGE: English Wikipedia Entity | وصف بالعربية]] للكيانات الواقعية فقط (مثل [[WEB_IMAGE: Muhammad Ali of Egypt | محمد علي باشا]] و[[WEB_IMAGE: Battle of Ain Jalut | معركة عين جالوت]] و[[WEB_IMAGE: Rosetta Stone | حجر رشيد]] و[[WEB_IMAGE: Suez Canal | قناة السويس]] و[[WEB_IMAGE: Caridea | الجمبري]]) ويُمنع استخدامها للمفاهيم المجردة.';
 
@@ -480,11 +488,35 @@ export function buildOpenRouterPayload(params: {
   );
   const strictArabicActive = hasStrictArabicSystemDirective(normalizedMessages);
 
+  const isSnapSolveSystemPrompt = normalizedMessages.some(
+    (m) =>
+      m.role === 'system' &&
+      typeof m.content === 'string' &&
+      m.content.includes('### وضع الحل المختار:')
+  );
+  const alreadyHasSnapVerificationRule = normalizedMessages.some(
+    (m) =>
+      m.role === 'system' &&
+      typeof m.content === 'string' &&
+      (m.content.includes('قاعدة التمييز الدقيق بين') ||
+        m.content.includes('سنفرو الذي أرسل أسطولاً من 40 سفينة'))
+  );
+
   const finalMessages = normalizedMessages.map((m, idx) => {
     if (idx !== 0 || m.role !== 'system' || typeof m.content !== 'string') {
       return m;
     }
     let nextContent = m.content;
+    if (
+      hasExplicitSystem &&
+      isSnapSolveSystemPrompt &&
+      !params.jsonMode &&
+      !isTinyCompletion &&
+      !isOcrRequest &&
+      !alreadyHasSnapVerificationRule
+    ) {
+      nextContent = `${nextContent}\n\n${SNAP_SOLVE_VERIFICATION_SYSTEM_RULE}`;
+    }
     if (
       hasExplicitSystem &&
       isArabicRequest &&
@@ -874,6 +906,7 @@ async function callDirectGeminiFallback(params: {
   topP: number;
   maxTokens: number;
   jsonMode?: boolean;
+  enableSilentThinking?: boolean;
   fetchFn: typeof fetch;
 }): Promise<{
   text: string;
@@ -940,20 +973,28 @@ async function callDirectGeminiFallback(params: {
     contents.push({ role: 'user', parts: [{ text: 'أهلاً' }] });
   }
 
-  const body: Record<string, unknown> = {
-    contents,
-    generationConfig: {
-      temperature: params.temperature,
-      topP: params.topP,
-      maxOutputTokens: params.maxTokens,
-      ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
-    },
-  };
-  if (systemTexts.length > 0) {
-    body.systemInstruction = {
-      parts: [{ text: systemTexts.join('\n\n') }],
+  const effectiveMaxOutputTokens = params.enableSilentThinking
+    ? Math.min(OPENROUTER_MAX_ALLOWED_TOKENS, Math.max(params.maxTokens, 2048))
+    : params.maxTokens;
+
+  const buildRequestBody = (includeThinking: boolean): Record<string, unknown> => {
+    const reqBody: Record<string, unknown> = {
+      contents,
+      generationConfig: {
+        temperature: params.temperature,
+        topP: params.topP,
+        maxOutputTokens: effectiveMaxOutputTokens,
+        ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
+        ...(includeThinking ? { thinkingConfig: { thinkingLevel: 'LOW' } } : {}),
+      },
     };
-  }
+    if (systemTexts.length > 0) {
+      reqBody.systemInstruction = {
+        parts: [{ text: systemTexts.join('\n\n') }],
+      };
+    }
+    return reqBody;
+  };
 
   const attempts: Array<{ endpoint: string; model: string }> = [
     { endpoint: GEMINI_DIRECT_ENDPOINT, model: GEMINI_DIRECT_MODEL },
@@ -967,6 +1008,7 @@ async function callDirectGeminiFallback(params: {
   for (let i = 0; i < attempts.length; i += 1) {
     const attempt = attempts[i];
     usedModel = attempt.model;
+    const useThinking = Boolean(params.enableSilentThinking);
     resp = await params.fetchFn(attempt.endpoint, {
       method: 'POST',
       headers: {
@@ -974,9 +1016,21 @@ async function callDirectGeminiFallback(params: {
         'x-goog-api-key': params.apiKey,
         'User-Agent': 'aistudio-build',
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify(buildRequestBody(useThinking)),
     });
     rawText = await resp.text();
+    if (!resp.ok && resp.status === 400 && useThinking && /thinking/i.test(rawText)) {
+      resp = await params.fetchFn(attempt.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': params.apiKey,
+          'User-Agent': 'aistudio-build',
+        },
+        body: JSON.stringify(buildRequestBody(false)),
+      });
+      rawText = await resp.text();
+    }
     if (resp.ok) {
       break;
     }
@@ -1155,8 +1209,12 @@ export async function callOpenRouterChat(params: {
       : undefined;
 
   const cleanRequested = sanitizeOpenRouterFreeModel(params.model);
+  // Only true 70B+ reasoning models may take priority ahead of Gemini Direct;
+  // weak/small :free models (e.g., mistral-small-24b or openrouter/free) never preempt Gemini Direct or Llama-3.3-70B.
   const explicitStrongOpenRouterModel =
-    cleanRequested && cleanRequested !== 'openrouter/free' ? cleanRequested : '';
+    cleanRequested && SNAP_SOLVE_STRONG_EXPLICIT_MODELS.has(cleanRequested)
+      ? cleanRequested
+      : '';
 
   const highReasoningModelsOverride: string[] | undefined = preferHighReasoning
     ? Array.from(
@@ -1247,6 +1305,7 @@ export async function callOpenRouterChat(params: {
         topP: basePrepared.top_p,
         maxTokens: directMaxTokens,
         jsonMode: params.jsonMode,
+        enableSilentThinking: preferHighReasoning && !params.jsonMode,
         fetchFn: fetchImpl,
       });
       if (!preferHighReasoning) {

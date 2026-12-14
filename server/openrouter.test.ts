@@ -17,6 +17,7 @@ import {
   OPENROUTER_VERIFIED_FREE_MODELS,
   OpenRouterError,
   SCRAPE_WEBPAGE_TOOL_DEFINITION,
+  SNAP_SOLVE_VERIFICATION_SYSTEM_RULE,
   STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE,
   VISUAL_DIAGRAM_STRICT_ARABIC_RULE,
   VISUAL_DIAGRAM_SYSTEM_RULE,
@@ -1015,5 +1016,104 @@ test('callOpenRouterChat with preferHighReasoning prioritizes Gemini Direct (gem
     }).incomplete,
     true
   );
+});
+
+test('SnapSolve server pipeline injects silent chronological verification rule, enables silent thinking on Gemini Direct, and blocks weak :free models from preempting Gemini or Llama-3.3-70B', async () => {
+  // 1) buildOpenRouterPayload injects SNAP_SOLVE_VERIFICATION_SYSTEM_RULE on SnapSolve prompts without adding English letters
+  const fastHistoryPayload = buildOpenRouterPayload({
+    messages: [
+      {
+        role: 'system',
+        content: `${STRICT_EGYPTIAN_ARABIC_ZERO_FOREIGN_RULE}\n\n### وضع الحل المختار: حل بسرعه`,
+      },
+      { role: 'user', content: 'عرفت مصر الفرعونية الأساطيل البحرية لأول مرة في عصر ......' },
+    ],
+    maxTokens: 1200,
+    enableWebsiteControl: false,
+  });
+  const sysPrompt = String(fastHistoryPayload.messages[0].content);
+  assert.ok(sysPrompt.includes(SNAP_SOLVE_VERIFICATION_SYSTEM_RULE));
+  assert.ok(sysPrompt.includes('سنفرو'));
+  assert.ok(sysPrompt.includes('40 سفينة'));
+  assert.ok(sysPrompt.includes('رمسيس الثالث'));
+  assert.equal(/[A-Za-z]/.test(sysPrompt), false);
+
+  // 2) Weak small :free model requested in settings (mistral-small-3.1-24b) NEVER preempts Gemini Direct (gemini-3.5-flash-lite)
+  let capturedGeminiBody: Record<string, unknown> | null = null;
+  const weakModelCalls: string[] = [];
+  const resWeakOverride = await callOpenRouterChat({
+    apiKey: 'or-key',
+    geminiApiKey: 'gem-key',
+    model: 'mistralai/mistral-small-3.1-24b-instruct:free',
+    preferHighReasoning: true,
+    maxTokens: 1200,
+    enableWebsiteControl: false,
+    messages: [
+      { role: 'system', content: '### وضع الحل المختار: حل بسرعه' },
+      { role: 'user', content: 'عرفت مصر الفرعونية الأساطيل البحرية لأول مرة في عصر بناة الأهرام' },
+    ],
+    fetchFn: (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      weakModelCalls.push(u);
+      capturedGeminiBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  { thought: true, text: 'تحقق صامت: سنفرو أرسل 40 سفينة في الدولة القديمة.' },
+                  { text: '**الإجابة النهائية:** (ب) بناة الأهرام.\n**التعليل:** أرسل الملك سنفرو أسطولاً من 40 سفينة لجلب خشب الأرز من فينيقيا.' },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch,
+  });
+
+  assert.equal(weakModelCalls.length, 1);
+  assert.ok(weakModelCalls[0].includes('models/gemini-3.5-flash-lite:generateContent'));
+  const genCfg = (capturedGeminiBody as { generationConfig?: { thinkingConfig?: { thinkingLevel?: string }; maxOutputTokens?: number } } | null)?.generationConfig;
+  assert.equal(genCfg?.thinkingConfig?.thinkingLevel, 'LOW');
+  assert.ok((genCfg?.maxOutputTokens ?? 0) >= 2048);
+  assert.equal(resWeakOverride.text.includes('تحقق صامت'), false);
+  assert.ok(resWeakOverride.text.includes('بناة الأهرام'));
+
+  // 3) Without Gemini key, weak small model STILL gets overridden to meta-llama/llama-3.3-70b-instruct:free first
+  const noGeminiModels: string[] = [];
+  const resLlamaPrimary = await callOpenRouterChat({
+    apiKey: 'or-key',
+    model: 'mistralai/mistral-small-3.1-24b-instruct:free',
+    preferHighReasoning: true,
+    maxTokens: 1200,
+    enableWebsiteControl: false,
+    messages: [
+      { role: 'system', content: '### وضع الحل المختار: حل بسرعه' },
+      { role: 'user', content: 'اختر الإجابة الصحيحة' },
+    ],
+    fetchFn: (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || '{}')) as { model: string };
+      noGeminiModels.push(body.model);
+      return new Response(
+        JSON.stringify({
+          model: body.model,
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: '**الإجابة النهائية:** (ب) بناة الأهرام.' },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch,
+  });
+
+  assert.deepEqual(noGeminiModels, ['meta-llama/llama-3.3-70b-instruct:free']);
+  assert.equal(resLlamaPrimary.model, 'meta-llama/llama-3.3-70b-instruct:free');
 });
 

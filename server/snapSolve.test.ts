@@ -91,4 +91,34 @@ test('extractSnapQuestionsWithGemini calls gemini-3.5-flash-lite and falls back 
   assert.equal(result.ok, true);
   assert.equal(result.questionCount, 2);
   assert.equal(result.model, SNAP_EXTRACT_FALLBACK_MODEL);
+  assert.equal(result.visualCues, '');
+});
+
+test('extractSnapQuestionsWithGemini preserves visual cues (highlighted/underlined/circled options) in extracted output', async () => {
+  let capturedSystemInstruction = '';
+
+  const result = await extractSnapQuestionsWithGemini({
+    geminiApiKey: 'test-key',
+    images: [SAMPLE_PNG_DATA_URL],
+    subjectNameAr: 'التاريخ',
+    strictArabic: true,
+    generateFn: async ({ systemInstruction }) => {
+      capturedSystemInstruction = systemInstruction;
+      return JSON.stringify({
+        questionCount: 1,
+        extractedText:
+          'عرفت مصر الفرعونية الأساطيل البحرية لأول مرة في عصر ...... (أ) الوحدة التاريخية (ب) بناة الأهرام (ج) الرخاء الاقتصادي (د) المجد الحربي',
+        questions: [
+          'عرفت مصر الفرعونية الأساطيل البحرية لأول مرة في عصر ...... (أ) الوحدة التاريخية (ب) بناة الأهرام (ج) الرخاء الاقتصادي (د) المجد الحربي',
+        ],
+        diagramDescription: '',
+        visualCues: 'الاختيار (د) المجد الحربي محاط بدائرة بالقلم الرصاص في ورقة الأسئلة.',
+      });
+    },
+  });
+
+  assert.ok(capturedSystemInstruction.includes('visualCues'));
+  assert.ok(capturedSystemInstruction.includes('highlighted, underlined, circled'));
+  assert.equal(result.questionCount, 1);
+  assert.ok(result.visualCues.includes('المجد الحربي'));
 });

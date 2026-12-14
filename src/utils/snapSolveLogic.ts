@@ -61,6 +61,7 @@ export interface ExtractedSnapQuestionsResult {
   extractedText: string;
   questions: string[];
   diagramDescription?: string;
+  visualCues?: string;
   model?: string;
   provider?: string;
 }
@@ -135,13 +136,19 @@ export const SNAP_SOLVE_MODE_META: Record<
   },
 };
 
-export const SNAP_CURRICULUM_EXCERPTS_MAX_CHARS = 4000;
+export const SNAP_CURRICULUM_EXCERPTS_MAX_CHARS = 6000;
 
 export const SNAP_MINISTRY_CURRICULUM_RULE =
   'الالتزام التام بمنهج وزارة التربية والتعليم المصرية والمصادر المرفوعة للمادة — لا تعتمد على التخمين العام إذا تعارض مع نص كتاب الوزارة.';
 
 export const SNAP_QUESTION_WORDING_VERIFICATION_RULE =
-  'انتبه بدقة للألفاظ المفتاحية في السؤال (مثل: لأول مرة، أول معركة، أقدم، ترتب على، دلل، أوجه الشبه) وقارن كل اختيار من الاختيارات الأربعة قبل اختيار الإجابة الصحيحة.';
+  'انتبه بدقة للألفاظ المفتاحية في السؤال (مثل: لأول مرة، أول ظهور، أول معركة، أقدم، ترتب على، دلل، أوجه الشبه) وقارن كل اختيار من الاختيارات الأربعة قبل اختيار الإجابة الصحيحة.';
+
+export const SNAP_FIRST_APPEARANCE_VS_PEAK_RULE =
+  'قاعدة التمييز الدقيق بين «أول ظهور / بداية» وبين «أول معركة / ذروة»: في منهج التاريخ المصري (أولى ثانوي)، يجب التفريق بدقة بين أول ظهور للأسطول البحري في مصر الفرعونية (عصر الدولة القديمة / بناة الأهرام في عهد الملك سنفرو الذي أرسل أسطولاً من 40 سفينة لجلب خشب الأرز من فينيقيا) وبين أول معركة بحرية (عصر الدولة الحديثة / المجد الحربي في عهد رمسيس الثالث ضد شعوب البحر)، وكذلك التفريق الدقيق بين البداية والذروة في باقي موضوعات التاريخ والفلسفة واللغة العربية والعلوم.';
+
+export const SNAP_CHRONOLOGICAL_COMPARISON_RULE =
+  'قاعدة المقارنة الزمنية والمنهجية الصامتة للاختيارات: قبل كتابة الإجابة (حتى في وضع «حل بسرعه»)، راجع ذهنياً وبصمت جميع الاختيارات الأربعة ورتّبها زمنياً وفق كتاب وزارة التربية والتعليم المصرية، وتحقق من أقدم حدث أو أدق نص منهجي يطابق صيغة السؤال، ولا تفترض أن أي اختيار مظلّل أو محاط بدائرة في ورقة الطالب صحيح قبل التحقق المنهجي، ثم اكتب الإجابة النهائية والتعليل بدقة.';
 
 export function getSnapSolveMaxTokens(solveMode: SnapSolveMode): number {
   return SNAP_SOLVE_MODE_META[solveMode]?.maxTokens ?? 4096;
@@ -396,6 +403,188 @@ function trimCleanLines(text: string, maxChars: number): string {
   return slice.trim();
 }
 
+const SNAP_CURRICULUM_SYNONYM_GROUPS: ReadonlyArray<{
+  triggers: readonly string[];
+  expansions: readonly string[];
+}> = [
+  // Egyptian History: Naval fleets & eras (1st Secondary Ministry of Education curriculum)
+  {
+    triggers: ['اساطيل', 'اسطول', 'بحريه', 'بحري', 'سفينه', 'سفن'],
+    expansions: [
+      'سنفرو',
+      'فينيقيا',
+      'الارز',
+      'سفينه',
+      'اسطول',
+      'بناه الاهرام',
+      'الدوله القديمه',
+      'شعوب البحر',
+      'رمسيس الثالث',
+      'معركه بحريه',
+    ],
+  },
+  {
+    triggers: ['بناه الاهرام', 'الاهرام', 'الدوله القديمه', 'سنفرو'],
+    expansions: ['الدوله القديمه', 'بناه الاهرام', 'سنفرو', 'الاسره الرابعه', 'فينيقيا', 'سفينه', 'الارز'],
+  },
+  {
+    triggers: ['المجد الحربي', 'الدوله الحديثه', 'رمسيس', 'تحتمس', 'احمس'],
+    expansions: ['الدوله الحديثه', 'المجد الحربي', 'رمسيس الثالث', 'شعوب البحر', 'تحتمس', 'مجدو', 'احمس', 'الهكسوس'],
+  },
+  {
+    triggers: ['الرخاء الاقتصادي', 'الدوله الوسطي', 'سنوسرت', 'امنمحات'],
+    expansions: ['الدوله الوسطي', 'الرخاء الاقتصادي', 'سيزوستريس', 'اللاهون', 'سنوسرت', 'امنمحات'],
+  },
+  {
+    triggers: ['الوحده التاريخيه', 'العتيق', 'مينا', 'نعرمر'],
+    expansions: ['العصر العتيق', 'الوحده التاريخيه', 'مينا', 'نعرمر', 'منف', 'الاسره الاولي'],
+  },
+  // Philosophy & Logic
+  {
+    triggers: ['فلسفي', 'الفلسفي', 'الموقف الفلسفي'],
+    expansions: ['الدهشه', 'التساؤل', 'التامل', 'الاستقلال', 'الدقه المنطقيه', 'التبصر', 'البصيره'],
+  },
+  {
+    triggers: ['علمي', 'العلمي', 'الاسلوب العلمي'],
+    expansions: ['الملاحظه', 'التجربه', 'القوانين العلميه', 'العلل القريبه', 'الاستقراء'],
+  },
+  {
+    triggers: ['خرافي', 'الخرافي'],
+    expansions: ['اسباب غير صحيحه', 'الغيبيات', 'السحر', 'الاسلوب الخرافي'],
+  },
+  {
+    triggers: ['ابداعي', 'الابداعي'],
+    expansions: ['الجده', 'الاصاله', 'المرونه', 'الطلاقه', 'الابداع'],
+  },
+  // Arabic Grammar & Rhetoric
+  {
+    triggers: ['اسم الفاعل', 'الفاعل'],
+    expansions: ['المبني للمعلوم', 'اعمال اسم الفاعل', 'فاعل', 'مفعول به'],
+  },
+  {
+    triggers: ['اسم المفعول', 'المفعول'],
+    expansions: ['المبني للمجهول', 'نائب فاعل', 'اعمال اسم المفعول'],
+  },
+  {
+    triggers: ['المجاز المرسل', 'المجاز'],
+    expansions: ['الجزئيه', 'الكليه', 'السببيه', 'المسببيه', 'المحليه', 'الحاليه', 'الاعتبار'],
+  },
+];
+
+function stripArabicDefinitePrefix(token: string): string {
+  if (token.length >= 5 && token.startsWith('ال')) {
+    return token.slice(2);
+  }
+  if (token.length >= 6 && (token.startsWith('وال') || token.startsWith('بال') || token.startsWith('كال') || token.startsWith('فال'))) {
+    return token.slice(3);
+  }
+  if (token.length >= 5 && token.startsWith('لل')) {
+    return token.slice(2);
+  }
+  return token;
+}
+
+function tokenizeSnapQueryText(text: string): string[] {
+  const base = extractSearchKeywords(text || '').filter(
+    (kw) => kw.length >= 2 && !SNAP_QUERY_BOILERPLATE_WORDS.has(kw)
+  );
+  const out = new Set<string>();
+  for (const kw of base) {
+    if (kw.length >= 3) {
+      out.add(kw);
+    }
+    const stripped = stripArabicDefinitePrefix(kw);
+    if (stripped.length >= 3 && !SNAP_QUERY_BOILERPLATE_WORDS.has(stripped)) {
+      out.add(stripped);
+    }
+  }
+  return Array.from(out);
+}
+
+function expandCurriculumSynonyms(normalizedText: string, tokens: string[]): string[] {
+  const expanded = new Set<string>();
+  const tokenSet = new Set(tokens);
+  for (const group of SNAP_CURRICULUM_SYNONYM_GROUPS) {
+    const matched = group.triggers.some((trigger) => {
+      const normTrigger = normalizeSearchText(trigger);
+      return (
+        (normTrigger && normalizedText.includes(normTrigger)) ||
+        tokenSet.has(normTrigger)
+      );
+    });
+    if (matched) {
+      for (const term of group.expansions) {
+        const normExp = normalizeSearchText(term);
+        if (normExp && normExp.length >= 3) {
+          expanded.add(normExp);
+          const stripped = stripArabicDefinitePrefix(normExp);
+          if (stripped.length >= 3) {
+            expanded.add(stripped);
+          }
+        }
+      }
+    }
+  }
+  return Array.from(expanded);
+}
+
+export interface SnapQuestionSegments {
+  stem: string;
+  options: string[];
+}
+
+/**
+ * Splits a question prompt into its stem and all multiple-choice options
+ * (supporting Arabic أ/ب/ج/د, English A/B/C/D, and inline/multi-line layouts).
+ */
+export function extractSnapQuestionSegments(queryText: string): SnapQuestionSegments {
+  const raw = (queryText || '').replace(/\r\n/g, '\n').trim();
+  if (!raw) {
+    return { stem: '', options: [] };
+  }
+
+  // Match option markers like: (أ), أ), أ-, أ., (ب), ب), (A), A), A., etc.
+  const markerRegex =
+    /(?:^|[\n\s،؛|])(?:\(\s*([أاآبجدهـABCD])\s*\)|([أآبجدهـABCD])\s*[)\-–—.:])(?=\s*\S)/gm;
+
+  const matches: Array<{ index: number; endIndex: number; label: string }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = markerRegex.exec(raw)) !== null) {
+    const label = (m[1] || m[2] || '').trim();
+    if (!label) continue;
+    matches.push({
+      index: m.index,
+      endIndex: m.index + m[0].length,
+      label,
+    });
+  }
+
+  if (matches.length < 2) {
+    return { stem: raw, options: [] };
+  }
+
+  const stem = raw.slice(0, matches[0].index).trim();
+  const options: string[] = [];
+
+  for (let i = 0; i < matches.length; i += 1) {
+    const start = matches[i].endIndex;
+    const end = i + 1 < matches.length ? matches[i + 1].index : raw.length;
+    const optionBody = raw
+      .slice(start, end)
+      .split(/\n{2,}|---\s*السؤال|\n\s*(?:السؤال|سؤال|وصف الرسم|ملاحظات بصرية)/)[0]
+      .replace(/^[\s\-–—:.)]+|[\s،؛.]+$/g, '')
+      .trim();
+    if (optionBody.length >= 2) {
+      options.push(optionBody.slice(0, 220));
+    }
+  }
+
+  return {
+    stem: stem || raw,
+    options: options.slice(0, 16),
+  };
+}
+
 export function extractSnapSolveCurriculumChunks(params: {
   activeSources: SourceItem[];
   queryText: string;
@@ -427,12 +616,32 @@ export function extractSnapSolveCurriculumChunks(params: {
     return { excerptsText: '', matchedCount: 0 };
   }
 
-  const rawKeywords = extractSearchKeywords(queryText || '').filter(
-    (kw) => kw.length >= 3 && !SNAP_QUERY_BOILERPLATE_WORDS.has(kw)
-  );
-  const keywords = rawKeywords.slice(0, 60);
+  const segments = extractSnapQuestionSegments(queryText || '');
+  const normStem = normalizeSearchText(segments.stem);
+  const stemTokens = tokenizeSnapQueryText(segments.stem).slice(0, 40);
+  const stemSynonyms = expandCurriculumSynonyms(normStem, stemTokens);
 
-  if (keywords.length === 0) {
+  const optionProfiles = segments.options.map((optText) => {
+    const normOpt = normalizeSearchText(optText);
+    const tokens = tokenizeSnapQueryText(optText).slice(0, 18);
+    const synonyms = expandCurriculumSynonyms(normOpt, tokens);
+    return {
+      raw: optText,
+      phrase: normOpt.length >= 4 ? normOpt : '',
+      tokens,
+      synonyms,
+    };
+  });
+
+  const allCombinedTokens = Array.from(
+    new Set<string>([
+      ...stemTokens,
+      ...stemSynonyms,
+      ...optionProfiles.flatMap((o) => [...o.tokens, ...o.synonyms]),
+    ])
+  ).slice(0, 120);
+
+  if (allCombinedTokens.length === 0) {
     const fallback = extractRelevantSourceExcerpts({
       activeSources: usableSources,
       userQuery: queryText,
@@ -453,6 +662,8 @@ export function extractSnapSolveCurriculumChunks(params: {
     pageLabel: string;
     text: string;
     score: number;
+    stemScore: number;
+    optionScores: number[];
     distinctHits: number;
     sourceIdx: number;
     orderKey: number;
@@ -521,27 +732,64 @@ export function extractSnapSolveCurriculumChunks(params: {
       const normSeg = normalizeSearchText(seg.text);
       if (!normSeg) continue;
 
-      let distinctHits = 0;
-      let weightedScore = 0;
+      const isToc = /\.{3,}\s*\d+/.test(seg.text);
+      const multiplier = ministryBonus * (isToc ? 0.35 : 1);
 
-      for (const kw of keywords) {
+      let stemScore = 0;
+      let distinctHits = 0;
+
+      for (const kw of stemTokens) {
         if (normSeg.includes(kw)) {
           distinctHits += 1;
-          weightedScore += kw.length >= 6 ? 6 : 4;
+          stemScore += kw.length >= 6 ? 7 : 5;
+        }
+      }
+      for (const syn of stemSynonyms) {
+        if (normSeg.includes(syn)) {
+          distinctHits += 1;
+          stemScore += syn.includes(' ') ? 8 : 5;
         }
       }
 
+      const optionScores: number[] = optionProfiles.map((opt) => {
+        let optScore = 0;
+        if (opt.phrase && normSeg.includes(opt.phrase)) {
+          optScore += 18;
+          distinctHits += 2;
+        }
+        for (const kw of opt.tokens) {
+          if (normSeg.includes(kw)) {
+            optScore += kw.length >= 6 ? 7 : 5;
+            distinctHits += 1;
+          }
+        }
+        for (const syn of opt.synonyms) {
+          if (normSeg.includes(syn)) {
+            optScore += syn.includes(' ') ? 8 : 4;
+            distinctHits += 1;
+          }
+        }
+        return optScore * multiplier;
+      });
+
+      const scaledStemScore = stemScore * multiplier;
+      const bestOptionScore = optionScores.length > 0 ? Math.max(...optionScores) : 0;
+      const sumOptionScore = optionScores.reduce((acc, v) => acc + v, 0);
+
       if (distinctHits > 0) {
-        // Penalize dot-leader table-of-contents lines
-        const isToc = /\.{3,}\s*\d+/.test(seg.text);
         const finalScore =
-          (weightedScore + distinctHits * 3) * ministryBonus * (isToc ? 0.35 : 1);
+          scaledStemScore +
+          bestOptionScore +
+          sumOptionScore * 0.35 +
+          distinctHits * 2 * multiplier;
         allCandidates.push({
           sourceTitle: src.title,
           sourceType: src.type,
           pageLabel: seg.pageLabel,
           text: seg.text,
           score: finalScore,
+          stemScore: scaledStemScore,
+          optionScores,
           distinctHits,
           sourceIdx: sIdx,
           orderKey: seg.orderKey,
@@ -565,22 +813,21 @@ export function extractSnapSolveCurriculumChunks(params: {
     };
   }
 
-  allCandidates.sort((a, b) => b.score - a.score || b.distinctHits - a.distinctHits);
-
   const selected: ScoredChunk[] = [];
   let usedChars = 0;
-  const maxChunks = 6;
+  const maxChunks = 10;
 
-  for (const cand of allCandidates) {
-    if (selected.length >= maxChunks) break;
-    // Avoid picking near-duplicate overlapping slices from the same spot
-    const isNearDuplicate = selected.some(
+  const isNearDuplicateOfSelected = (cand: ScoredChunk): boolean =>
+    selected.some(
       (s) =>
         s.sourceIdx === cand.sourceIdx &&
         Math.abs(s.orderKey - cand.orderKey) <= 1 &&
         s.pageLabel === cand.pageLabel
     );
-    if (isNearDuplicate) continue;
+
+  const tryAddCandidate = (cand: ScoredChunk, perChunkCap = 900): boolean => {
+    if (selected.length >= maxChunks) return false;
+    if (isNearDuplicateOfSelected(cand)) return false;
 
     const sourceKindLabel =
       cand.sourceType === 'ministry_book'
@@ -592,13 +839,48 @@ export function extractSnapSolveCurriculumChunks(params: {
       ? `[${cand.sourceTitle} (${sourceKindLabel}) · ${cand.pageLabel}]`
       : `[${cand.sourceTitle} (${sourceKindLabel})]`;
     const remaining = maxTotalChars - usedChars - header.length - 6;
-    if (remaining < 160) break;
+    if (remaining < 160) return false;
 
-    const body = trimCleanLines(cand.text, Math.min(900, remaining));
-    if (!body) continue;
+    const body = trimCleanLines(cand.text, Math.min(perChunkCap, remaining));
+    if (!body) return false;
 
     selected.push({ ...cand, text: `${header}\n${body}` });
     usedChars += header.length + body.length + 4;
+    return true;
+  };
+
+  // Phase A: Guarantee coverage for EVERY multiple-choice option across all active sources
+  if (optionProfiles.length > 0) {
+    const perOptionCap = Math.max(
+      480,
+      Math.min(900, Math.floor((maxTotalChars * 0.78) / Math.max(1, optionProfiles.length)))
+    );
+    for (let optIdx = 0; optIdx < optionProfiles.length; optIdx += 1) {
+      const rankedForOption = allCandidates
+        .filter((cand) => (cand.optionScores[optIdx] || 0) > 0)
+        .sort(
+          (a, b) =>
+            b.optionScores[optIdx] +
+              b.stemScore * 0.65 -
+              (a.optionScores[optIdx] + a.stemScore * 0.65) ||
+            b.score - a.score
+        );
+      for (const cand of rankedForOption) {
+        if (tryAddCandidate(cand, perOptionCap)) {
+          break;
+        }
+      }
+    }
+  }
+
+  // Phase B: Fill remaining budget up to 6,000 chars with highest-scoring stem & cross-option chunks
+  const overallRanked = [...allCandidates].sort(
+    (a, b) => b.score - a.score || b.distinctHits - a.distinctHits
+  );
+  for (const cand of overallRanked) {
+    if (selected.length >= maxChunks) break;
+    if (maxTotalChars - usedChars < 200) break;
+    tryAddCandidate(cand, 900);
   }
 
   // Restore natural reading order per source
@@ -828,12 +1110,14 @@ export function buildSnapSolveSystemPrompt(params: {
     `أنت معلم مصري خبير في حل مسائل وأسئلة مادة (${subjectNameAr}) للصف الأول الثانوي (نظام البكالوريا المصرية) انطلاقاً من الصور أو النص أو الصوت المرسل من الطالب.`
   );
 
-  // Mandatory Egyptian Ministry of Education curriculum accuracy & careful question-wording verification
+  // Mandatory Egyptian Ministry of Education curriculum accuracy & silent chronological verification
   sections.push(
     [
-      '### قواعد الدقة المنهجية ومراجعة صياغة السؤال (إلزامي):',
+      '### قواعد الدقة المنهجية والمقارنة الزمنية الصامتة (إلزامي في كل الأوضاع):',
       `- ${SNAP_MINISTRY_CURRICULUM_RULE}`,
       `- ${SNAP_QUESTION_WORDING_VERIFICATION_RULE}`,
+      `- ${SNAP_FIRST_APPEARANCE_VS_PEAK_RULE}`,
+      `- ${SNAP_CHRONOLOGICAL_COMPARISON_RULE}`,
       '- تأكد من استكمال الإجابة حتى نهايتها بالكامل دون بتر أي جملة أو خطوة أو سؤال.',
     ].join('\n')
   );
@@ -862,8 +1146,8 @@ export function buildSnapSolveSystemPrompt(params: {
       [
         '### وضع الحل المختار: حل بسرعه',
         '- قدّم **الإجابة النهائية المباشرة فقط** في سطور قليلة جداً ومختصرة بأقصى سرعة ووضوح.',
-        '- في أسئلة الاختيار من متعدد، قارن الاختيارات الأربعة ذهنياً بدقة ثم اكتب الاختيار الصحيح مباشرة مع تعليل مختصر جداً في سطر إلى سطرين بحد أقصى.',
-        '- **ممنوع تماماً** كتابة اشتقاقات طويلة أو خطوات مطولة أو مقدمات وخواتيم غير ضرورية.',
+        '- قبل كتابة الإجابة، نفّذ **تحققاً ذهنياً صامتاً** لجميع الاختيارات الأربعة ورتّبها زمنياً ومنهجياً وفق كتاب وزارة التربية والتعليم المصرية (مع التفريق التام بين «أول ظهور / بداية» وبين «أول معركة / ذروة»)، ثم اكتب **الإجابة النهائية** مباشرة يليها **التعليل** المختصر جداً في سطر إلى سطرين بحد أقصى.',
+        '- **ممنوع تماماً** التخمين السطحي، كما يُمنع كتابة اشتقاقات طويلة أو خطوات مطولة أو مقدمات وخواتيم غير ضرورية.',
         strictArabic
           ? '- التزم تماماً باللغة العربية الخالصة وصفر كلمات إنجليزية أو حروف لاتينية.'
           : '- اكتب النتيجة النهائية أو المعادلة المختصرة بصيغة واضحة ($...$) دون أي إطالة.',
