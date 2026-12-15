@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { SourceItem } from '../types/study.ts';
 import {
   DEFAULT_SYSTEM_INSTRUCTION,
   OFFICIAL_SUBJECTS,
@@ -1914,6 +1915,154 @@ test('Source page summary prompts strictly enforce actual page content grounding
   });
   assert.equal(emptySummary, '');
 });
+
+test('detailed ("بالتفصيل") mode enforces anti-summary 5-part deep teaching structure, full lesson context, and strict language rules', () => {
+  const longLessonContent =
+    'Unit 2 Lesson 3: Atmospheric Pressure & Humidity\n' +
+    'شرح مفصل للضغط الجوي Atmospheric Pressure وقياسه بالبارومتر.\n'.repeat(180) +
+    '\nختام الدرس الثالث: العلاقة بين الرطوبة النسبية Humidity والتكثيف Condensation والرياح.\n' +
+    'أسئلة علل وماذا يحدث إذا الختامية للدرس الثالث.\n'.repeat(180);
+
+  const scienceDetailedPrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'Integrated Science',
+    subjectId: 'science',
+    languageSchoolMode: true,
+    branchTitle: 'Unit 2: The Atmosphere',
+    lessonTitle: 'Lesson 3: Atmospheric Pressure & Humidity',
+    activeSources: [
+      {
+        id: 'src_sci_l3',
+        subjectId: 'science',
+        title: 'Unit 2 Lesson 3 Full OCR',
+        type: 'ministry_book',
+        content: longLessonContent,
+        charCount: longLessonContent.length,
+        active: true,
+        createdAt: '2026-12-14T00:00:00Z',
+      },
+    ],
+  });
+
+  assert.ok(
+    scienceDetailedPrompt.includes(
+      'ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء'
+    )
+  );
+  assert.ok(scienceDetailedPrompt.includes('الشرح الفيزيائي / العلمي العميق'));
+  assert.ok(scienceDetailedPrompt.includes('العوامل المؤثرة والعلاقات الطردية والعكسية'));
+  assert.ok(scienceDetailedPrompt.includes('مقارنات وجداول منظمة'));
+  assert.ok(scienceDetailedPrompt.includes('علل / ماذا يحدث إذا'));
+  assert.ok(scienceDetailedPrompt.includes('رسم توضيحي ASCII / Mermaid بسيط'));
+  assert.ok(scienceDetailedPrompt.includes('Humidity'));
+  assert.ok(scienceDetailedPrompt.includes('Atmospheric Pressure'));
+  assert.ok(scienceDetailedPrompt.includes('Condensation'));
+  assert.ok(scienceDetailedPrompt.includes('$ ... $'));
+  assert.equal(scienceDetailedPrompt.includes('Key Takeaways'), false);
+  // Full lesson content (>= 18,000 chars) must be embedded without truncating end-of-lesson topics
+  assert.ok(scienceDetailedPrompt.length >= 18000);
+  assert.ok(scienceDetailedPrompt.includes('أسئلة علل وماذا يحدث إذا الختامية للدرس الثالث'));
+
+  // Visual instructions in detailed STEM mode allow ASCII / Mermaid alongside ```diagram without contradiction
+  const detailedStemVisuals = buildVisualAndCitationInstructions({
+    strictArabic: false,
+    subjectId: 'science',
+    subjectNameAr: 'Integrated Science',
+    includeDiagrams: true,
+    includeWebImages: true,
+    allowAsciiOrMermaid: true,
+  });
+  assert.ok(detailedStemVisuals.includes('ASCII أو ```mermaid'));
+  assert.equal(detailedStemVisuals.includes('يُمنع تماماً** استخدام صيغة `mermaid`'), false);
+
+  // Strict Arabic humanities detailed mode preserves deep 5-part structure with ZERO Latin characters
+  for (const subject of [
+    { id: 'philosophy' as const, name: 'الفلسفة والمنطق' },
+    { id: 'arabic' as const, name: 'اللغة العربية' },
+    { id: 'history' as const, name: 'التاريخ' },
+    { id: 'religion' as const, name: 'التربية الدينية' },
+  ]) {
+    const strictDetailed = buildModeSystemPrompt({
+      modeId: 'detailed',
+      basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+      subjectNameAr: subject.name,
+      subjectId: subject.id,
+      branchTitle: 'الوحدة الثانية',
+      lessonTitle: 'الدرس الثالث',
+      activeSources: [],
+    });
+    assert.ok(
+      strictDetailed.includes('ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد!')
+    );
+    assert.ok(strictDetailed.includes('مقارنات وجداول منظمة'));
+    assert.ok(strictDetailed.includes('علل / ماذا يحدث إذا'));
+    assert.equal(
+      /[A-Za-z]/.test(strictDetailed),
+      false,
+      `Expected ZERO Latin characters in detailed prompt for ${subject.name}`
+    );
+  }
+});
+
+test('buildModeSystemPrompt and buildTeacherChatSystemPrompt embed verified Gemini researchBrief instead of raw noisy OCR while preserving strict-Arabic zero-Latin vs STEM rules', () => {
+  const noisyRawSource: SourceItem = {
+    id: 'src_noisy_ocr',
+    subjectId: 'history',
+    title: 'كتاب الوزارة التاريخ',
+    type: 'ministry_book',
+    content: 'RAW_NOISY_OCR_MARKER_THAT_SHOULD_BE_REPLACED_BY_BRIEF سنفرو 40 سفينة.',
+    charCount: 120,
+    active: true,
+    createdAt: '2026-12-14T00:00:00Z',
+  };
+
+  const historyModePrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'التاريخ',
+    subjectId: 'history',
+    branchTitle: 'الوحدة الأولى',
+    lessonTitle: 'عصر الدولة القديمة',
+    activeSources: [noisyRawSource],
+    researchBrief:
+      '## ملخص الحقائق المنهجية الموثقة\n- كتاب الوزارة (صفحة 26): أرسل الملك سنفرو 40 سفينة إلى فينيقيا.\n- فيديو المراجعة: التمييز بين أول ظهور وأول معركة.',
+  });
+
+  assert.ok(historyModePrompt.includes('ملخص الحقائق المنهجية الموثقة'));
+  assert.ok(historyModePrompt.includes('صفحة 26'));
+  assert.equal(historyModePrompt.includes('RAW_NOISY_OCR_MARKER'), false);
+  assert.equal(/[A-Za-z]/.test(historyModePrompt), false);
+
+  const historyChatPrompt = buildTeacherChatSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'history',
+    subjectNameAr: 'التاريخ',
+    activeSources: [noisyRawSource],
+    latestUserQuery: 'امتى ظهر الأسطول البحري لأول مرة؟',
+    researchBrief: '## ملخص الحقائق المنهجية الموثقة\n- سنفرو أرسل 40 سفينة في عصر بناة الأهرام.',
+  });
+
+  assert.ok(historyChatPrompt.includes('ملخص الحقائق المنهجية الموثقة'));
+  assert.equal(historyChatPrompt.includes('RAW_NOISY_OCR_MARKER'), false);
+  assert.equal(/[A-Za-z]/.test(historyChatPrompt), false);
+
+  const stemModePrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'Integrated Science',
+    subjectId: 'science',
+    languageSchoolMode: true,
+    activeSources: [{ ...noisyRawSource, subjectId: 'science' }],
+    researchBrief:
+      '## ملخص الحقائق المنهجية الموثقة\n- كتاب الوزارة (صفحة 44): Atmospheric Pressure $P = \\rho g h$.',
+  });
+  assert.ok(stemModePrompt.includes('Atmospheric Pressure'));
+  assert.ok(stemModePrompt.includes('mermaid'));
+  assert.equal(stemModePrompt.includes('RAW_NOISY_OCR_MARKER'), false);
+});
+
+
 
 
 

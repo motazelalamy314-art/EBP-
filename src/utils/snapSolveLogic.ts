@@ -1062,6 +1062,7 @@ export function buildSnapSolveSystemPrompt(params: {
   detectedQuestionCount?: number;
   activeSources: SourceItem[];
   userQuestion: string;
+  researchBrief?: string;
 }): {
   systemInstruction: string;
   strictArabic: boolean;
@@ -1078,6 +1079,7 @@ export function buildSnapSolveSystemPrompt(params: {
     detectedQuestionCount,
     activeSources,
     userQuestion,
+    researchBrief,
   } = params;
 
   const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
@@ -1087,12 +1089,15 @@ export function buildSnapSolveSystemPrompt(params: {
     ? sanitizePersonaForStrictArabic(basePersona)
     : (basePersona || '').trim();
 
-  const lookup = extractSnapSolveCurriculumChunks({
-    activeSources,
-    queryText: userQuestion,
-    maxTotalChars: SNAP_CURRICULUM_EXCERPTS_MAX_CHARS,
-    arabicOnlyLabels: strictArabic,
-  });
+  const trimmedResearchBrief = (researchBrief || '').trim();
+  const lookup = trimmedResearchBrief
+    ? { excerptsText: '', matchedCount: activeSources.length > 0 ? activeSources.length : 1 }
+    : extractSnapSolveCurriculumChunks({
+        activeSources,
+        queryText: userQuestion,
+        maxTotalChars: SNAP_CURRICULUM_EXCERPTS_MAX_CHARS,
+        arabicOnlyLabels: strictArabic,
+      });
 
   const sections: string[] = [];
 
@@ -1211,7 +1216,21 @@ export function buildSnapSolveSystemPrompt(params: {
     }
   }
 
-  if (lookup.excerptsText) {
+  if (trimmedResearchBrief) {
+    const safeBrief = strictArabic
+      ? sanitizeStrictArabicOutput(trimmedResearchBrief)
+      : trimmedResearchBrief;
+    sections.push(
+      [
+        '### ملخص الحقائق المنهجية الموثقة (تم فحص جميع مصادر الطالب النشطة بما فيها الكتب المصورة وتفريغات اليوتيوب):',
+        `(${SNAP_MINISTRY_CURRICULUM_RULE})`,
+        strictArabic
+          ? '- التزم التزاماً تاماً بالحقائق والتواريخ والاختيار الموثّق الوارد في هذا الملخص، واستشهد بالصفحات وعناوين الفيديوهات عند التوضيح بالعامية المصرية الخالصة فقط دون أي كلمات إنجليزية أو حروف لاتينية.'
+          : '- التزم التزاماً تاماً بالحقائق والمعادلات والاختيار الموثّق الوارد في هذا الملخص، واستشهد بأرقام الصفحات وعناوين الفيديوهات وتوقيتاتها عند التوضيح مع الحفاظ على المصطلحات الإنجليزية وصيغ LaTeX ($ ... $).',
+        safeBrief,
+      ].join('\n')
+    );
+  } else if (lookup.excerptsText) {
     const cleanExcerpts = strictArabic
       ? sanitizeStrictArabicOutput(lookup.excerptsText)
       : lookup.excerptsText;

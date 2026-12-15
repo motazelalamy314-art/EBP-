@@ -1,0 +1,249 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { createApp } from '../server.ts';
+import {
+  RESEARCH_SOURCES_PRIMARY_MODEL,
+  buildCurriculumResearchPrompts,
+  researchSourcesWithGemini,
+} from './researchSources.ts';
+import {
+  buildOpenRouterPayload,
+  callOpenRouterChat,
+} from './openrouter.ts';
+
+test('researchSourcesWithGemini calls Gemini 3.5 Flash-Lite at temperature 0.1 and cross-examines OCRed books and YouTube transcripts', async () => {
+  const capturedCalls: Array<{
+    model: string;
+    systemInstruction: string;
+    userPrompt: string;
+    temperature: number;
+    maxOutputTokens: number;
+  }> = [];
+
+  const result = await researchSourcesWithGemini({
+    geminiApiKey: 'test-gemini-key',
+    input: {
+      subject: 'التاريخ',
+      lessonTitle: 'عصر الدولة القديمة',
+      queryOrExtractedQuestions:
+        'عرفت مصر الفرعونية الأساطيل البحرية لأول مرة في عصر: (أ) الوحدة التاريخية (ب) بناة الأهرام (ج) الرخاء الاقتصادي (د) المجد الحربي',
+      sourcesText: [
+        '[مصدر كتاب مصور OCR: كتاب الوزارة التاريخ - صفحة 26]\nأرسل الملك سنفرو في عصر بناة الأهرام 40 سفينة إلى فينيقيا لجلب خشب الأرز.',
+        '[مصدر فيديو يوتيوب: شرح درس الدولة القديمة | الرابط/المعرف: dQw4w9WgXcQ]\n[04:15] تريكة الامتحان: فرق بين أول ظهور للأسطول في عصر بناة الأهرام (سنفرو) وبين أول معركة بحرية في المجد الحربي (رمسيس الثالث).',
+      ].join('\n\n'),
+      mode: 'fast',
+    },
+    generateFn: async (params) => {
+      capturedCalls.push(params);
+      return '## ملخص الحقائق المنهجية الموثقة\n- كتاب الوزارة التاريخ (صفحة 26): سنفرو أرسل 40 سفينة في عصر بناة الأهرام.\n- فيديو شرح درس الدولة القديمة [04:15]: تريكة التمييز بين أول ظهور وأول معركة.\n- الاختيار الصحيح الموثق: (ب) بناة الأهرام.';
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.fallbackUsed, false);
+  assert.equal(result.model, RESEARCH_SOURCES_PRIMARY_MODEL);
+  assert.ok(result.researchBrief.includes('سنفرو'));
+  assert.ok(result.researchBrief.includes('صفحة 26'));
+  assert.ok(result.researchBrief.includes('[04:15]'));
+
+  assert.equal(capturedCalls.length, 1);
+  const capturedParams = capturedCalls[0];
+  assert.equal(capturedParams.model, 'gemini-3.5-flash-lite');
+  assert.equal(capturedParams.temperature, 0.1);
+  assert.ok(capturedParams.systemInstruction.includes('الكتب المصورة'));
+  assert.ok(capturedParams.systemInstruction.includes('فيديوهات اليوتيوب'));
+  assert.ok(capturedParams.systemInstruction.includes('التحقق الدقيق من الاختيارات'));
+  assert.ok(capturedParams.userPrompt.includes('[مصدر فيديو يوتيوب:'));
+  assert.ok(capturedParams.userPrompt.includes('[مصدر كتاب مصور OCR:'));
+});
+
+test('researchSourcesWithGemini gracefully falls back without blocking on empty sources, missing API key, or upstream error/timeout', async () => {
+  const emptyResult = await researchSourcesWithGemini({
+    geminiApiKey: 'test-gemini-key',
+    input: {
+      subject: 'Integrated Science',
+      sourcesText: '   ',
+    },
+  });
+  assert.equal(emptyResult.ok, true);
+  assert.equal(emptyResult.researchBrief, '');
+  assert.equal(emptyResult.fallbackUsed, true);
+  assert.equal(emptyResult.reason, 'no_sources');
+
+  const noKeyResult = await researchSourcesWithGemini({
+    geminiApiKey: '',
+    input: {
+      subject: 'Integrated Science',
+      sourcesText: '[مصدر كتاب مصور OCR: Science - صفحة 10]\nAtmospheric pressure decreases with altitude.',
+    },
+  });
+  assert.equal(noKeyResult.ok, true);
+  assert.equal(noKeyResult.researchBrief, '');
+  assert.equal(noKeyResult.fallbackUsed, true);
+  assert.equal(noKeyResult.reason, 'missing_api_key');
+
+  const errorResult = await researchSourcesWithGemini({
+    geminiApiKey: 'test-gemini-key',
+    input: {
+      subject: 'Integrated Science',
+      sourcesText: '[مصدر ملف/ملخص: ملخص]\nقانون الضغط الجوي.',
+    },
+    generateFn: async () => {
+      throw new Error('Upstream 503 unavailable');
+    },
+  });
+  assert.equal(errorResult.ok, true);
+  assert.equal(errorResult.researchBrief, '');
+  assert.equal(errorResult.fallbackUsed, true);
+
+  const timeoutResult = await researchSourcesWithGemini({
+    geminiApiKey: 'test-gemini-key',
+    timeoutMs: 25,
+    input: {
+      subject: 'Integrated Science',
+      sourcesText: '[مصدر ملف/ملخص: ملخص]\nقانون الضغط الجوي.',
+    },
+    generateFn: async () =>
+      new Promise<string>((resolve) => {
+        setTimeout(() => resolve('too late'), 200);
+      }),
+  });
+  assert.equal(timeoutResult.ok, true);
+  assert.equal(timeoutResult.researchBrief, '');
+  assert.equal(timeoutResult.fallbackUsed, true);
+});
+
+test('buildCurriculumResearchPrompts differentiates strict Arabic humanities vs STEM subjects', () => {
+  const historyPrompt = buildCurriculumResearchPrompts({
+    subject: 'التاريخ',
+    lessonTitle: 'الدولة القديمة',
+    queryOrExtractedQuestions: 'سؤال',
+    sourcesText: '[مصدر كتاب مصور OCR: التاريخ - صفحة 12]\nنص',
+    mode: 'detailed',
+  });
+  assert.equal(historyPrompt.strictArabic, true);
+  assert.ok(historyPrompt.systemInstruction.includes('بدون أي كلمات إنجليزية أو حروف لاتينية'));
+
+  const sciencePrompt = buildCurriculumResearchPrompts({
+    subject: 'Integrated Science',
+    lessonTitle: 'Atmospheric Pressure',
+    queryOrExtractedQuestions: 'Explain humidity',
+    sourcesText: '[مصدر كتاب مصور OCR: Science - صفحة 12]\nHumidity',
+    mode: 'detailed',
+  });
+  assert.equal(sciencePrompt.strictArabic, false);
+  assert.ok(sciencePrompt.systemInstruction.includes('LaTeX'));
+});
+
+test('POST /api/ai/research-sources endpoint returns verified researchBrief and handles empty fallback cleanly', async () => {
+  const app = await createApp({
+    includeFrontend: false,
+    geminiApiKey: 'mock-gem-key',
+    openRouterApiKey: '',
+    researchGenerateFn: async () =>
+      '## ملخص الحقائق المنهجية الموثقة\n- كتاب العلوم (صفحة 44): $P = \\rho g h$.',
+  });
+
+  const server = app.listen(0);
+  const { port } = server.address() as AddressInfo;
+
+  try {
+    const okResp = await fetch(`http://127.0.0.1:${port}/api/ai/research-sources`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: 'Integrated Science',
+        lessonTitle: 'Atmospheric Pressure',
+        queryOrExtractedQuestions: 'اشرح قانون الضغط',
+        sourcesText: '[مصدر كتاب مصور OCR: كتاب العلوم - صفحة 44]\nP = rho g h',
+        mode: 'detailed',
+      }),
+    });
+    assert.equal(okResp.status, 200);
+    const okJson = (await okResp.json()) as {
+      ok: boolean;
+      researchBrief: string;
+      fallbackUsed: boolean;
+      model: string;
+    };
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.fallbackUsed, false);
+    assert.equal(okJson.model, 'gemini-3.5-flash-lite');
+    assert.ok(okJson.researchBrief.includes('صفحة 44'));
+
+    const emptyResp = await fetch(`http://127.0.0.1:${port}/api/ai/research-sources`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: 'Integrated Science',
+        sourcesText: '',
+      }),
+    });
+    assert.equal(emptyResp.status, 200);
+    const emptyJson = (await emptyResp.json()) as {
+      ok: boolean;
+      researchBrief: string;
+      fallbackUsed: boolean;
+    };
+    assert.equal(emptyJson.ok, true);
+    assert.equal(emptyJson.researchBrief, '');
+    assert.equal(emptyJson.fallbackUsed, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('OpenRouter Stage 2 forwards frequency_penalty (0.45), presence_penalty (0.25), and honors preferOpenRouterFirst when Stage 1 Gemini research succeeded', async () => {
+  const payload = buildOpenRouterPayload({
+    messages: [{ role: 'user', content: 'اشرح الدرس' }],
+    frequency_penalty: 0.45,
+    presence_penalty: 0.25,
+  });
+  assert.equal(payload.frequency_penalty, 0.45);
+  assert.equal(payload.presence_penalty, 0.25);
+
+  const calledUrls: string[] = [];
+  let sentBody: Record<string, unknown> | null = null;
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calledUrls.push(url);
+    if (init?.body && typeof init.body === 'string') {
+      sentBody = JSON.parse(init.body) as Record<string, unknown>;
+    }
+    return new Response(
+      JSON.stringify({
+        model: 'meta-llama/llama-3.3-70b-instruct:free',
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: 'شرح مفصل مبني على الحقائق الموثقة بالكامل.' },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const chatRes = await callOpenRouterChat({
+    apiKey: 'mock-openrouter-key',
+    geminiApiKey: 'mock-gemini-key',
+    preferHighReasoning: true,
+    preferOpenRouterFirst: true,
+    frequency_penalty: 0.45,
+    presence_penalty: 0.25,
+    messages: [
+      { role: 'system', content: 'وضع الشرح: "بالتفصيل"\n--- ملخص الحقائق المنهجية الموثقة ---' },
+      { role: 'user', content: 'اشرح الدرس الثالث' },
+    ],
+    fetchFn: mockFetch,
+  });
+
+  assert.equal(calledUrls.length, 1);
+  assert.ok(calledUrls[0].includes('openrouter.ai/api/v1/chat/completions'));
+  assert.ok(sentBody);
+  assert.equal(sentBody!['frequency_penalty'], 0.45);
+  assert.equal(sentBody!['presence_penalty'], 0.25);
+  assert.ok(chatRes.text.includes('شرح مفصل'));
+});

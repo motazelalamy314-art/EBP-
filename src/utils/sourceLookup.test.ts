@@ -5,7 +5,9 @@ import {
   DEFAULT_YOUTUBE_TRANSCRIPT_TIMEOUT_MS,
   DEFAULT_STUDY_SOURCE_MAX_CHARS,
   FULL_BOOK_SAMPLING_NOTE,
+  RESEARCH_SOURCES_MAX_CHARS,
   buildYouTubeSearchSelectionDraft,
+  collectFormattedActiveSourcesForResearch,
   extractRelevantSourceExcerpts,
   fetchFullYouTubeTranscriptWithChunkProgress,
   fetchYouTubeTranscriptFromApi,
@@ -544,6 +546,214 @@ test('fetchFullYouTubeTranscriptWithChunkProgress loops sequentially over 1500s 
   assert.equal(upfrontBodies[1].endSec, 3000);
   assert.equal(upfrontRes.chunksCount, 2);
 });
+
+test('extractRelevantSourceExcerpts with expandFullLesson preserves full multi-page & single-lesson text (>= 18,000 chars) without mid-lesson truncation', () => {
+  const unit2Lesson3Pages: string[] = [
+    '--- [صفحة 1] ---\nفهرس العلوم المتكاملة\nUnit 2 Lesson 3: Atmospheric Pressure & Humidity ............ 60\nUnit 2 Lesson 4: Ozone Layer ............ 71',
+    '--- [صفحة 59] ---\nLesson 2: Solar Radiation and Temperature Distribution.\n' + 'محتوى الدرس الثاني عن الإشعاع الشمسي.\n'.repeat(40),
+  ];
+
+  // Lesson 3 spans 10 contiguous pages (~21,000 chars total); only page 60 has the lesson title,
+  // while pages 61-69 cover Humidity, Condensation, Wind, Barometer, Isobars, and Real-World Applications.
+  const subTopics = [
+    'Lesson 3: Atmospheric Pressure & Humidity — Introduction and Barometric Laws (P = rho * g * h).',
+    'Sub-topic 2: Factors affecting Atmospheric Pressure (Altitude, Temperature, Water Vapor).',
+    'Sub-topic 3: Absolute Humidity vs Relative Humidity and Saturation Point.',
+    'Sub-topic 4: Dew Point and Condensation Mechanisms in the Troposphere.',
+    'Sub-topic 5: High Pressure vs Low Pressure Systems and Isobars.',
+    'Sub-topic 6: Local and Global Wind Generation and Pressure Gradient Force.',
+    'Sub-topic 7: Mercury Barometer vs Aneroid Barometer Comparison.',
+    'Sub-topic 8: Biological Effects of Pressure Changes on Living Organisms.',
+    'Sub-topic 9: Real-World Weather Forecasting and Cyclone Formation.',
+    'Sub-topic 10: Ministry Exam Solved Applications (Give Reasons / What Happens If) for Lesson 3.',
+  ];
+
+  subTopics.forEach((topic, idx) => {
+    const pageNum = 60 + idx;
+    const body = `${topic}\n${`شرح علمي مفصل للفقرة رقم ${idx + 1} في الدرس الثالث بالوحدة الثانية مع القوانين والوحدات والأمثلة التطبيقية.\n`.repeat(22)}`;
+    unit2Lesson3Pages.push(`--- [صفحة ${pageNum}] ---\n${body}`);
+  });
+
+  // Page 70 starts Lesson 4 (must stop cleanly here!)
+  unit2Lesson3Pages.push(
+    '--- [صفحة 70] ---\nLesson 4: Ozone Layer Depletion and Chemical Reactions.\n' +
+      'محتوى الدرس الرابع عن طبقة الأوزون.\n'.repeat(20)
+  );
+
+  const bookContent = unit2Lesson3Pages.join('\n\n');
+  const paginatedBook: SourceItem = {
+    id: 'src_sci_book',
+    subjectId: 'science',
+    title: 'Integrated Science Ministry Book',
+    type: 'ministry_book',
+    content: bookContent,
+    charCount: bookContent.length,
+    active: true,
+    createdAt: '2026-12-14T00:00:00Z',
+  };
+
+  const expandedPaginated = extractRelevantSourceExcerpts({
+    activeSources: [paginatedBook],
+    branchTitle: 'Unit 2: The Atmosphere',
+    lessonTitle: 'Lesson 3: Atmospheric Pressure & Humidity',
+    expandFullLesson: true,
+  });
+
+  assert.equal(expandedPaginated.usedFallback, false);
+  assert.ok(
+    expandedPaginated.excerptsText.length >= 18000,
+    `Expected >= 18,000 chars for full lesson, got ${expandedPaginated.excerptsText.length}`
+  );
+  assert.ok(expandedPaginated.excerptsText.includes('Sub-topic 5: High Pressure vs Low Pressure'));
+  assert.ok(expandedPaginated.excerptsText.includes('Sub-topic 10: Ministry Exam Solved Applications'));
+  assert.equal(expandedPaginated.excerptsText.includes('Lesson 4: Ozone Layer Depletion'), false);
+
+  // Dedicated >20,000-char unpaginated OCR source for a single lesson must also be passed intact (never truncated to 2,900 chars)
+  const dedicatedLessonText =
+    'Unit 2 Lesson 3: Atmospheric Pressure & Humidity\n' +
+    'تفاصيل المحور الأول عن الضغط الجوي والبارومتر.\n'.repeat(240) +
+    '\nالمحور الأخير في الدرس: العلاقة بين الرطوبة النسبية ونقطة الندى Condensation وتكون السحب.\n' +
+    'تطبيقات وأسئلة علل في نهاية الدرس الثالث.\n'.repeat(240);
+  assert.ok(dedicatedLessonText.length >= 18000);
+
+  const ocrSingleLesson: SourceItem = {
+    id: 'src_ocr_lesson3',
+    subjectId: 'science',
+    title: 'OCR Unit 2 Lesson 3',
+    type: 'summary_sheet',
+    content: dedicatedLessonText,
+    charCount: dedicatedLessonText.length,
+    active: true,
+    createdAt: '2026-12-14T00:00:00Z',
+  };
+
+  const expandedUnpaginated = extractRelevantSourceExcerpts({
+    activeSources: [ocrSingleLesson],
+    branchTitle: 'Unit 2',
+    lessonTitle: 'Lesson 3: Atmospheric Pressure & Humidity',
+    expandFullLesson: true,
+  });
+
+  assert.equal(expandedUnpaginated.usedFallback, false);
+  assert.ok(
+    expandedUnpaginated.excerptsText.length >= 18000,
+    `Expected >= 18,000 chars for dedicated single-lesson OCR, got ${expandedUnpaginated.excerptsText.length}`
+  );
+  assert.ok(expandedUnpaginated.excerptsText.includes('المحور الأخير في الدرس'));
+  assert.ok(expandedUnpaginated.excerptsText.includes('تطبيقات وأسئلة علل في نهاية الدرس الثالث'));
+});
+
+test('collectFormattedActiveSourcesForResearch collects ALL active source formats with explicit tags, preserves timestamps, deduplicates, and caps at 60,000 chars', () => {
+  assert.equal(RESEARCH_SOURCES_MAX_CHARS, 60_000);
+
+  const ocrBook: SourceItem = {
+    id: 'src_book_1',
+    subjectId: 'history',
+    title: 'كتاب الوزارة التاريخ',
+    type: 'ministry_book',
+    content: [
+      '--- [صفحة 26] ---\nأرسل الملك سنفرو 40 سفينة إلى فينيقيا لجلب خشب الأرز في عصر بناة الأهرام.',
+      '--- [صفحة 68] ---\nخاض الملك رمسيس الثالث أول معركة بحرية ضد شعوب البحر في عصر المجد الحربي.',
+    ].join('\n\n'),
+    charCount: 300,
+    active: true,
+    createdAt: '2026-12-14T00:00:00Z',
+  };
+
+  const ytVideo: SourceItem = {
+    id: 'src_yt_1',
+    subjectId: 'history',
+    title: 'مراجعة الدولة القديمة والتريكات',
+    type: 'video_link',
+    sourceUrl: 'https://www.youtube.com/watch?v=abc123XYZ89',
+    content:
+      '[01:20] أهلاً بكم في شرح عصر بناة الأهرام.\n[04:15] تريكة مهمة: أول أسطول بحري كان في عهد سنفرو وليس رمسيس الثالث.',
+    charCount: 220,
+    active: true,
+    createdAt: '2026-12-14T00:00:00Z',
+  };
+
+  const summaryNote: SourceItem = {
+    id: 'src_note_1',
+    subjectId: 'history',
+    title: 'ملخص ليلة الامتحان.docx',
+    type: 'summary_sheet',
+    content: 'مقارنة سريعة بين عصور الدولة القديمة والوسطى والحديثة.',
+    charCount: 80,
+    active: true,
+    createdAt: '2026-12-14T00:00:00Z',
+  };
+
+  // Duplicate of summaryNote should be deduplicated cleanly
+  const duplicateNote: SourceItem = {
+    ...summaryNote,
+    id: 'src_note_dup',
+  };
+
+  // Inactive source must NOT be included
+  const inactiveSource: SourceItem = {
+    id: 'src_inactive',
+    subjectId: 'history',
+    title: 'مصدر غير مفعل',
+    type: 'summary_sheet',
+    content: 'محتوى غير مفعل لا يجب أن يظهر',
+    charCount: 40,
+    active: false,
+    createdAt: '2026-12-14T00:00:00Z',
+  };
+
+  const collected = collectFormattedActiveSourcesForResearch({
+    activeSources: [summaryNote, ytVideo, ocrBook, duplicateNote, inactiveSource],
+    lessonTitle: 'عصر بناة الأهرام',
+    queryText: 'الأساطيل البحرية لأول مرة',
+  });
+
+  assert.equal(collected.includedSourcesCount, 3);
+  assert.ok(collected.sourcesText.includes('[مصدر كتاب مصور OCR: كتاب الوزارة التاريخ - صفحة 26]'));
+  assert.ok(collected.sourcesText.includes('[مصدر كتاب مصور OCR: كتاب الوزارة التاريخ - صفحة 68]'));
+  assert.ok(
+    collected.sourcesText.includes(
+      '[مصدر فيديو يوتيوب: مراجعة الدولة القديمة والتريكات | الرابط/المعرف: abc123XYZ89]'
+    )
+  );
+  assert.ok(collected.sourcesText.includes('[04:15]'));
+  assert.ok(collected.sourcesText.includes('[مصدر ملف/ملخص: ملخص ليلة الامتحان.docx]'));
+  assert.equal(collected.sourcesText.includes('محتوى غير مفعل'), false);
+
+  // Official OCRed book must be prioritized first ahead of notes
+  assert.ok(
+    collected.sourcesText.indexOf('[مصدر كتاب مصور OCR:') <
+      collected.sourcesText.indexOf('[مصدر ملف/ملخص:')
+  );
+
+  // When total sources exceed 60,000 chars, output stays <= 60,000 chars AND retains BOTH OCR book AND YouTube transcript
+  const hugeOcrPages = Array.from(
+    { length: 70 },
+    (_, i) =>
+      `--- [صفحة ${i + 1}] ---\nشرح تفصيلي لعصر بناة الأهرام والملك سنفرو وخشب الأرز صفحة رقم ${i + 1}. ` +
+      'تفاصيل منهجية إضافية من كتاب الوزارة. '.repeat(28)
+  ).join('\n\n');
+
+  const hugeOcrBook: SourceItem = {
+    ...ocrBook,
+    id: 'src_huge_book',
+    content: hugeOcrPages,
+    charCount: hugeOcrPages.length,
+  };
+
+  const capped = collectFormattedActiveSourcesForResearch({
+    activeSources: [hugeOcrBook, ytVideo, summaryNote],
+    lessonTitle: 'عصر بناة الأهرام',
+    queryText: 'سنفرو الأساطيل البحرية',
+  });
+
+  assert.ok(capped.totalChars <= RESEARCH_SOURCES_MAX_CHARS);
+  assert.ok(capped.sourcesText.includes('[مصدر كتاب مصور OCR: كتاب الوزارة التاريخ'));
+  assert.ok(capped.sourcesText.includes('[مصدر فيديو يوتيوب: مراجعة الدولة القديمة والتريكات'));
+  assert.ok(capped.sourcesText.includes('[04:15]'));
+});
+
+
 
 
 

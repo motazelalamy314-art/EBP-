@@ -194,6 +194,8 @@ export interface OpenRouterRequestPayload {
   messages: OpenRouterMessage[];
   temperature: number;
   top_p: number;
+  frequency_penalty?: number;
+  presence_penalty?: number;
   max_tokens?: number;
   response_format?: { type: 'json_object' };
   tools?: OpenRouterToolDefinition[];
@@ -328,6 +330,13 @@ export function hasStrictArabicSystemDirective(messages: OpenRouterMessage[]): b
   );
 }
 
+export function isDetailedExplanationSystemPrompt(text: string): boolean {
+  return (
+    text.includes('وضع الشرح: "بالتفصيل"') ||
+    text.includes('ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد')
+  );
+}
+
 export function isExamOrQuizOrQaSystemPrompt(text: string): boolean {
   return (
     text.includes('وضع الشرح: "امتحان"') ||
@@ -419,6 +428,8 @@ export function buildOpenRouterPayload(params: {
   modelsOverride?: string[];
   temperature?: number;
   top_p?: number;
+  frequency_penalty?: number;
+  presence_penalty?: number;
   maxTokens?: number;
   jsonMode?: boolean;
   enableWebsiteControl?: boolean;
@@ -433,6 +444,14 @@ export function buildOpenRouterPayload(params: {
     typeof params.top_p === 'number' && Number.isFinite(params.top_p)
       ? Math.min(1, Math.max(0, params.top_p))
       : OPENROUTER_DEFAULT_TOP_P;
+  const frequency_penalty =
+    typeof params.frequency_penalty === 'number' && Number.isFinite(params.frequency_penalty)
+      ? Math.min(2, Math.max(-2, params.frequency_penalty))
+      : undefined;
+  const presence_penalty =
+    typeof params.presence_penalty === 'number' && Number.isFinite(params.presence_penalty)
+      ? Math.min(2, Math.max(-2, params.presence_penalty))
+      : undefined;
 
   const normalizedMessages = applyEgyptianArabicSystemRule(params.messages);
   const hasExplicitSystem = params.messages.some((m) => m.role === 'system');
@@ -468,11 +487,20 @@ export function buildOpenRouterPayload(params: {
   const dedupedModels = Array.from(new Set(mergedModels));
   const models = dedupedModels.slice(0, OPENROUTER_MAX_MODELS);
 
+  const isDetailedModePrompt = normalizedMessages.some(
+    (m) =>
+      m.role === 'system' &&
+      typeof m.content === 'string' &&
+      isDetailedExplanationSystemPrompt(m.content)
+  );
+
   const alreadyHasDiagramRule = normalizedMessages.some(
     (m) =>
       m.role === 'system' &&
       typeof m.content === 'string' &&
-      (m.content.includes('```diagram') || m.content.includes('"parentId": null'))
+      (m.content.includes('```diagram') ||
+        m.content.includes('"parentId": null') ||
+        m.content.includes('ASCII / Mermaid'))
   );
   const alreadyHasNahwRule = normalizedMessages.some(
     (m) =>
@@ -544,12 +572,17 @@ export function buildOpenRouterPayload(params: {
     return nextContent === m.content ? m : { ...m, content: nextContent };
   });
 
+  const defaultMaxTokens =
+    isDetailedModePrompt && !params.jsonMode && !isOcrRequest
+      ? OPENROUTER_MAX_ALLOWED_TOKENS
+      : OPENROUTER_DEFAULT_MAX_TOKENS;
+
   const resolvedMaxTokens =
     typeof params.maxTokens === 'number' &&
     Number.isFinite(params.maxTokens) &&
     params.maxTokens > 0
       ? Math.min(OPENROUTER_MAX_ALLOWED_TOKENS, Math.floor(params.maxTokens))
-      : OPENROUTER_DEFAULT_MAX_TOKENS;
+      : defaultMaxTokens;
 
   const payload: OpenRouterRequestPayload = {
     model: models[0],
@@ -561,6 +594,8 @@ export function buildOpenRouterPayload(params: {
     messages: finalMessages,
     temperature,
     top_p,
+    ...(frequency_penalty !== undefined ? { frequency_penalty } : {}),
+    ...(presence_penalty !== undefined ? { presence_penalty } : {}),
     max_tokens: resolvedMaxTokens,
   };
 
@@ -1159,10 +1194,13 @@ export async function callOpenRouterChat(params: {
   model?: string;
   temperature?: number;
   top_p?: number;
+  frequency_penalty?: number;
+  presence_penalty?: number;
   maxTokens?: number;
   jsonMode?: boolean;
   enableWebsiteControl?: boolean;
   preferHighReasoning?: boolean;
+  preferOpenRouterFirst?: boolean;
   expectedQuestionCount?: number;
   appUrl?: string;
   fetchFn?: typeof fetch;
@@ -1200,7 +1238,23 @@ export async function callOpenRouterChat(params: {
       : 'http://localhost:3000';
   const hasImages = messagesContainImages(params.messages);
   const shouldSendTools = params.enableWebsiteControl !== false && !params.jsonMode;
-  const preferHighReasoning = params.preferHighReasoning === true;
+  const isDetailedModeRequest =
+    !params.jsonMode &&
+    params.messages.some(
+      (m) =>
+        m.role === 'system' &&
+        typeof m.content === 'string' &&
+        isDetailedExplanationSystemPrompt(m.content)
+    );
+  const preferHighReasoning = params.preferHighReasoning === true || isDetailedModeRequest;
+  const requestedMaxTokens =
+    typeof params.maxTokens === 'number' &&
+    Number.isFinite(params.maxTokens) &&
+    params.maxTokens > 0
+      ? params.maxTokens
+      : isDetailedModeRequest
+        ? OPENROUTER_MAX_ALLOWED_TOKENS
+        : undefined;
   const expectedQuestionCount =
     typeof params.expectedQuestionCount === 'number' &&
     Number.isFinite(params.expectedQuestionCount) &&
@@ -1233,7 +1287,9 @@ export async function callOpenRouterChat(params: {
       : highReasoningModelsOverride,
     temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
     top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
-    maxTokens: params.maxTokens,
+    frequency_penalty: params.frequency_penalty,
+    presence_penalty: params.presence_penalty,
+    maxTokens: requestedMaxTokens,
     jsonMode: params.jsonMode,
     enableWebsiteControl: shouldSendTools,
   });
@@ -1334,8 +1390,14 @@ export async function callOpenRouterChat(params: {
   };
 
   // For SnapSolve high-reasoning mode, prioritize Gemini Direct (gemini-3.5-flash-lite) first
-  // unless an explicit strong OpenRouter model was specifically requested.
-  if (preferHighReasoning && geminiKey && !explicitStrongOpenRouterModel) {
+  // unless an explicit strong OpenRouter model was specifically requested OR Stage 1 Gemini research already ran
+  // and requested OpenRouter Stage 2 first (when OPENROUTER_API_KEY is available).
+  if (
+    preferHighReasoning &&
+    geminiKey &&
+    !explicitStrongOpenRouterModel &&
+    !(params.preferOpenRouterFirst && apiKey)
+  ) {
     const directWinner = await tryGeminiDirect();
     if (directWinner) {
       return {
@@ -1452,6 +1514,8 @@ export async function callOpenRouterChat(params: {
           modelsOverride: modelsForFollowUp,
           temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
           top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+          frequency_penalty: params.frequency_penalty,
+          presence_penalty: params.presence_penalty,
           maxTokens: params.maxTokens,
           jsonMode: false,
           enableWebsiteControl: false,
@@ -1489,6 +1553,8 @@ export async function callOpenRouterChat(params: {
             modelsOverride: modelsForFollowUp,
             temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
             top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
+            frequency_penalty: params.frequency_penalty,
+            presence_penalty: params.presence_penalty,
             maxTokens: params.maxTokens,
             jsonMode: false,
             enableWebsiteControl: false,
@@ -1532,7 +1598,9 @@ export async function callOpenRouterChat(params: {
         modelsOverride: candidateGroup,
         temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
         top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
-        maxTokens: params.maxTokens,
+        frequency_penalty: params.frequency_penalty,
+        presence_penalty: params.presence_penalty,
+        maxTokens: requestedMaxTokens,
         jsonMode: params.jsonMode,
         enableWebsiteControl: shouldSendTools,
       });
@@ -1567,7 +1635,9 @@ export async function callOpenRouterChat(params: {
               modelsOverride: candidateGroup,
               temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
               top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
-              maxTokens: params.maxTokens,
+              frequency_penalty: params.frequency_penalty,
+              presence_penalty: params.presence_penalty,
+              maxTokens: requestedMaxTokens,
               jsonMode: params.jsonMode,
               enableWebsiteControl: false,
             });
@@ -1588,7 +1658,9 @@ export async function callOpenRouterChat(params: {
               modelsOverride: candidateGroup,
               temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
               top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
-              maxTokens: params.maxTokens,
+              frequency_penalty: params.frequency_penalty,
+              presence_penalty: params.presence_penalty,
+              maxTokens: requestedMaxTokens,
               jsonMode: false,
               enableWebsiteControl: false,
             });
@@ -1608,7 +1680,9 @@ export async function callOpenRouterChat(params: {
               modelsOverride: candidateGroup,
               temperature: params.temperature ?? OPENROUTER_DEFAULT_TEMPERATURE,
               top_p: params.top_p ?? OPENROUTER_DEFAULT_TOP_P,
-              maxTokens: params.maxTokens,
+              frequency_penalty: params.frequency_penalty,
+              presence_penalty: params.presence_penalty,
+              maxTokens: requestedMaxTokens,
               jsonMode: false,
               enableWebsiteControl: false,
             });

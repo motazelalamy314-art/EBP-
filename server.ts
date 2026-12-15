@@ -26,6 +26,10 @@ import {
   SnapSolveExtractError,
   extractSnapQuestionsWithGemini,
 } from './server/snapSolve.ts';
+import {
+  researchSourcesWithGemini,
+  type ResearchGeminiGenerateFn,
+} from './server/researchSources.ts';
 
 let __filename = '';
 let __dirname = process.cwd();
@@ -45,6 +49,7 @@ export interface CreateAppOptions {
   openRouterApiKey?: string;
   geminiApiKey?: string;
   mistralApiKey?: string;
+  researchGenerateFn?: ResearchGeminiGenerateFn;
 }
 
 function resolveRequestAppUrl(req: Request): string | undefined {
@@ -235,10 +240,13 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         model?: unknown;
         temperature?: unknown;
         top_p?: unknown;
+        frequency_penalty?: unknown;
+        presence_penalty?: unknown;
         maxTokens?: unknown;
         jsonMode?: unknown;
         enableWebsiteControl?: unknown;
         preferHighReasoning?: unknown;
+        preferOpenRouterFirst?: unknown;
         expectedQuestionCount?: unknown;
         mistralApiKey?: unknown;
       };
@@ -248,12 +256,23 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       const temperature =
         typeof body.temperature === 'number' ? body.temperature : 0.3;
       const top_p = typeof body.top_p === 'number' ? body.top_p : 0.85;
+      const frequency_penalty =
+        typeof body.frequency_penalty === 'number' &&
+        Number.isFinite(body.frequency_penalty)
+          ? Math.min(2, Math.max(-2, body.frequency_penalty))
+          : undefined;
+      const presence_penalty =
+        typeof body.presence_penalty === 'number' &&
+        Number.isFinite(body.presence_penalty)
+          ? Math.min(2, Math.max(-2, body.presence_penalty))
+          : undefined;
       const maxTokens =
         typeof body.maxTokens === 'number' ? body.maxTokens : undefined;
       const jsonMode = body.jsonMode === true;
       const enableWebsiteControl =
         body.enableWebsiteControl !== false && !jsonMode;
       const preferHighReasoning = body.preferHighReasoning === true;
+      const preferOpenRouterFirst = body.preferOpenRouterFirst === true;
       const expectedQuestionCount =
         typeof body.expectedQuestionCount === 'number' &&
         Number.isFinite(body.expectedQuestionCount) &&
@@ -269,10 +288,13 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         model,
         temperature,
         top_p,
+        frequency_penalty,
+        presence_penalty,
         maxTokens,
         jsonMode,
         enableWebsiteControl,
         preferHighReasoning,
+        preferOpenRouterFirst,
         expectedQuestionCount,
         appUrl: resolveRequestAppUrl(req),
       });
@@ -309,6 +331,43 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
   apiRouter
     .route('/chat')
     .post(handleAiChat)
+    .all((_req: Request, res: Response) => {
+      res.status(405).json({
+        ok: false,
+        error: 'طريقة الطلب غير مدعومة. استخدم POST.',
+      });
+    });
+
+  const handleResearchSources = async (req: Request, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        subject?: unknown;
+        lessonTitle?: unknown;
+        queryOrExtractedQuestions?: unknown;
+        sourcesText?: unknown;
+        mode?: unknown;
+      };
+
+      const result = await researchSourcesWithGemini({
+        geminiApiKey: resolveGeminiApiKey(),
+        input: body,
+        generateFn: options.researchGenerateFn,
+      });
+
+      res.json(result);
+    } catch {
+      res.json({
+        ok: true,
+        researchBrief: '',
+        fallbackUsed: true,
+        reason: 'unexpected_error',
+      });
+    }
+  };
+
+  apiRouter
+    .route('/ai/research-sources')
+    .post(handleResearchSources)
     .all((_req: Request, res: Response) => {
       res.status(405).json({
         ok: false,

@@ -33,14 +33,19 @@ import {
   isEnglishStemSubject,
   isLessonLockedForMode,
   isLessonRequiredForMode,
+  isStrictArabicSubject,
   validateStudyRoomInput,
 } from '../utils/studyLogic';
 import {
   DEFAULT_STUDY_SOURCE_MAX_CHARS,
+  DETAILED_LESSON_MIN_SOURCE_CHARS,
   FULL_BOOK_SAMPLING_NOTE,
   extractRelevantSourceExcerpts,
 } from '../utils/sourceLookup';
-import { generateStudyContent } from '../utils/aiClient';
+import {
+  generateStudyContent,
+  researchCurriculumSourcesWithGemini,
+} from '../utils/aiClient';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { STUDY_PAUSED_EVENT, usePomodoro } from '../context/PomodoroContext';
 
@@ -260,18 +265,23 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     ]
       .filter(Boolean)
       .join(' ');
+    const isDetailedMode = selectedMode === 'detailed';
     return extractRelevantSourceExcerpts({
       activeSources,
       lessonTitle: activeLessonTarget,
       branchTitle: selectedBranchTitle,
       userQuery: combinedQuery,
-      maxTotalChars: DEFAULT_STUDY_SOURCE_MAX_CHARS,
+      maxTotalChars: isDetailedMode
+        ? Math.max(DEFAULT_STUDY_SOURCE_MAX_CHARS, DETAILED_LESSON_MIN_SOURCE_CHARS)
+        : DEFAULT_STUDY_SOURCE_MAX_CHARS,
       isFullBookReview: isFullBookReviewMode,
+      expandFullLesson: isDetailedMode,
     });
   }, [
     activeSources,
     activeLessonTarget,
     selectedBranchTitle,
+    selectedMode,
     isSpecificMode,
     customTopic,
     userQuestion,
@@ -361,6 +371,30 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setLastQuizScore(null);
 
     try {
+      const combinedQuery = [
+        isSpecificMode ? specificPartText : '',
+        userQuestion.trim(),
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      // Stage 1: Gemini 3.5 Flash-Lite scans ALL active curriculum sources (YouTube transcripts, OCRed books, files)
+      let researchBrief = '';
+      if (activeSources.length > 0) {
+        const researchResult = await researchCurriculumSourcesWithGemini({
+          subject: currentSubjectDisplay,
+          lessonTitle: activeLessonTarget || topicDisplay,
+          branchTitle: selectedBranchTitle || undefined,
+          queryOrExtractedQuestions: combinedQuery || topicDisplay,
+          activeSources,
+          mode: selectedMode,
+        });
+        if (generationSessionRef.current !== activeGenId) {
+          return;
+        }
+        researchBrief = researchResult.researchBrief;
+      }
+
       const systemInstruction = buildModeSystemPrompt({
         modeId: selectedMode,
         basePersona: state.settings.systemInstruction,
@@ -374,10 +408,16 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         lessonTitle: activeLessonTarget || undefined,
         specificPart: isSpecificMode ? specificPartText : undefined,
         userQuery: userQuestion.trim() || undefined,
+        researchBrief: researchBrief || undefined,
       });
 
       const isExamMode =
         selectedMode === 'exam' || selectedMode === 'comprehensive_exam';
+      const isDetailedMode = selectedMode === 'detailed';
+      const isStrictArabic = isStrictArabicSubject(currentSubjectDisplay, currentSubject.id);
+      const detailedDefaultInstruction = isStrictArabic
+        ? `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في درس "${topicDisplay}" بالتفصيل الممل والعميق من الألف للياء بناءً على كامل نصوص المصادر المرفقة، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
+        : `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في درس "${topicDisplay}" بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء اعتماداً على كامل نص المصادر المرفقة، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع القوانين والوحدات بصيغة LaTeX ($ ... $)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ورسم توضيحي ASCII / Mermaid بسيط بالمصطلحات الإنجليزية/اللاتينية، وقسم الحالات الشاذة والاستثناءات.`;
       const promptParts = [
         `المادة: ${currentSubjectDisplay}`,
         selectedBranchTitle ? `الوحدة / الفرع: ${selectedBranchTitle}` : '',
@@ -389,19 +429,17 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               userQuestion.trim() ? `\nتوجيه إضافي من الطالب:\n${userQuestion.trim()}` : ''
             }`
           : userQuestion.trim()
-            ? `طلب / سؤال الطالب:\n${userQuestion.trim()}`
+            ? isDetailedMode
+              ? `${detailedDefaultInstruction}\nطلب / توجيه إضافي من الطالب:\n${userQuestion.trim()}`
+              : `طلب / سؤال الطالب:\n${userQuestion.trim()}`
             : isExamMode
               ? `أنشئ "${currentModeMeta.label}" على "${topicDisplay}" وفقاً لمواصفات الورقة الامتحانية والنماذج الاسترشادية الرسمية للوزارة.`
-              : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
+              : isDetailedMode
+                ? detailedDefaultInstruction
+                : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
       ].filter(Boolean);
 
-      const combinedQuery = [
-        isSpecificMode ? specificPartText : '',
-        userQuestion.trim(),
-      ]
-        .filter(Boolean)
-        .join(' ');
-
+      // Stage 2: OpenRouter generates the final pedagogical output grounded in Gemini's verified researchBrief
       const result = await generateStudyContent({
         settings: state.settings,
         modeId: selectedMode,
@@ -414,6 +452,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         lessonTitle: activeLessonTarget || undefined,
         userQuery: combinedQuery || undefined,
         attachedImages: sourceLookupPreview?.matchedImages,
+        researchBrief: researchBrief || undefined,
       });
 
       if (generationSessionRef.current !== activeGenId) {

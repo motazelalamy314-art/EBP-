@@ -37,6 +37,8 @@ import {
 } from './sourceAnalysis';
 import {
   DEFAULT_STUDY_SOURCE_MAX_CHARS,
+  RESEARCH_SOURCES_MAX_CHARS,
+  collectFormattedActiveSourcesForResearch,
   extractRelevantSourceExcerpts,
   isSafeSourceImageDataUrl,
   type MatchedSourceImage,
@@ -302,6 +304,7 @@ export function buildVisualAndCitationInstructions(params: {
   includeDiagrams?: boolean;
   includeWebImages?: boolean;
   isTeacherChat?: boolean;
+  allowAsciiOrMermaid?: boolean;
 }): string {
   const {
     activeSources = [],
@@ -311,6 +314,7 @@ export function buildVisualAndCitationInstructions(params: {
     includeDiagrams = true,
     includeWebImages = true,
     isTeacherChat = false,
+    allowAsciiOrMermaid = false,
   } = params;
   const sections: string[] = [];
   const webImageForbidden = isWebImageForbiddenSubject(subjectNameAr, subjectId);
@@ -428,10 +432,12 @@ export function buildVisualAndCitationInstructions(params: {
           ];
 
     const diagramRules = [
-      '### تعليمات المخططات الغنية والتفصيلية (كود ```diagram بصيغة JSON الصالحة حصرياً):',
-      '- استخدم حصرياً كتلة ```diagram تحتوي على كائن JSON صالح يضم `"title"` و`"nodes"` (ويمكن تحديد `"type": "hierarchy"` أو `"type": "comparison"` وإضافة `"badge"` مختصرة لكل فرع لتقسيم الخط الزمني والأسباب والنتائج والمقارنات والقواعد إلى بطاقات منظمة).',
-      '- **يُمنع تماماً** استخدام صيغة `mermaid` أو `flowchart` أو `mindmap` أو كتابة كود `<svg>` خام يدوياً.',
-      '- التزم بهذا البناء الحرفي في كل مخطط بحيث تحتوي عقدة الجذر على `"parentId": null` وتتفرع منها العقد الأبناء عبر `"parentId": "1"`، مع كتابة القاعدة والمثال واضحين داخل `"title"` و`"subtitle"`:',
+      '### تعليمات المخططات الغنية والتفصيلية (كود ```diagram بصيغة JSON الصالحة):',
+      '- استخدم كتلة ```diagram تحتوي على كائن JSON صالح يضم `"title"` و`"nodes"` (ويمكن تحديد `"type": "hierarchy"` أو `"type": "comparison"` وإضافة `"badge"` مختصرة لكل فرع لتقسيم الخط الزمني والأسباب والنتائج والمقارنات والقواعد إلى بطاقات منظمة).',
+      allowAsciiOrMermaid && !strictArabic
+        ? '- في وضع «بالتفصيل» للمواد العلمية والرياضية والتقنية، يُسمح أيضاً بإضافة رسم توضيحي ASCII أو ```mermaid بسيط يوضح العلاقة بين عناصر الدرس، بشرط كتابة جميع المصطلحات والعُقد داخل الرسومات العلمية بالإنجليزية أو اللاتينية فقط (مثل Atmospheric Pressure, Humidity, Condensation) دون كتابة كود `<svg>` خام يدوياً.'
+        : '- **يُمنع تماماً** استخدام صيغة `mermaid` أو `flowchart` أو `mindmap` أو كتابة كود `<svg>` خام يدوياً.',
+      '- التزم بهذا البناء الحرفي في كل مخطط ```diagram بحيث تحتوي عقدة الجذر على `"parentId": null` وتتفرع منها العقد الأبناء عبر `"parentId": "1"`، مع كتابة القاعدة والمثال واضحين داخل `"title"` و`"subtitle"`:',
       ...diagramJsonExample,
       strictArabic
         ? '- قاعدة صارمة لمواد (اللغة العربية، الفلسفة والمنطق، التاريخ، التربية الدينية): جميع القيم النصية الظاهرة داخل `"title"` و`"subtitle"` و`"badge"` يجب أن تكون بالعربية الواضحة فقط مع صفر كلمات إنجليزية أو حروف أجنبية ظاهرة للطالب (وتبقى أسماء مفاتيح JSON كما هي).'
@@ -471,6 +477,105 @@ export function buildVisualAndCitationInstructions(params: {
   return sections.join('\n\n');
 }
 
+export const STAGE2_FREQUENCY_PENALTY = 0.45;
+export const STAGE2_PRESENCE_PENALTY = 0.25;
+
+export interface CurriculumResearchClientResult {
+  researchBrief: string;
+  fallbackUsed: boolean;
+  includedSourcesCount: number;
+  model?: string;
+}
+
+/**
+ * Stage 1 of the two-stage pipeline: collects ALL active source formats (YouTube transcripts,
+ * OCRed book pages, PDFs, DOCX, TXT, summaries, web articles, and notes — up to 60,000 chars)
+ * and sends them to POST /api/ai/research-sources (Gemini 3.5 Flash-Lite at temperature 0.1).
+ * Gracefully falls back to `{ researchBrief: '', fallbackUsed: true }` on empty sources, missing key,
+ * network error, or timeout so the student's study flow is NEVER blocked.
+ */
+export async function researchCurriculumSourcesWithGemini(params: {
+  subject: string;
+  lessonTitle?: string;
+  branchTitle?: string;
+  queryOrExtractedQuestions?: string;
+  activeSources: SourceItem[];
+  mode?: string;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<CurriculumResearchClientResult> {
+  const collected = collectFormattedActiveSourcesForResearch({
+    activeSources: params.activeSources || [],
+    lessonTitle: params.lessonTitle,
+    branchTitle: params.branchTitle,
+    queryText: params.queryOrExtractedQuestions,
+    maxTotalChars: RESEARCH_SOURCES_MAX_CHARS,
+  });
+
+  if (!collected.sourcesText) {
+    return {
+      researchBrief: '',
+      fallbackUsed: true,
+      includedSourcesCount: 0,
+    };
+  }
+
+  const fetchImpl = params.fetchFn || fetch;
+  const timeoutMs =
+    typeof params.timeoutMs === 'number' && params.timeoutMs > 0
+      ? params.timeoutMs
+      : 32_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const resp = await fetchImpl('/api/ai/research-sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: params.subject,
+        lessonTitle: params.lessonTitle || '',
+        queryOrExtractedQuestions: params.queryOrExtractedQuestions || '',
+        sourcesText: collected.sourcesText,
+        mode: params.mode || '',
+      }),
+      signal: controller.signal,
+    });
+
+    if (!resp.ok) {
+      return {
+        researchBrief: '',
+        fallbackUsed: true,
+        includedSourcesCount: collected.includedSourcesCount,
+      };
+    }
+
+    const data = (await resp.json().catch(() => null)) as {
+      researchBrief?: unknown;
+      fallbackUsed?: unknown;
+      model?: unknown;
+    } | null;
+
+    const brief =
+      typeof data?.researchBrief === 'string' ? data.researchBrief.trim() : '';
+
+    return {
+      researchBrief: brief,
+      fallbackUsed: !brief || data?.fallbackUsed === true,
+      includedSourcesCount: collected.includedSourcesCount,
+      model: typeof data?.model === 'string' ? data.model : undefined,
+    };
+  } catch {
+    return {
+      researchBrief: '',
+      fallbackUsed: true,
+      includedSourcesCount: collected.includedSourcesCount,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function callBackendOpenRouterWithTools(params: {
   messages: Array<{
     role: 'system' | 'user' | 'assistant';
@@ -479,11 +584,14 @@ async function callBackendOpenRouterWithTools(params: {
   model?: string;
   temperature?: number;
   top_p?: number;
+  frequency_penalty?: number;
+  presence_penalty?: number;
   maxTokens?: number;
   jsonMode?: boolean;
   response_format?: { type: 'json_object' };
   enableWebsiteControl?: boolean;
   preferHighReasoning?: boolean;
+  preferOpenRouterFirst?: boolean;
   expectedQuestionCount?: number;
 }): Promise<{
   text: string;
@@ -598,9 +706,13 @@ async function callBackendOpenRouter(params: {
   model?: string;
   temperature?: number;
   top_p?: number;
+  frequency_penalty?: number;
+  presence_penalty?: number;
   maxTokens?: number;
   jsonMode?: boolean;
   response_format?: { type: 'json_object' };
+  preferHighReasoning?: boolean;
+  preferOpenRouterFirst?: boolean;
 }): Promise<string> {
   const res = await callBackendOpenRouterWithTools({
     ...params,
@@ -628,6 +740,7 @@ async function callGeminiDirect(params: {
   thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
   temperature?: number;
   topP?: number;
+  maxOutputTokens?: number;
 }): Promise<string> {
   const {
     apiKey,
@@ -640,6 +753,7 @@ async function callGeminiDirect(params: {
     thinkingLevel,
     temperature = DEFAULT_CHAT_TEMPERATURE,
     topP = DEFAULT_CHAT_TOP_P,
+    maxOutputTokens,
   } = params;
 
   const cleanKey = apiKey.trim();
@@ -670,6 +784,9 @@ async function callGeminiDirect(params: {
     temperature,
     topP,
   };
+  if (typeof maxOutputTokens === 'number' && maxOutputTokens > 0) {
+    generationConfig.maxOutputTokens = Math.floor(maxOutputTokens);
+  }
   if (responseMimeType) {
     generationConfig.responseMimeType = responseMimeType;
   }
@@ -764,6 +881,7 @@ async function callOpenAiCompatible(params: {
   jsonMode?: boolean;
   temperature?: number;
   top_p?: number;
+  maxTokens?: number;
 }): Promise<string> {
   const cleanUrl = validateExternalOpenAiUrl(params.baseUrl);
   const key = params.apiKey.trim();
@@ -780,6 +898,9 @@ async function callOpenAiCompatible(params: {
       { role: 'user', content: params.userContent },
     ],
   };
+  if (typeof params.maxTokens === 'number' && params.maxTokens > 0) {
+    body.max_tokens = Math.floor(params.maxTokens);
+  }
   if (params.jsonMode) {
     body.response_format = { type: 'json_object' };
   }
@@ -1244,6 +1365,7 @@ export async function generateStudyContent(params: {
   lessonTitle?: string;
   userQuery?: string;
   attachedImages?: MatchedSourceImage[];
+  researchBrief?: string;
 }): Promise<{ text: string; questions?: QuizQuestion[] }> {
   assertStudyAllowedDuringPomodoro();
   const {
@@ -1258,6 +1380,7 @@ export async function generateStudyContent(params: {
     lessonTitle,
     userQuery,
     attachedImages,
+    researchBrief,
   } = params;
   const strictArabic =
     isStrictArabicSubject(subjectNameAr, subjectId) ||
@@ -1287,6 +1410,8 @@ export async function generateStudyContent(params: {
     lessonTitle,
     userQuery
   );
+  const isDetailedMode = modeId === 'detailed';
+  const detailedMaxTokens = isDetailedMode ? 8192 : undefined;
   const useVisualExplanationAids = isVisualExplanationMode(modeId);
   const visualCitationBlock = useVisualExplanationAids
     ? buildVisualAndCitationInstructions({
@@ -1297,6 +1422,7 @@ export async function generateStudyContent(params: {
         includeDiagrams: true,
         includeWebImages: !webImageForbidden,
         isTeacherChat: false,
+        allowAsciiOrMermaid: isDetailedMode && !strictArabic,
       })
     : modeId === 'qa'
       ? buildVisualAndCitationInstructions({
@@ -1414,6 +1540,7 @@ export async function generateStudyContent(params: {
       model,
       systemInstruction: augmentedSystemInstruction,
       userContent: buildOpenAiMultimodalContent(userPrompt, matchedImages, strictArabic),
+      maxTokens: detailedMaxTokens,
     });
     return { text: finalizeStudyText(text) };
   }
@@ -1479,8 +1606,14 @@ export async function generateStudyContent(params: {
       return { text: '', questions: sanitizeQuestionsOutput(rawMapped, strictArabic) };
     }
 
+    const hasVerifiedBrief = Boolean((researchBrief || '').trim());
     const text = await callBackendOpenRouter({
       model: backendModel,
+      frequency_penalty: STAGE2_FREQUENCY_PENALTY,
+      presence_penalty: STAGE2_PRESENCE_PENALTY,
+      maxTokens: detailedMaxTokens,
+      preferHighReasoning: isDetailedMode ? true : undefined,
+      preferOpenRouterFirst: hasVerifiedBrief,
       messages: [
         { role: 'system', content: augmentedSystemInstruction },
         {
@@ -1589,13 +1722,14 @@ export async function generateStudyContent(params: {
     primaryModel: model,
     fallbackModel: DEFAULT_GEMINI_MODEL,
     maxAttempts: 2,
-    timeoutMs: 30000,
+    timeoutMs: isDetailedMode ? 60000 : 30000,
     operation: (activeModel) =>
       callGeminiDirect({
         apiKey,
         model: activeModel,
         systemInstruction: augmentedSystemInstruction,
         parts: buildGeminiPartsWithImages(userPrompt, matchedImages, strictArabic),
+        maxOutputTokens: detailedMaxTokens,
         thinkingLevel:
           activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
             ? 'LOW'
@@ -2452,6 +2586,7 @@ export async function sendTeacherChatTurn(params: {
   subjectNameAr?: string;
   branchTitle?: string;
   lessonTitle?: string;
+  researchBrief?: string;
 }): Promise<TeacherChatTurnResult> {
   assertStudyAllowedDuringPomodoro();
   const {
@@ -2463,6 +2598,7 @@ export async function sendTeacherChatTurn(params: {
     subjectNameAr,
     branchTitle,
     lessonTitle,
+    researchBrief,
   } = params;
   const turns = normalizeTeacherChatTurns(messages);
   if (turns.length === 0) {
@@ -2634,11 +2770,15 @@ export async function sendTeacherChatTurn(params: {
   }
 
   if (shouldUseBackendOpenRouter(settings)) {
+    const hasVerifiedBrief = Boolean((researchBrief || '').trim());
     const backendResult = await callBackendOpenRouterWithTools({
       model: resolveBackendModel(settings),
       temperature: DEFAULT_CHAT_TEMPERATURE,
       top_p: DEFAULT_CHAT_TOP_P,
+      frequency_penalty: STAGE2_FREQUENCY_PENALTY,
+      presence_penalty: STAGE2_PRESENCE_PENALTY,
       enableWebsiteControl: true,
+      preferOpenRouterFirst: hasVerifiedBrief,
       messages: [
         { role: 'system', content: effectiveSystemInstruction },
         ...turns.map((t, idx) => ({
@@ -2843,6 +2983,7 @@ export async function solveHomeworkMultimodal(params: {
   detectedQuestionCount?: number;
   activeSources: SourceItem[];
   messages: SnapSolveMessage[];
+  researchBrief?: string;
 }): Promise<SnapSolveTurnResult> {
   assertStudyAllowedDuringPomodoro();
   const {
@@ -2855,6 +2996,7 @@ export async function solveHomeworkMultimodal(params: {
     detectedQuestionCount,
     activeSources,
     messages,
+    researchBrief,
   } = params;
 
   const validMessages = messages.filter(
@@ -2899,6 +3041,7 @@ export async function solveHomeworkMultimodal(params: {
     detectedQuestionCount: effectiveExpectedQuestionCount ?? detectedQuestionCount,
     activeSources,
     userQuestion: latestUserQuestion,
+    researchBrief,
   });
 
   const citationBlock = buildVisualAndCitationInstructions({
@@ -3105,13 +3248,17 @@ export async function solveHomeworkMultimodal(params: {
       })),
     ];
 
+    const hasVerifiedBrief = Boolean((researchBrief || '').trim());
     const backendResult = await callBackendOpenRouterWithTools({
       model: resolveBackendModel(settings),
       temperature: DEFAULT_CHAT_TEMPERATURE,
       top_p: DEFAULT_CHAT_TOP_P,
+      frequency_penalty: STAGE2_FREQUENCY_PENALTY,
+      presence_penalty: STAGE2_PRESENCE_PENALTY,
       maxTokens: resolvedMaxTokens,
       enableWebsiteControl: false,
       preferHighReasoning: true,
+      preferOpenRouterFirst: hasVerifiedBrief,
       expectedQuestionCount: effectiveExpectedQuestionCount,
       messages: baseChatMessages,
     });
@@ -3136,9 +3283,12 @@ export async function solveHomeworkMultimodal(params: {
           model: resolveBackendModel(settings),
           temperature: DEFAULT_CHAT_TEMPERATURE,
           top_p: DEFAULT_CHAT_TOP_P,
+          frequency_penalty: STAGE2_FREQUENCY_PENALTY,
+          presence_penalty: STAGE2_PRESENCE_PENALTY,
           maxTokens: Math.max(2048, resolvedMaxTokens),
           enableWebsiteControl: false,
           preferHighReasoning: true,
+          preferOpenRouterFirst: hasVerifiedBrief,
           messages: [
             ...baseChatMessages,
             { role: 'assistant', content: reply },

@@ -24,7 +24,10 @@ import {
   isStrictArabicSubject,
   sanitizeStrictArabicOutput,
 } from '../utils/studyLogic';
-import { sendTeacherChatTurn } from '../utils/aiClient';
+import {
+  researchCurriculumSourcesWithGemini,
+  sendTeacherChatTurn,
+} from '../utils/aiClient';
 import { recordUserEvent } from '../utils/eventTracker';
 import {
   dedupeWebsiteCommands,
@@ -266,6 +269,23 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
     setIsLoading(true);
 
     try {
+      // Stage 1: Gemini 3.5 Flash-Lite scans ALL active curriculum sources (YouTube transcripts, OCRed books, files)
+      let researchBrief = '';
+      if (relevantActiveSources.length > 0) {
+        const researchResult = await researchCurriculumSourcesWithGemini({
+          subject: selectedSubjectDisplay || 'محادثة عامة في المنهج',
+          lessonTitle: selectedLessonTitle || undefined,
+          branchTitle: selectedBranchTitle || undefined,
+          queryOrExtractedQuestions: cleanText,
+          activeSources: relevantActiveSources,
+          mode: 'teacher_chat',
+        });
+        if (chatSessionRef.current !== activeChatSession) {
+          return;
+        }
+        researchBrief = researchResult.researchBrief;
+      }
+
       const systemInstruction = buildTeacherChatSystemPrompt({
         basePersona: state.settings.systemInstruction,
         subjectId: selectedSubjectId,
@@ -276,8 +296,10 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         lessonTitle: selectedLessonTitle || undefined,
         activeSources: relevantActiveSources,
         latestUserQuery: cleanText,
+        researchBrief: researchBrief || undefined,
       });
 
+      // Stage 2: OpenRouter generates interactive tutoring reply grounded in Gemini's verified researchBrief
       const turnResult = await sendTeacherChatTurn({
         settings: state.settings,
         systemInstruction,
@@ -290,6 +312,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         subjectNameAr: selectedSubjectDisplay || undefined,
         branchTitle: selectedBranchTitle || undefined,
         lessonTitle: selectedLessonTitle || undefined,
+        researchBrief: researchBrief || undefined,
       });
 
       const structuredTools = dedupeWebsiteCommands([

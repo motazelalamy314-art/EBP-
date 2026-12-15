@@ -21,6 +21,7 @@ import {
 import { normalizeGeminiModelId } from './aiResilience.ts';
 import {
   DEFAULT_STUDY_SOURCE_MAX_CHARS,
+  DETAILED_LESSON_MIN_SOURCE_CHARS,
   FULL_BOOK_SAMPLING_NOTE,
   extractRelevantSourceExcerpts,
   isSafeSourceImageDataUrl,
@@ -1377,6 +1378,7 @@ export function buildModeSystemPrompt(params: {
   lessonTitle?: string;
   specificPart?: string;
   userQuery?: string;
+  researchBrief?: string;
 }): string {
   const {
     modeId,
@@ -1391,6 +1393,7 @@ export function buildModeSystemPrompt(params: {
     lessonTitle,
     specificPart,
     userQuery,
+    researchBrief,
   } = params;
 
   const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
@@ -1453,12 +1456,23 @@ export function buildModeSystemPrompt(params: {
   let sourcesContext =
     '\n\nملاحظة: الطالب لم يفعّل مصادر مرفوعة لهذه المادة بعد، فاشرح بناءً على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) مع تذكيره بلطف في جملة قصيرة أنه يمكنه رفع مصادر المادة من قسم "مصادر المنهج" لدقة أعلى.';
 
-  if (activeSources.length > 0) {
+  const trimmedResearchBrief = (researchBrief || '').trim();
+  if (trimmedResearchBrief) {
+    const safeBrief = strictArabic
+      ? sanitizeStrictArabicOutput(trimmedResearchBrief)
+      : trimmedResearchBrief;
+    const briefDirective = strictArabic
+      ? `تم فحص ومراجعة جميع مصادر الطالب النشطة (${activeSources.length} مصدر) واستخراج «ملخص الحقائق المنهجية الموثقة» التالي. التزم في شرحك وإجاباتك وأمثلتك بهذا الملخص الموثّق بدقة تامة دون الخروج عنه أو اختلاق حقائق أو أرقام صفحات غير مذكورة فيه، وبأسلوب العامية المصرية الخالصة فقط دون أي كلمات إنجليزية أو حروف لاتينية.`
+      : `تم فحص ومراجعة جميع مصادر الطالب النشطة (${activeSources.length} مصدر — تشمل الكتب المصورة وتفريغات فيديوهات اليوتيوب والملفات) واستخراج «ملخص الحقائق المنهجية الموثقة» التالي. التزم التزاماً صارماً ببناء شرحك وإجاباتك وأمثلتك على هذا الملخص الموثّق (مع الاستشهاد بأسماء الكتب وأرقام الصفحات وعناوين الفيديوهات والتوقيتات الواردة فيه)، مع الحفاظ على المصطلحات العلمية والرياضية بالإنجليزية وصيغ LaTeX ($ ... $) وكتابة جميع نصوص مخططات mermaid بالإنجليزية/اللاتينية فقط.`;
+
+    sourcesContext = `\n\n--- ملخص الحقائق المنهجية الموثقة (تم التحقق من جميع مصادر الطالب النشطة) ---\n${briefDirective}\n\n${safeBrief}`;
+  } else if (activeSources.length > 0) {
     const isFullBookReviewMode =
       (modeId === 'comprehensive_review' || modeId === 'comprehensive_exam') &&
       (!cleanBranchTarget || cleanBranchTarget === 'الكل') &&
       !cleanLessonTarget;
 
+    const isDetailedMode = modeId === 'detailed';
     const lookup = extractRelevantSourceExcerpts({
       activeSources,
       lessonTitle: isLessonLockedForMode(modeId)
@@ -1466,9 +1480,12 @@ export function buildModeSystemPrompt(params: {
         : cleanLessonTarget || cleanSpecificPart,
       branchTitle: cleanBranchTarget,
       userQuery: combinedLookupQuery || undefined,
-      maxTotalChars: DEFAULT_STUDY_SOURCE_MAX_CHARS,
+      maxTotalChars: isDetailedMode
+        ? Math.max(DEFAULT_STUDY_SOURCE_MAX_CHARS, DETAILED_LESSON_MIN_SOURCE_CHARS)
+        : DEFAULT_STUDY_SOURCE_MAX_CHARS,
       arabicOnlyLabels: strictArabic,
       isFullBookReview: isFullBookReviewMode,
+      expandFullLesson: isDetailedMode,
     });
 
     const formatSourceLevelLabel = (lvl: SourceLevel) =>
@@ -1526,8 +1543,13 @@ export function buildModeSystemPrompt(params: {
   const modeRules: Record<StudyModeId, string> = strictArabic
     ? {
         detailed: `وضع الشرح: "بالتفصيل"
-- مهما طال عدد السطور أو حجم الشرح، التزم بشرح كل تفصيلة وجزئية صغيرة وكبيرة في الدرس المحدد شرحاً شاملاً ومستفيضاً بالعامية المصرية البسيطة والواضحة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية)، واستشهد مباشرة بالمصادر والمقالات والصور المرفقة من غير أي اختصار.
-- قسّم الشرح بعناوين عربية واضحة، وقدّم أمثلة محلولة وتطبيقات عملية، وبعدها وضّح كل الحالات الشاذة والاستثناءات الخاصة بكل قاعدة.
+- ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بالعامية المصرية البسيطة والواضحة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية)، واستشهد مباشرة بكل جزء في المصادر والمقالات والصور المرفقة من غير أي اختصار أو حذف لأي جزئية.
+- التزم بالبنية التعليمية العميقة الإلزامية التالية لكل عنصر ومحور فرعي في الدرس:
+  1) **الشرح الفيزيائي / العلمي والمنهجي العميق:** كيف تحدث الظاهرة أو الفكرة أو الحدث ولماذا (الآلية الكاملة والأسباب والنتائج خطوة بخطوة، وليس مجرد تعريف سطري).
+  2) **العوامل المؤثرة والعلاقات الطردية والعكسية والسببية:** شرح كل عامل وكل شرط وتأثيره بالتفصيل مع القواعد والضوابط المنهجية الدقيقة.
+  3) **مقارنات وجداول منظمة:** جدول منظم يقارن بدقة بين المفاهيم والعناصر والأنواع المتقابلة في الدرس.
+  4) **أمثلة تطبيقية وربط بالواقع + أسئلة «علل / ماذا يحدث إذا»:** شرح التعليلات المهمة في كتاب الوزارة وكيفية التفكير فيها وحلها في الامتحان.
+  5) **رسم توضيحي تخطيطي بسيط بالأسهم النصية أو بطاقات المخطط:** يوضح العلاقة والترابط بين عناصر الدرس بوضوح كامل باللغة العربية فقط بدون أي حروف أجنبية.
 ${exceptionsRuleMarkdown}`,
 
         script: `وضع الشرح: "اسكريبت" (قواعد صارمة جداً - لازم تلتزم بيها حرفياً)
@@ -1576,8 +1598,13 @@ ${exceptionsRuleMarkdown}`,
       }
     : {
         detailed: `وضع الشرح: "بالتفصيل"
-- مهما طال عدد السطور أو حجم الشرح، التزم بشرح كل تفصيلة وجزئية في الدرس المحدد شرحاً عميقاً وشاملاً دون أي اختصار، بالعامية المصرية الواضحة مع ذكر المصطلحات العلمية والرياضية بالإنجليزية داخل الشرح والاستشهاد المباشر بالمصادر والصور المرفقة.
-- قسم الشرح بعناوين واضحة، وأعطِ أمثلة محلولة وتطبيقات عملية، واحرص على إبراز جميع الحالات الشاذة والاستثناءات الخاصة بكل قاعدة ثم لخص أهم النقاط المستفادة (Key Takeaways).
+- ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء، بالعامية المصرية الواضحة مع الحفاظ دائماً على جميع المصطلحات العلمية والرياضية والتقنية بالإنجليزية/اللاتينية (مثل: Humidity, Atmospheric Pressure, Condensation) والمعادلات بصيغة LaTeX ($ ... $)، والاستشهاد المباشر بجميع أجزاء المصادر والصور المرفقة دون ضغط أو إغفال أي محور.
+- التزم بالبنية التعليمية العميقة الإلزامية التالية لكل عنصر أو محور فرعي في الدرس:
+  1) **الشرح الفيزيائي / العلمي العميق:** كيف تحدث الظاهرة ولماذا (الآلية العلمية خطوة بخطوة، وليس مجرد تعريف سطري).
+  2) **العوامل المؤثرة والعلاقات الطردية والعكسية:** شرح كل عامل بالتفصيل مع القوانين والوحدات بصيغة LaTeX ($ ... $).
+  3) **مقارنات وجداول منظمة:** جدول Markdown يقارن بين المفاهيم المتقابلة في الدرس (مثل: الضغط المرتفع vs الضغط المنخفض، أو أنواع الرطوبة والرياح).
+  4) **أمثلة تطبيقية وربط بالواقع + أسئلة "علل / ماذا يحدث إذا":** شرح التعلّيلات المهمة في كتاب الوزارة وكيفية التفكير فيها في الامتحان.
+  5) **رسم توضيحي ASCII / Mermaid بسيط:** يوضح العلاقة بين عناصر الدرس (مع كتابة جميع المصطلحات داخل الرسومات العلمية بالإنجليزية أو اللاتينية فقط).
 ${exceptionsRuleMarkdown}`,
 
         script: `وضع الشرح: "اسكريبت" (قواعد صارمة جداً - يجب الالتزام بها حرفياً)
@@ -1784,6 +1811,7 @@ export function buildTeacherChatSystemPrompt(params: {
   lessonTitle?: string;
   activeSources: SourceItem[];
   latestUserQuery?: string;
+  researchBrief?: string;
 }): string {
   const {
     basePersona,
@@ -1795,6 +1823,7 @@ export function buildTeacherChatSystemPrompt(params: {
     lessonTitle,
     activeSources,
     latestUserQuery,
+    researchBrief,
   } = params;
 
   const isGeneral = subjectId === 'general';
@@ -1850,7 +1879,17 @@ ${STRICT_ARABIC_SYSTEM_INSTRUCTION}
       }`;
 
   let sourcesBlock = '';
-  if (activeSources.length > 0) {
+  const trimmedResearchBrief = (researchBrief || '').trim();
+  if (trimmedResearchBrief) {
+    const safeBrief = strictArabic
+      ? sanitizeStrictArabicOutput(trimmedResearchBrief)
+      : trimmedResearchBrief;
+    const groundingRule = strictArabic
+      ? `تم فحص جميع مصادر الطالب النشطة (${activeSources.length} مصدر) واستخراج «ملخص الحقائق المنهجية الموثقة» التالي. استند في شرحك وحوارك التفاعلي وأسئلة المتابعة مباشرة إلى هذا الملخص الموثّق بدقة تامة دون الخروج عن المنهج وبأسلوب العامية المصرية الخالصة فقط دون أي حروف أجنبية.`
+      : `تم فحص جميع مصادر الطالب النشطة (${activeSources.length} مصدر — الكتب المصورة وتفريغات فيديوهات اليوتيوب والملخصات) واستخراج «ملخص الحقائق المنهجية الموثقة» التالي. استند في حوارك التفاعلي وشرحك وأسئلة المتابعة مباشرة إلى هذا الملخص الموثّق مع الاستشهاد بالصفحات وعناوين الفيديوهات الواردة فيه، والحفاظ على المصطلحات الإنجليزية ومعادلات LaTeX ($ ... $) وكتابة نصوص مخططات mermaid بالإنجليزية/اللاتينية فقط.`;
+
+    sourcesBlock = `\n\n--- ملخص الحقائق المنهجية الموثقة (تم التحقق من جميع مصادر الطالب النشطة) ---\n${groundingRule}\n\n${safeBrief}`;
+  } else if (activeSources.length > 0) {
     const lookup = extractRelevantSourceExcerpts({
       activeSources,
       lessonTitle: cleanLesson,

@@ -592,4 +592,27 @@ test('extractSnapQuestionSegments and extractSnapSolveCurriculumChunks cover ste
   assert.ok(fastHistoryPlan.systemInstruction.includes('سنفرو'));
   assert.ok(fastHistoryPlan.systemInstruction.includes('40 سفينة'));
   assert.ok(fastHistoryPlan.systemInstruction.includes('رمسيس الثالث'));
+
+  // Two-stage Stage 2: verified Gemini researchBrief replaces raw noisy OCR dump while staying 100% pure Arabic for History
+  const noisyBook: SourceItem = {
+    ...textbookSource,
+    content: 'RAW_OCR_DUMP_SHOULD_NOT_APPEAR_WHEN_BRIEF_EXISTS ' + textbookSource.content,
+  };
+  const stage2Plan = buildSnapSolveSystemPrompt({
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectId: 'history',
+    subjectNameAr: 'التاريخ',
+    languageSchoolMode: true,
+    solveMode: 'steps',
+    activeSources: [noisyBook],
+    userQuestion: mcqQuestion,
+    researchBrief:
+      '## ملخص الحقائق المنهجية الموثقة\n- كتاب الوزارة التاريخ (صفحة 26): سنفرو أرسل 40 سفينة في عصر بناة الأهرام.\n- الاختيار الصحيح: (ب) بناة الأهرام.',
+  });
+  assert.equal(stage2Plan.strictArabic, true);
+  assert.equal(/[A-Za-z]/.test(stage2Plan.systemInstruction), false);
+  assert.ok(stage2Plan.systemInstruction.includes('ملخص الحقائق المنهجية الموثقة'));
+  assert.ok(stage2Plan.systemInstruction.includes('صفحة 26'));
+  assert.equal(stage2Plan.systemInstruction.includes('RAW_OCR_DUMP_SHOULD_NOT_APPEAR'), false);
 });
+

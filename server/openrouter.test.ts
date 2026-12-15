@@ -1117,3 +1117,94 @@ test('SnapSolve server pipeline injects silent chronological verification rule, 
   assert.equal(resLlamaPrimary.model, 'meta-llama/llama-3.3-70b-instruct:free');
 });
 
+test('detailed ("بالتفصيل") mode auto-sets max_tokens: 8192, prioritizes gemini-3.5-flash-lite or llama-3.3-70b-instruct:free, and preserves ASCII/Mermaid instructions', async () => {
+  const detailedSystemPrompt =
+    'وضع الشرح: "بالتفصيل"\nممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق.\n5) رسم توضيحي ASCII / Mermaid بسيط.';
+
+  // 1) buildOpenRouterPayload sets max_tokens=8192 by default for detailed mode and does not inject a conflicting Mermaid ban
+  const payload = buildOpenRouterPayload({
+    messages: [
+      { role: 'system', content: detailedSystemPrompt },
+      { role: 'user', content: 'اشرح الدرس الثالث في العلوم المتكاملة بالتفصيل' },
+    ],
+  });
+  assert.equal(payload.max_tokens, 8192);
+  assert.equal(String(payload.messages[0].content).includes('يُمنع تماماً استخدام صيغة mermaid'), false);
+
+  // 2) With Gemini API key, detailed mode prioritizes gemini-3.5-flash-lite first with maxOutputTokens=8192 even if openrouter/free was selected
+  let capturedGeminiUrl = '';
+  let capturedGeminiMaxTokens = 0;
+  const geminiRes = await callOpenRouterChat({
+    apiKey: 'or-key',
+    geminiApiKey: 'direct-gem-key',
+    model: 'openrouter/free',
+    enableWebsiteControl: false,
+    messages: [
+      { role: 'system', content: detailedSystemPrompt },
+      { role: 'user', content: 'اشرح الضغط الجوي والرطوبة بالتفصيل الممل' },
+    ],
+    fetchFn: (async (url: string | URL | Request, init?: RequestInit) => {
+      capturedGeminiUrl = String(url);
+      const parsed = JSON.parse(String(init?.body || '{}')) as {
+        generationConfig?: { maxOutputTokens?: number };
+      };
+      capturedGeminiMaxTokens = parsed.generationConfig?.maxOutputTokens ?? 0;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [{ text: '## الشرح الفيزيائي العميق للضغط الجوي (Atmospheric Pressure)\nشرح شامل ومفصل.' }],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch,
+  });
+
+  assert.ok(capturedGeminiUrl.includes('models/gemini-3.5-flash-lite:generateContent'));
+  assert.equal(capturedGeminiMaxTokens, 8192);
+  assert.equal(geminiRes.model, 'gemini-3.5-flash-lite');
+
+  // 3) Without Gemini key, detailed mode routes to meta-llama/llama-3.3-70b-instruct:free first with max_tokens=8192
+  const attemptedModels: string[] = [];
+  let capturedOrMaxTokens = 0;
+  const llamaRes = await callOpenRouterChat({
+    apiKey: 'or-key',
+    model: 'openrouter/free',
+    enableWebsiteControl: false,
+    messages: [
+      { role: 'system', content: detailedSystemPrompt },
+      { role: 'user', content: 'اشرح الضغط الجوي والرطوبة بالتفصيل الممل' },
+    ],
+    fetchFn: (async (_url: string | URL | Request, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body || '{}')) as {
+        model: string;
+        max_tokens?: number;
+      };
+      attemptedModels.push(parsed.model);
+      capturedOrMaxTokens = parsed.max_tokens ?? 0;
+      return new Response(
+        JSON.stringify({
+          model: parsed.model,
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: '## الشرح العلمي العميق\nشرح كامل للدرس.' },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch,
+  });
+
+  assert.deepEqual(attemptedModels, ['meta-llama/llama-3.3-70b-instruct:free']);
+  assert.equal(capturedOrMaxTokens, 8192);
+  assert.equal(llamaRes.model, 'meta-llama/llama-3.3-70b-instruct:free');
+});
+
+

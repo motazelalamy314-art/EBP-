@@ -28,6 +28,7 @@ import { getSubjectDisplayName, isStrictArabicSubject } from '../utils/studyLogi
 import {
   extractSnapSolveImagesWithGemini,
   formatExtractedQuestionsForOpenRouter,
+  researchCurriculumSourcesWithGemini,
   solveHomeworkMultimodal,
 } from '../utils/aiClient';
 import {
@@ -144,7 +145,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
   const [conversation, setConversation] = useState<SnapSolveMessage[]>([]);
   const [followUpDraft, setFollowUpDraft] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [loadingStage, setLoadingStage] = useState<'idle' | 'extracting' | 'solving'>('idle');
+  const [loadingStage, setLoadingStage] = useState<'idle' | 'extracting' | 'researching' | 'solving'>('idle');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [statusNotice, setStatusNotice] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -650,8 +651,28 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     stopSpeech();
     setErrorMsg('');
     setIsLoading(true);
-    setLoadingStage('solving');
     try {
+      let researchBrief = '';
+      if (subjectActiveSources.length > 0) {
+        setLoadingStage('researching');
+        const queryForResearch = historyToSend
+          .filter((m) => m.role === 'user')
+          .map((m) => [m.content.trim(), m.extractedContext?.trim() || ''].filter(Boolean).join('\n'))
+          .filter(Boolean)
+          .join('\n\n');
+        const researchResult = await researchCurriculumSourcesWithGemini({
+          subject: selectedSubjectName,
+          queryOrExtractedQuestions: queryForResearch,
+          activeSources: subjectActiveSources,
+          mode: solveMode,
+        });
+        if (solveSessionRef.current !== sessionId) {
+          return;
+        }
+        researchBrief = researchResult.researchBrief;
+      }
+
+      setLoadingStage('solving');
       const result = await solveHomeworkMultimodal({
         settings: state.settings,
         subjectId: selectedSubjectId,
@@ -662,6 +683,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         detectedQuestionCount: resolvedQuestionCount ?? detectedQuestionCount ?? undefined,
         activeSources: subjectActiveSources,
         messages: historyToSend,
+        researchBrief: researchBrief || undefined,
       });
 
       if (solveSessionRef.current !== sessionId) {
@@ -841,9 +863,27 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
 
       const nextHistory = [userMsg];
       setConversation(nextHistory);
+
+      // Stage 1: Gemini 3.5 Flash-Lite scans ALL active curriculum sources (YouTube transcripts, OCRed books, files)
+      let researchBrief = '';
+      if (subjectActiveSources.length > 0) {
+        setLoadingStage('researching');
+        const researchQuery = [cleanQuestion, extractedContext].filter(Boolean).join('\n\n');
+        const researchResult = await researchCurriculumSourcesWithGemini({
+          subject: selectedSubjectName,
+          queryOrExtractedQuestions: researchQuery,
+          activeSources: subjectActiveSources,
+          mode: solveMode,
+        });
+        if (solveSessionRef.current !== activeSessionId) {
+          return;
+        }
+        researchBrief = researchResult.researchBrief;
+      }
+
       setLoadingStage('solving');
 
-      // Step B: Solve via backend high-reasoning pipeline
+      // Stage 2: OpenRouter generates the final explanation strictly grounded in Gemini's verified researchBrief
       const result = await solveHomeworkMultimodal({
         settings: state.settings,
         subjectId: selectedSubjectId,
@@ -854,6 +894,7 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         detectedQuestionCount: resolvedQuestionCount ?? detectedQuestionCount ?? undefined,
         activeSources: subjectActiveSources,
         messages: nextHistory,
+        researchBrief: researchBrief || undefined,
       });
 
       if (solveSessionRef.current !== activeSessionId) {
@@ -1616,7 +1657,9 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     <span>
                       {loadingStage === 'extracting'
                         ? 'جاري استخراج وحل المسائل...'
-                        : 'جاري التحليل والحل...'}
+                        : loadingStage === 'researching'
+                          ? 'جاري البحث في مصادرك والتحقق من الحقائق...'
+                          : 'جاري التحليل والحل...'}
                     </span>
                   </>
                 ) : (
@@ -1900,11 +1943,13 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
                     <span>
                       {loadingStage === 'extracting'
                         ? 'جاري استخراج وحل المسائل من الصورة...'
-                        : solveMode === 'fast'
-                          ? 'جاري استخراج الإجابة النهائية المختصرة...'
-                          : solveMode === 'model_answer'
-                            ? 'جاري إعداد الإجابة النموذجية الكاملة بجميع القوانين والتفاصيل...'
-                            : 'جاري تحليل المسألة وترتيب خطوات الحل...'}
+                        : loadingStage === 'researching'
+                          ? 'جاري البحث في كتبك وفيديوهات اليوتيوب المرفوعة للتحقق من الحقائق...'
+                          : solveMode === 'fast'
+                            ? 'جاري استخراج الإجابة النهائية المختصرة...'
+                            : solveMode === 'model_answer'
+                              ? 'جاري إعداد الإجابة النموذجية الكاملة بجميع القوانين والتفاصيل...'
+                              : 'جاري تحليل المسألة وترتيب خطوات الحل...'}
                     </span>
                   </div>
                 )}

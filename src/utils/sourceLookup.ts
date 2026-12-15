@@ -1012,6 +1012,7 @@ export function parseManualCurriculumOutline(rawOutline: string): ParsedOutlineB
 }
 
 export const DEFAULT_STUDY_SOURCE_MAX_CHARS = 35000;
+export const DETAILED_LESSON_MIN_SOURCE_CHARS = 18000;
 
 export const FULL_BOOK_SAMPLING_NOTE =
   'هذا مقتطف ممثل من الكتاب الكامل المكون من جميع الفصول — لا تدّعِ أن الفصول اللاحقة غير مرفوعة.';
@@ -1224,16 +1225,17 @@ function isLikelyTocWindow(rawSlice: string): boolean {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  if (lines.length < 4) return false;
-  const dotLeaderLines = lines.filter((l) => /\.{3,}\s*\d+/.test(l)).length;
-  if (dotLeaderLines >= 3 || dotLeaderLines / lines.length >= 0.35) {
+  if (lines.length < 2) return false;
+  const dotLeaderLines = lines.filter((l) => /\.{3,}\s*[0-9٠-٩]+/.test(l)).length;
+  if (dotLeaderLines >= 2 || dotLeaderLines / lines.length >= 0.35) {
     return true;
   }
+  if (lines.length < 4) return false;
   const hasTocHeading = lines.some((l) =>
-    /^(?:table of contents|contents|فهرس(?:\s+الكتاب)?|المحتويات)$/i.test(l)
+    /^(?:table of contents|contents|فهرس(?:\s+\S+){0,4}|المحتويات)$/i.test(l)
   );
-  const shortLineRatio = lines.filter((l) => l.length <= 48).length / lines.length;
-  return hasTocHeading && shortLineRatio > 0.65;
+  const shortLineRatio = lines.filter((l) => l.length <= 56).length / lines.length;
+  return hasTocHeading && shortLineRatio > 0.6;
 }
 
 function isLikelyChapterStartPage(bodyText: string): boolean {
@@ -1690,10 +1692,154 @@ function scoreBookPageRelevance(params: {
   return score;
 }
 
+const NEXT_LESSON_HEADING_REGEX =
+  /^\s*(?:#{1,4}\s*)?(?:الدرس|lesson|topic|section)\s+(?:[0-9٠-٩]+|الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|الحادي\s+عشر|الثاني\s+عشر)\b/i;
+
+const NEXT_UNIT_HEADING_REGEX =
+  /^\s*(?:#{1,4}\s*)?(?:الوحدة|الفصل|الباب|المحور|unit|chapter|module)\s+(?:[0-9٠-٩IVX]+|الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|الأول|الاول|الثاني|الثالث|الرابع|الخامس)\b/i;
+
+function isNextLessonBoundaryHeadingLine(params: {
+  line: string;
+  fullLessonNorm: string;
+  coreLessonNorm: string;
+  lessonKeywords: string[];
+  fullBranchNorm: string;
+  coreBranchNorm: string;
+}): boolean {
+  const trimmed = (params.line || '').trim();
+  if (!trimmed || trimmed.length > 140) return false;
+  const normLine = normalizeSearchText(trimmed);
+  if (!normLine) return false;
+
+  const isLessonHead = NEXT_LESSON_HEADING_REGEX.test(trimmed);
+  const isUnitHead = NEXT_UNIT_HEADING_REGEX.test(trimmed);
+  if (!isLessonHead && !isUnitHead) return false;
+
+  // Never treat a heading that still names the current lesson as a next-lesson boundary
+  if (
+    (params.fullLessonNorm &&
+      params.fullLessonNorm.length >= 3 &&
+      normLine.includes(params.fullLessonNorm)) ||
+    (params.coreLessonNorm &&
+      params.coreLessonNorm.length >= 3 &&
+      normLine.includes(params.coreLessonNorm))
+  ) {
+    return false;
+  }
+
+  // Never treat a running header repeating the current branch/unit as a boundary
+  if (isUnitHead && !isLessonHead) {
+    if (
+      (params.fullBranchNorm &&
+        params.fullBranchNorm.length >= 3 &&
+        normLine.includes(params.fullBranchNorm)) ||
+      (params.coreBranchNorm &&
+        params.coreBranchNorm.length >= 3 &&
+        normLine.includes(params.coreBranchNorm))
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // If the lesson heading contains >= 60% of the current lesson's keywords, it's the same lesson
+  if (params.lessonKeywords.length > 0) {
+    let kwHits = 0;
+    for (const kw of params.lessonKeywords) {
+      if (normLine.includes(kw)) kwHits += 1;
+    }
+    if (kwHits / params.lessonKeywords.length >= 0.6) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function pageStartsNewLesson(params: {
+  bodyText: string;
+  fullLessonNorm: string;
+  coreLessonNorm: string;
+  lessonKeywords: string[];
+  fullBranchNorm: string;
+  coreBranchNorm: string;
+}): boolean {
+  const headLines = (params.bodyText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 5);
+  return headLines.some((line) =>
+    isNextLessonBoundaryHeadingLine({
+      line,
+      fullLessonNorm: params.fullLessonNorm,
+      coreLessonNorm: params.coreLessonNorm,
+      lessonKeywords: params.lessonKeywords,
+      fullBranchNorm: params.fullBranchNorm,
+      coreBranchNorm: params.coreBranchNorm,
+    })
+  );
+}
+
+function findNextLessonBoundaryOffset(params: {
+  content: string;
+  startOffset: number;
+  maxEndOffset: number;
+  minCharsBeforeBoundary?: number;
+  fullLessonNorm: string;
+  coreLessonNorm: string;
+  lessonKeywords: string[];
+  fullBranchNorm: string;
+  coreBranchNorm: string;
+}): number {
+  const {
+    content,
+    startOffset,
+    maxEndOffset,
+    minCharsBeforeBoundary = 3000,
+    fullLessonNorm,
+    coreLessonNorm,
+    lessonKeywords,
+    fullBranchNorm,
+    coreBranchNorm,
+  } = params;
+  const clampedEnd = Math.min(content.length, maxEndOffset);
+  const scanStart = Math.min(clampedEnd, startOffset + minCharsBeforeBoundary);
+  if (scanStart >= clampedEnd) return clampedEnd;
+
+  let cursor = content.indexOf('\n', scanStart);
+  if (cursor === -1 || cursor >= clampedEnd) return clampedEnd;
+  cursor += 1;
+
+  while (cursor < clampedEnd) {
+    const nextNl = content.indexOf('\n', cursor);
+    const lineEnd = nextNl === -1 || nextNl > clampedEnd ? clampedEnd : nextNl;
+    const line = content.slice(cursor, lineEnd);
+    if (
+      isNextLessonBoundaryHeadingLine({
+        line,
+        fullLessonNorm,
+        coreLessonNorm,
+        lessonKeywords,
+        fullBranchNorm,
+        coreBranchNorm,
+      })
+    ) {
+      return cursor;
+    }
+    if (nextNl === -1 || nextNl >= clampedEnd) break;
+    cursor = nextNl + 1;
+  }
+
+  return clampedEnd;
+}
+
 /**
  * Searches active sources across ALL pages (splitting by `--- [صفحة X] ---` when present)
  * for the selected Lesson title, Branch title, explicit page ranges, or full-book review,
  * returning top-matching or proportionally sampled pages up to `maxTotalChars` (default 35,000).
+ * When `expandFullLesson` is true (used by "بالتفصيل" mode), expands contiguous lesson pages/text
+ * up to at least 18,000 characters so an entire lesson is passed intact without mid-lesson truncation.
  */
 export function extractRelevantSourceExcerpts(params: {
   activeSources: SourceItem[];
@@ -1704,6 +1850,7 @@ export function extractRelevantSourceExcerpts(params: {
   maxImages?: number;
   arabicOnlyLabels?: boolean;
   isFullBookReview?: boolean;
+  expandFullLesson?: boolean;
 }): RelevantSourceExcerptsResult {
   const {
     activeSources,
@@ -1714,7 +1861,12 @@ export function extractRelevantSourceExcerpts(params: {
     maxImages = 4,
     arabicOnlyLabels = false,
     isFullBookReview,
+    expandFullLesson = false,
   } = params;
+
+  const effectiveMaxTotalChars = expandFullLesson
+    ? Math.max(maxTotalChars, DETAILED_LESSON_MIN_SOURCE_CHARS)
+    : maxTotalChars;
 
   if (!activeSources || activeSources.length === 0) {
     return {
@@ -1789,8 +1941,8 @@ export function extractRelevantSourceExcerpts(params: {
     includeFullBookNote: boolean;
   }): RelevantSourceExcerptsResult => {
     const perSourceBudget = Math.max(
-      2500,
-      Math.floor(maxTotalChars / usableSources.length)
+      expandFullLesson ? DETAILED_LESSON_MIN_SOURCE_CHARS : 2500,
+      Math.floor(effectiveMaxTotalChars / usableSources.length)
     );
     let totalSampledCount = 0;
     const matchedSources: RelevantSourceMatchSummary[] = [];
@@ -1919,33 +2071,101 @@ export function extractRelevantSourceExcerpts(params: {
 
       if (scoredPages.length > 0) {
         // Rank descending by relevance so page 250 matches beat minor page 5 mentions,
-        // then expand immediate next continuation page when helpful and sort in book order.
+        // then expand continuation pages cleanly and sort in book order.
         scoredPages.sort((a, b) => b.score - a.score);
-        const topEntries = scoredPages.slice(0, 14);
+        const perSourceTarget = expandFullLesson
+          ? Math.min(
+              effectiveMaxTotalChars,
+              Math.max(
+                DETAILED_LESSON_MIN_SOURCE_CHARS,
+                Math.floor(
+                  (effectiveMaxTotalChars * 0.94) /
+                    Math.max(1, Math.min(usableSources.length, 2))
+                )
+              )
+            )
+          : Math.max(
+              8000,
+              Math.floor(
+                (effectiveMaxTotalChars * 0.92) / Math.max(1, usableSources.length)
+              )
+            );
+
         const selectedMap = new Map<number, { page: BookPageBlock; score: number }>();
 
-        for (const entry of topEntries) {
-          selectedMap.set(entry.page.index, entry);
-          // Pull immediate next page as continuation context if it isn't tiny/empty
-          const nextPage = pages[entry.page.index + 1];
-          if (
-            nextPage &&
-            !selectedMap.has(nextPage.index) &&
-            nextPage.bodyText.trim().length > 80 &&
-            selectedMap.size < 18
+        if (expandFullLesson) {
+          // Detailed mode: start from the best non-TOC lesson anchor page and walk forward
+          // across all contiguous pages of the lesson until the next lesson/unit boundary or budget.
+          const primaryAnchor =
+            scoredPages.find(
+              (entry) =>
+                !isLikelyTocWindow(entry.page.bodyText) &&
+                entry.page.bodyText.trim().length >= 250
+            ) ||
+            scoredPages.find((entry) => !isLikelyTocWindow(entry.page.bodyText)) ||
+            scoredPages[0];
+          const anchorScore = primaryAnchor.score;
+          selectedMap.set(primaryAnchor.page.index, primaryAnchor);
+
+          let contiguousChars = primaryAnchor.page.rawBlock.length;
+          const maxContiguousPages = 24;
+          for (
+            let offset = 1;
+            offset < maxContiguousPages && primaryAnchor.page.index + offset < pages.length;
+            offset += 1
           ) {
-            selectedMap.set(nextPage.index, {
-              page: nextPage,
-              score: Math.max(18, entry.score * 0.55),
+            const candidatePage = pages[primaryAnchor.page.index + offset];
+            if (!candidatePage) break;
+            if (
+              offset >= 1 &&
+              pageStartsNewLesson({
+                bodyText: candidatePage.bodyText,
+                fullLessonNorm,
+                coreLessonNorm,
+                lessonKeywords,
+                fullBranchNorm,
+                coreBranchNorm,
+              })
+            ) {
+              break;
+            }
+            if (contiguousChars + candidatePage.rawBlock.length > perSourceTarget) {
+              break;
+            }
+            selectedMap.set(candidatePage.index, {
+              page: candidatePage,
+              score: Math.max(20, anchorScore - offset * 1.5),
             });
+            contiguousChars += candidatePage.rawBlock.length + 16;
+          }
+
+          // Also include other high-scoring matching pages (e.g. review/applications) if budget allows
+          for (const entry of scoredPages.slice(0, 14)) {
+            if (!selectedMap.has(entry.page.index) && !isLikelyTocWindow(entry.page.bodyText)) {
+              selectedMap.set(entry.page.index, entry);
+            }
+          }
+        } else {
+          const topEntries = scoredPages.slice(0, 14);
+          for (const entry of topEntries) {
+            selectedMap.set(entry.page.index, entry);
+            // Pull immediate next page as continuation context if it isn't tiny/empty
+            const nextPage = pages[entry.page.index + 1];
+            if (
+              nextPage &&
+              !selectedMap.has(nextPage.index) &&
+              nextPage.bodyText.trim().length > 80 &&
+              selectedMap.size < 18
+            ) {
+              selectedMap.set(nextPage.index, {
+                page: nextPage,
+                score: Math.max(18, entry.score * 0.55),
+              });
+            }
           }
         }
 
         // Fit within per-source character budget prioritizing highest-scoring pages first
-        const perSourceTarget = Math.max(
-          8000,
-          Math.floor((maxTotalChars * 0.92) / Math.max(1, usableSources.length))
-        );
         const byPriority = Array.from(selectedMap.values()).sort(
           (a, b) => b.score - a.score
         );
@@ -1979,8 +2199,21 @@ export function extractRelevantSourceExcerpts(params: {
       continue;
     }
 
-    // 2) Short or image-only sources match on title + content + image labels
-    if (content.length <= 5000) {
+    const fullSourceInlineThreshold = expandFullLesson
+      ? Math.min(
+          effectiveMaxTotalChars,
+          Math.max(
+            DETAILED_LESSON_MIN_SOURCE_CHARS,
+            Math.floor(
+              (effectiveMaxTotalChars * 0.94) /
+                Math.max(1, Math.min(usableSources.length, 2))
+            )
+          )
+        )
+      : 5000;
+
+    // 2) Short/medium or dedicated single-lesson sources match on title + content + image labels
+    if (content.length <= fullSourceInlineThreshold) {
       const searchableText = `${src.title || ''} ${content} ${(src.images || []).map((img) => img.label || '').join(' ')}`;
       const norm = normalizeSearchText(searchableText);
       const matched =
@@ -2077,6 +2310,77 @@ export function extractRelevantSourceExcerpts(params: {
     if (candidates.length === 0) continue;
 
     candidates.sort((a, b) => b.score - a.score);
+
+    if (expandFullLesson) {
+      const perSourceTarget = Math.min(
+        effectiveMaxTotalChars,
+        Math.max(
+          DETAILED_LESSON_MIN_SOURCE_CHARS,
+          Math.floor(
+            (effectiveMaxTotalChars * 0.94) /
+              Math.max(1, Math.min(usableSources.length, 2))
+          )
+        )
+      );
+      const primaryCand =
+        candidates.find((c) => !isLikelyTocWindow(content.slice(c.start, c.end))) ||
+        candidates[0];
+      const rangeStart = Math.max(0, primaryCand.start - 600);
+      const boundaryEnd = findNextLessonBoundaryOffset({
+        content,
+        startOffset: rangeStart,
+        maxEndOffset: rangeStart + perSourceTarget,
+        minCharsBeforeBoundary: 3000,
+        fullLessonNorm,
+        coreLessonNorm,
+        lessonKeywords,
+        fullBranchNorm,
+        coreBranchNorm,
+      });
+      const snappedPrimary = snapRangeToLines(content, rangeStart, boundaryEnd);
+      const snippets: Array<{ text: string; score: number; pageLabel: string; orderKey: number }> = [
+        {
+          text: content.slice(snappedPrimary.start, snappedPrimary.end).trim(),
+          score: primaryCand.score,
+          pageLabel: detectPageLabelNearIndex(content, snappedPrimary.start, snappedPrimary.end),
+          orderKey: 0,
+        },
+      ];
+
+      // Include any distinct non-overlapping high-scoring section if room remains
+      let usedLen = snippets[0].text.length;
+      for (const cand of candidates.slice(1, 5)) {
+        if (usedLen >= perSourceTarget - 2000) break;
+        if (cand.end >= snappedPrimary.start && cand.start <= snappedPrimary.end) {
+          continue;
+        }
+        if (isLikelyTocWindow(content.slice(cand.start, cand.end))) continue;
+        const extraBudget = Math.min(5000, perSourceTarget - usedLen);
+        const snappedExtra = snapRangeToLines(
+          content,
+          cand.start - 400,
+          cand.start + extraBudget
+        );
+        const extraText = content.slice(snappedExtra.start, snappedExtra.end).trim();
+        if (extraText.length > 200) {
+          snippets.push({
+            text: extraText,
+            score: cand.score,
+            pageLabel: detectPageLabelNearIndex(content, snappedExtra.start, snappedExtra.end),
+            orderKey: snippets.length,
+          });
+          usedLen += extraText.length;
+        }
+      }
+
+      perSourceHits.push({
+        source: src,
+        sourceIdx: sIdx,
+        snippets,
+      });
+      continue;
+    }
+
     const topCandidates = candidates.slice(0, 8);
 
     const expanded = topCandidates.map((cand) => {
@@ -2125,8 +2429,8 @@ export function extractRelevantSourceExcerpts(params: {
     });
   }
 
-  // Build final budget-respecting excerpts output (up to maxTotalChars = 35,000)
-  let remainingChars = maxTotalChars;
+  // Build final budget-respecting excerpts output (up to effectiveMaxTotalChars, >= 18,000 in detailed mode)
+  let remainingChars = effectiveMaxTotalChars;
   let totalMatches = 0;
   const matchedSources: RelevantSourceMatchSummary[] = [];
   const formattedSections: string[] = [];
@@ -2263,4 +2567,412 @@ export function extractSourcePageTextExcerpt(
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+export const RESEARCH_SOURCES_MAX_CHARS = 60_000;
+
+export interface ResearchSourceCollectionResult {
+  sourcesText: string;
+  includedSourcesCount: number;
+  totalChars: number;
+}
+
+type ResearchSourceCategory = 'ocr_book' | 'youtube' | 'file_or_note';
+
+function extractYouTubeIdentifier(src: SourceItem): string {
+  const url = (src.sourceUrl || '').trim();
+  if (url) {
+    const watchMatch = url.match(/[?&]v=([A-Za-z0-9_-]{11})/i);
+    if (watchMatch?.[1]) return watchMatch[1];
+    const shortMatch = url.match(/youtu\.be\/([A-Za-z0-9_-]{11})/i);
+    if (shortMatch?.[1]) return shortMatch[1];
+    const shortsMatch = url.match(/\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})/i);
+    if (shortsMatch?.[1]) return shortsMatch[1];
+    const listMatch = url.match(/[?&]list=([A-Za-z0-9_-]+)/i);
+    if (listMatch?.[1]) return listMatch[1];
+    return url;
+  }
+  return src.id || 'غير محدد';
+}
+
+function classifyResearchSourceCategory(src: SourceItem): ResearchSourceCategory {
+  const rawType = String(
+    (src as unknown as { sourceType?: string; type?: string }).sourceType ||
+      src.type ||
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  const rawUrl = (src.sourceUrl || '').trim().toLowerCase();
+
+  if (
+    rawType === 'youtube' ||
+    rawType === 'playlist_video' ||
+    rawType === 'video_link' ||
+    rawType === 'playlist' ||
+    ((rawType === 'video_article' || !rawType) &&
+      /(?:youtube\.com|youtu\.be)/i.test(rawUrl))
+  ) {
+    return 'youtube';
+  }
+
+  const content = (src.content || '').trim();
+  const pages = splitSourceIntoBookPages(content);
+  const hasNumberedPages = pages.some((p) => p.pageNumber !== null);
+
+  if (
+    rawType === 'ocr_book' ||
+    rawType === 'ministry_book' ||
+    rawType === 'external_book' ||
+    hasNumberedPages ||
+    Boolean(src.hasPdfBlob) ||
+    (Array.isArray(src.images) && src.images.length > 0)
+  ) {
+    return 'ocr_book';
+  }
+
+  return 'file_or_note';
+}
+
+function scoreResearchTextRelevance(text: string, keywords: string[]): number {
+  if (!text || keywords.length === 0) return 0;
+  const norm = normalizeSearchText(text);
+  if (!norm) return 0;
+  let score = 0;
+  for (const kw of keywords) {
+    if (kw && norm.includes(kw)) {
+      score += kw.length >= 5 ? 4 : 2;
+    }
+  }
+  return score;
+}
+
+function formatSingleSourceForResearch(params: {
+  src: SourceItem;
+  category: ResearchSourceCategory;
+  budgetChars: number;
+  keywords: string[];
+}): string {
+  const { src, category, budgetChars, keywords } = params;
+  if (budgetChars < 80) return '';
+
+  const cleanTitle = (src.title || 'مصدر بدون عنوان').trim();
+  const rawContent =
+    src.type === 'web_article'
+      ? sanitizeWebSourceContent(src.content || '')
+      : (src.content || '').replace(/\r\n/g, '\n').trim();
+
+  if (!rawContent || (category === 'youtube' && isBareUrlOnlySourceContent(rawContent))) {
+    return '';
+  }
+
+  if (category === 'youtube') {
+    const videoIdOrUrl = extractYouTubeIdentifier(src);
+    const header = `[مصدر فيديو يوتيوب: ${cleanTitle} | الرابط/المعرف: ${videoIdOrUrl}]`;
+    const bodyBudget = budgetChars - header.length - 2;
+    if (bodyBudget < 40) return '';
+
+    if (rawContent.length <= bodyBudget) {
+      return `${header}\n${rawContent}`;
+    }
+
+    // Preserve timestamped lines matching query/lesson keywords first when transcript exceeds budget
+    const lines = rawContent.split('\n');
+    if (keywords.length > 0 && lines.length > 6) {
+      const scoredLines = lines.map((line, idx) => ({
+        idx,
+        line,
+        score: scoreResearchTextRelevance(line, keywords),
+      }));
+      const hitIndices = scoredLines
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 40)
+        .map((x) => x.idx);
+
+      if (hitIndices.length > 0) {
+        const keepSet = new Set<number>();
+        // Always keep opening lines for video framing
+        for (let i = 0; i < Math.min(4, lines.length); i += 1) keepSet.add(i);
+        for (const hIdx of hitIndices) {
+          for (let offset = -3; offset <= 4; offset += 1) {
+            const target = hIdx + offset;
+            if (target >= 0 && target < lines.length) keepSet.add(target);
+          }
+        }
+        const ordered = Array.from(keepSet).sort((a, b) => a - b);
+        const assembled = ordered.map((i) => lines[i]).join('\n').trim();
+        if (assembled.length <= bodyBudget) {
+          return `${header}\n${assembled}`;
+        }
+        return `${header}\n${trimTextPreservingLines(assembled, bodyBudget)}`;
+      }
+    }
+
+    return `${header}\n${trimTextPreservingLines(rawContent, bodyBudget)}`;
+  }
+
+  if (category === 'ocr_book') {
+    const pages = splitSourceIntoBookPages(rawContent);
+    const numberedPages = pages.filter((p) => p.pageNumber !== null && p.bodyText.trim());
+
+    if (numberedPages.length > 0) {
+      const formatPageBlock = (page: BookPageBlock): string => {
+        const pageTag =
+          page.pageNumber !== null ? `صفحة ${page.pageNumber}` : page.pageLabel || 'مقدمة';
+        return `[مصدر كتاب مصور OCR: ${cleanTitle} - ${pageTag}]\n${page.bodyText.trim()}`;
+      };
+
+      const fullFormatted = numberedPages.map(formatPageBlock).join('\n\n');
+      if (fullFormatted.length <= budgetChars) {
+        return fullFormatted;
+      }
+
+      // Prioritize pages matching keywords (+ neighboring pages), avoiding TOC dot-leader bias
+      const selectedIdxSet = new Set<number>();
+      if (keywords.length > 0) {
+        const scoredPages = numberedPages
+          .map((p, idx) => {
+            const rawScore = scoreResearchTextRelevance(p.bodyText, keywords);
+            const tocPenalty = isLikelyTocWindow(p.bodyText) ? 0.15 : 1;
+            return { idx, score: rawScore * tocPenalty };
+          })
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score);
+
+        for (const match of scoredPages.slice(0, 12)) {
+          selectedIdxSet.add(match.idx);
+          for (let neighbor = -2; neighbor <= 2; neighbor += 1) {
+            const nIdx = match.idx + neighbor;
+            if (nIdx >= 0 && nIdx < numberedPages.length) {
+              selectedIdxSet.add(nIdx);
+            }
+          }
+        }
+      }
+
+      // Fill remaining slots proportionally across the book if needed
+      if (selectedIdxSet.size === 0) {
+        const step = Math.max(1, Math.floor(numberedPages.length / 20));
+        for (let i = 0; i < numberedPages.length; i += step) {
+          selectedIdxSet.add(i);
+        }
+        selectedIdxSet.add(numberedPages.length - 1);
+      }
+
+      const orderedIndices = Array.from(selectedIdxSet).sort((a, b) => a - b);
+      const outBlocks: string[] = [];
+      let used = 0;
+      for (const idx of orderedIndices) {
+        const block = formatPageBlock(numberedPages[idx]);
+        if (used + block.length + 2 <= budgetChars) {
+          outBlocks.push(block);
+          used += block.length + 2;
+        } else {
+          const remaining = budgetChars - used - 2;
+          if (remaining > 180) {
+            outBlocks.push(trimTextPreservingLines(block, remaining));
+          }
+          break;
+        }
+      }
+
+      return outBlocks.join('\n\n');
+    }
+
+    const header = `[مصدر كتاب مصور OCR: ${cleanTitle} - صفحة غير محددة]`;
+    const bodyBudget = budgetChars - header.length - 2;
+    if (bodyBudget < 40) return '';
+    return `${header}\n${trimTextPreservingLines(rawContent, bodyBudget)}`;
+  }
+
+  // Uploaded files / notes / summaries / web articles
+  const header = `[مصدر ملف/ملخص: ${cleanTitle}]`;
+  const bodyBudget = budgetChars - header.length - 2;
+  if (bodyBudget < 40) return '';
+  return `${header}\n${trimTextPreservingLines(rawContent, bodyBudget)}`;
+}
+
+/**
+ * Collects ALL active curriculum sources regardless of source type (YouTube/playlist transcripts,
+ * OCRed books, PDFs, Word docs, TXT files, summaries, web articles, and manual notes),
+ * deduplicates them, formats each with explicit source tags, prioritizes official OCRed books
+ * and lesson-matched YouTube transcripts, and caps total output cleanly at 60,000 characters.
+ */
+export function collectFormattedActiveSourcesForResearch(params: {
+  activeSources: SourceItem[];
+  lessonTitle?: string;
+  branchTitle?: string;
+  queryText?: string;
+  maxTotalChars?: number;
+}): ResearchSourceCollectionResult {
+  const {
+    activeSources,
+    lessonTitle = '',
+    branchTitle = '',
+    queryText = '',
+    maxTotalChars = RESEARCH_SOURCES_MAX_CHARS,
+  } = params;
+
+  const effectiveCap = Math.max(
+    1000,
+    Math.min(RESEARCH_SOURCES_MAX_CHARS, Math.floor(maxTotalChars))
+  );
+
+  if (!Array.isArray(activeSources) || activeSources.length === 0) {
+    return { sourcesText: '', includedSourcesCount: 0, totalChars: 0 };
+  }
+
+  const keywords = extractSearchKeywords(
+    [lessonTitle, branchTitle, queryText].filter(Boolean).join(' ')
+  ).slice(0, 60);
+
+  // Deduplicate active sources without filtering out ANY source format
+  const seenKeys = new Set<string>();
+  interface RankedResearchSource {
+    src: SourceItem;
+    category: ResearchSourceCategory;
+    isMinistryBook: boolean;
+    relevanceScore: number;
+    contentLength: number;
+    originalIdx: number;
+  }
+
+  const deduped: RankedResearchSource[] = [];
+  for (let i = 0; i < activeSources.length; i += 1) {
+    const src = activeSources[i];
+    if (!src || src.active === false) continue;
+
+    const category = classifyResearchSourceCategory(src);
+    const rawContent =
+      src.type === 'web_article'
+        ? sanitizeWebSourceContent(src.content || '')
+        : (src.content || '').trim();
+    if (!rawContent) continue;
+    if (category === 'youtube' && isBareUrlOnlySourceContent(rawContent)) continue;
+
+    const dedupeKey = `${normalizeSearchText(src.title || '')}::${rawContent.length}::${normalizeSearchText(rawContent.slice(0, 220))}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const titleScore = scoreResearchTextRelevance(src.title || '', keywords) * 2;
+    const bodySampleScore = scoreResearchTextRelevance(
+      rawContent.slice(0, 20000),
+      keywords
+    );
+
+    deduped.push({
+      src,
+      category,
+      isMinistryBook: src.type === 'ministry_book',
+      relevanceScore: titleScore + bodySampleScore,
+      contentLength: rawContent.length,
+      originalIdx: i,
+    });
+  }
+
+  if (deduped.length === 0) {
+    return { sourcesText: '', includedSourcesCount: 0, totalChars: 0 };
+  }
+
+  // Sort priority: (1) Official OCRed book pages, (2) Lesson-matched YouTube transcripts, (3) Other files/notes
+  const categoryRank = (item: RankedResearchSource): number => {
+    if (item.category === 'ocr_book') return item.isMinistryBook ? 0 : 1;
+    if (item.category === 'youtube') return item.relevanceScore > 0 ? 2 : 3;
+    return 4;
+  };
+
+  deduped.sort((a, b) => {
+    const rankDiff = categoryRank(a) - categoryRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    if (b.relevanceScore !== a.relevanceScore) return b.relevanceScore - a.relevanceScore;
+    return a.originalIdx - b.originalIdx;
+  });
+
+  // Fast path: if all formatted sources comfortably fit within the 60,000-char cap, include 100% verbatim!
+  const fullAttemptBlocks: string[] = [];
+  let fullAttemptTotal = 0;
+  for (const item of deduped) {
+    const formatted = formatSingleSourceForResearch({
+      src: item.src,
+      category: item.category,
+      budgetChars: effectiveCap,
+      keywords,
+    });
+    if (formatted) {
+      fullAttemptBlocks.push(formatted);
+      fullAttemptTotal += formatted.length + 2;
+    }
+  }
+
+  if (fullAttemptTotal <= effectiveCap) {
+    const joined = fullAttemptBlocks.join('\n\n').trim();
+    return {
+      sourcesText: joined,
+      includedSourcesCount: fullAttemptBlocks.length,
+      totalChars: joined.length,
+    };
+  }
+
+  // Balanced multi-category allocation when total active sources exceed 60,000 chars
+  // Guarantees BOTH OCRed books and YouTube transcripts are represented instead of one huge book starving transcripts.
+  const ocrItems = deduped.filter((d) => d.category === 'ocr_book');
+  const ytItems = deduped.filter((d) => d.category === 'youtube');
+  const fileItems = deduped.filter((d) => d.category === 'file_or_note');
+
+  const categoryWeights: Array<{
+    items: RankedResearchSource[];
+    weight: number;
+  }> = [
+    { items: ocrItems, weight: ocrItems.length > 0 ? 0.56 : 0 },
+    { items: ytItems, weight: ytItems.length > 0 ? 0.30 : 0 },
+    { items: fileItems, weight: fileItems.length > 0 ? 0.14 : 0 },
+  ].filter((c) => c.items.length > 0);
+
+  const totalWeight = categoryWeights.reduce((sum, c) => sum + c.weight, 0) || 1;
+  const blocks: string[] = [];
+  let remainingGlobal = effectiveCap;
+
+  for (let cIdx = 0; cIdx < categoryWeights.length; cIdx += 1) {
+    const group = categoryWeights[cIdx];
+    const isLastGroup = cIdx === categoryWeights.length - 1;
+    const groupBudget = isLastGroup
+      ? remainingGlobal
+      : Math.min(
+          remainingGlobal,
+          Math.max(1500, Math.floor((effectiveCap * group.weight) / totalWeight))
+        );
+
+    let groupRemaining = groupBudget;
+    for (let i = 0; i < group.items.length; i += 1) {
+      if (groupRemaining < 180) break;
+      const item = group.items[i];
+      const remainingItemsInGroup = group.items.length - i;
+      const perItemBudget = Math.max(
+        600,
+        Math.min(groupRemaining, Math.floor(groupRemaining / remainingItemsInGroup) + 1200)
+      );
+
+      const formatted = formatSingleSourceForResearch({
+        src: item.src,
+        category: item.category,
+        budgetChars: Math.min(perItemBudget, groupRemaining),
+        keywords,
+      });
+      if (!formatted) continue;
+
+      blocks.push(formatted);
+      const consumed = formatted.length + 2;
+      groupRemaining = Math.max(0, groupRemaining - consumed);
+      remainingGlobal = Math.max(0, remainingGlobal - consumed);
+    }
+  }
+
+  const finalJoined = trimTextPreservingLines(blocks.join('\n\n'), effectiveCap);
+  return {
+    sourcesText: finalJoined,
+    includedSourcesCount: blocks.length,
+    totalChars: finalJoined.length,
+  };
+}
+
 
