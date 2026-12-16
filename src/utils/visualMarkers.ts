@@ -1358,8 +1358,8 @@ function sanitizeInnerLatexExpression(expr: string): string {
     // Ensure commands followed immediately by digits don't get mangled
     .replace(/\\(times|div|pm|cdot)(\d)/g, '\\$1 $2');
 
-  // Repair OCR-corrupted `=` turned into an em-dash (`—`), en-dash (`–`), or colon (`:`)
-  // in an equation assignment where NO `=` exists yet (e.g. `P — \frac{F}{A}` -> `P = \frac{F}{A}`)
+  // Repair OCR-corrupted `=` turned into an em-dash (`—`), en-dash (`–`), hyphen (`-`), or colon (`:`)
+  // in a formula assignment where NO `=` exists yet — while strictly preserving genuine subtractions like `x - y` or `T_2 - T_1`!
   if (!out.includes('=')) {
     const emDashEq = out.match(
       /^(\s*(?:\\[a-zA-Z]+|[A-Za-z][A-Za-z0-9_^{}]*(?:\s*\([^)]+\))?)\s*)[—–](\s*(?:\\frac|\\sqrt|\d|[A-Za-z(])[\s\S]*)$/
@@ -1367,6 +1367,29 @@ function sanitizeInnerLatexExpression(expr: string): string {
     if (emDashEq) {
       out = `${emDashEq[1].trimEnd()} = ${emDashEq[2].trimStart()}`;
     } else {
+      // OCR frequently misreads `=` as `-` in equations such as `V - f \cdot \lambda`,
+      // `t_F - (1.8 \times t_C) + 32`, `P - \frac{F}{A}`, or `T_K - t_C + 273`.
+      // Only convert `-` -> `=` when LHS is a single variable/symbol and RHS is clearly a multi-term formula
+      // (contains `\times`, `\cdot`, `\frac`, `\sqrt`, `\div`, parenthesized product, `+`, or implicit product like `f \lambda`).
+      const hyphenFormulaEq = out.match(
+        /^(\s*(?:\\[a-zA-Z]+|[A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?)\s*)-(\s*[\s\S]+)$/
+      );
+      if (hyphenFormulaEq) {
+        const lhs = hyphenFormulaEq[1].trim();
+        const rhs = hyphenFormulaEq[2].trim();
+        const rhsLooksLikeFormula =
+          /(?:\\times|\\cdot|\\frac|\\sqrt|\\div|\\lambda|\\rho|\\pi|\([^)]*(?:\\times|\\cdot|\*|\/)[^)]*\)|[A-Za-z0-9_}]\s*\+\s*[A-Za-z0-9_\\(])/.test(
+            rhs
+          );
+        // Never convert genuine difference formulas like `T_2 - T_1`, `x - y`, `a - b + c` where LHS has numeric subscript like `_1`/`_2`
+        const lhsHasNumericDifferenceSubscript = /_\{?[120]\}?$/.test(lhs);
+        if (rhsLooksLikeFormula && !lhsHasNumericDifferenceSubscript) {
+          out = `${lhs} = ${rhs}`;
+        }
+      }
+    }
+
+    if (!out.includes('=')) {
       const colonFormulaEq = out.match(
         /^(\s*(?:\\[a-zA-Z]+|[A-Za-z][A-Za-z0-9_^{}]*)\s*):(\s*(?:\\frac|\\sqrt|[^:\n]*(?:\\times|\\div|\\cdot|\/|\^))[\s\S]*)$/
       );
@@ -1381,7 +1404,8 @@ function sanitizeInnerLatexExpression(expr: string): string {
 
 /**
  * Sanitizes `$ ... $` and `$$ ... $$` LaTeX expressions across markdown (outside fenced code blocks)
- * so equality signs (`=`) and operators (`+`, `-`, `\times`, `\div`, `\rightarrow`) are always preserved accurately.
+ * so equality signs (`=`) and operators (`+`, `-`, `\times`, `\div`, `\rightarrow`) are always preserved accurately
+ * and NEVER corrupted to `-`.
  */
 export function sanitizeLatexEquations(markdown: string): string {
   const text = markdown || '';
@@ -1421,6 +1445,78 @@ export function sanitizeLatexEquations(markdown: string): string {
 
   result += text.slice(cursor);
   return result;
+}
+
+/**
+ * Cleans raw internal source tags (e.g. `[مصدر كتاب مصور OCR: ...]`, `[... OCR مصدر كتاب مصور]`,
+ * `[مصدر فيديو يوتيوب: ...]`, `[مصدر ملف/ملخص: ...]`) and stray YouTube video IDs (`zaqwp-8MPk` / `watch?v=...`)
+ * if a model accidentally leaks them inline into student-facing prose, while preserving all valid
+ * `[[SOURCE_PAGE:...]]`, `[PAGE_IMAGE:...]`, `[[WEB_IMAGE:...]]`, fenced code blocks, and LaTeX equations.
+ */
+export function cleanLeakedInlineSourceTags(markdown: string): string {
+  const text = markdown || '';
+  if (!text) return '';
+
+  const codeRanges = findCodeFenceRanges(text);
+
+  const cleanProseChunk = (chunk: string): string => {
+    let out = chunk;
+
+    // 1) Remove leaked raw bracketed internal tags like `[مصدر كتاب مصور OCR: ...]` or `[... OCR مصدر كتاب مصور]`
+    //    or `[مصدر فيديو يوتيوب: ...]` or `[مصدر ملف/ملخص: ...]` (strictly excluding [[SOURCE_PAGE]] / [PAGE_IMAGE] / [[WEB_IMAGE]])
+    out = out.replace(
+      /\[(?![\[\s]*(?:SOURCE_PAGE|PAGE_IMAGE|WEB_IMAGE)\s*:)[^\]\n]{0,220}(?:مصدر\s+كتاب\s+مصور|مصدر\s+فيديو\s+يوتيوب|مصدر\s+ملف\s*\/\s*ملخص|الرابط\s*\/\s*المعرف)[^\]\n]{0,220}\]/gi,
+      ''
+    );
+
+    // 2) Remove leaked pipe/parenthetical YouTube ID metadata (`| الرابط/المعرف: zaqwp-8MPk`, `(المعرف: zaqwp-8MPk)`)
+    out = out.replace(
+      /\s*\|?\s*(?:الرابط\s*\/\s*المعرف|معرف\s+الفيديو|المعرف)\s*[:：]\s*(?:https?:\/\/\S+|[A-Za-z0-9_-]{8,20})/gi,
+      ''
+    );
+
+    // 3) Remove raw YouTube watch/short URLs dumped inline inside prose (outside markdown links)
+    out = out.replace(
+      /\s*\(?\s*https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)[A-Za-z0-9_-]{6,}(?:[^\s)\]]*)\s*\)?/gi,
+      ''
+    );
+
+    // 4) Remove parenthetical or bracketed bare YouTube video IDs like `(zaqwp-8MPk)` or `[zaqwp-8MPk]`
+    //    (requires 10–12 chars containing letters AND at least one digit or hyphen/underscore, so normal English words like `(temperature)` are never touched)
+    out = out.replace(
+      /\s*[\(\[]\s*(?=[A-Za-z0-9_-]{10,12}\s*[\)\]])(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*(?:[0-9]|[-_]))[A-Za-z0-9_-]{10,12}\s*[\)\]]/g,
+      ''
+    );
+
+    // 5) Clean up leftover empty brackets/parentheses and double inline spaces while keeping newlines intact
+    out = out
+      .replace(/\(\s*[-–—|،,:]*\s*\)/g, '')
+      .replace(/\[\s*[-–—|،,:]*\s*\]/g, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/[ \t]+([،؛:.؟!])/g, '$1')
+      .replace(/[ \t]+\n/g, '\n');
+
+    return out;
+  };
+
+  if (codeRanges.length === 0) {
+    return cleanProseChunk(text).replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  let result = '';
+  let cursor = 0;
+  for (const range of codeRanges) {
+    if (range.start > cursor) {
+      result += cleanProseChunk(text.slice(cursor, range.start));
+    }
+    result += text.slice(range.start, range.end);
+    cursor = range.end;
+  }
+  if (cursor < text.length) {
+    result += cleanProseChunk(text.slice(cursor));
+  }
+
+  return result.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export interface PreparedMermaidResult {

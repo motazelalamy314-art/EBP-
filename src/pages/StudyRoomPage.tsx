@@ -41,6 +41,7 @@ import {
   DETAILED_LESSON_MIN_SOURCE_CHARS,
   FULL_BOOK_SAMPLING_NOTE,
   extractRelevantSourceExcerpts,
+  filterSourcesForExactUnitAndLesson,
 } from '../utils/sourceLookup';
 import {
   generateStudyContent,
@@ -251,10 +252,26 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     (!selectedBranchTitle || selectedBranchTitle.trim() === 'الكل') &&
     !activeLessonTarget;
 
+  const scopedActiveSources = useMemo(() => {
+    const cleanBranch =
+      selectedBranchTitle && selectedBranchTitle.trim() !== 'الكل'
+        ? selectedBranchTitle.trim()
+        : '';
+    const cleanLesson = activeLessonTarget.trim();
+    if (isFullBookReviewMode || (!cleanBranch && !cleanLesson)) {
+      return activeSources;
+    }
+    return filterSourcesForExactUnitAndLesson({
+      activeSources,
+      branchTitle: cleanBranch,
+      lessonTitle: cleanLesson,
+    });
+  }, [activeSources, selectedBranchTitle, activeLessonTarget, isFullBookReviewMode]);
+
   const sourceLookupPreview = useMemo(() => {
     const trimmedQuery = userQuestion.trim();
     if (
-      activeSources.length === 0 ||
+      scopedActiveSources.length === 0 ||
       (!activeLessonTarget &&
         !selectedBranchTitle &&
         !trimmedQuery &&
@@ -271,9 +288,9 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     const isDetailedMode = selectedMode === 'detailed';
     const hasExactLesson = Boolean(activeLessonTarget && !isFullBookReviewMode);
     return extractRelevantSourceExcerpts({
-      activeSources,
+      activeSources: scopedActiveSources,
       lessonTitle: activeLessonTarget,
-      branchTitle: selectedBranchTitle,
+      branchTitle: selectedBranchTitle === 'الكل' ? '' : selectedBranchTitle,
       userQuery: combinedQuery,
       maxTotalChars:
         isDetailedMode || hasExactLesson
@@ -283,7 +300,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       expandFullLesson: isDetailedMode || hasExactLesson,
     });
   }, [
-    activeSources,
+    scopedActiveSources,
     activeLessonTarget,
     selectedBranchTitle,
     selectedMode,
@@ -383,21 +400,35 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         .filter(Boolean)
         .join(' ');
 
-      // Stage 1: Gemini 3.5 Flash-Lite scans 100% of the exact selected lesson's active sources
-      // (all sequential book pages in ascending order + docs + linked YouTube transcripts)
+      const cleanBranchForRequest =
+        selectedBranchTitle && selectedBranchTitle.trim() !== 'الكل'
+          ? selectedBranchTitle.trim()
+          : '';
+      const targetLessonForRequest = effectiveLessonTitle || activeLessonTarget || '';
+      const requestScopedSources =
+        isFullBookReviewMode || (!cleanBranchForRequest && !targetLessonForRequest)
+          ? activeSources
+          : filterSourcesForExactUnitAndLesson({
+              activeSources,
+              branchTitle: cleanBranchForRequest,
+              lessonTitle: targetLessonForRequest,
+            });
+
+      // Stage 1: Gemini 3.5 Flash-Lite scans 100% of the exact selected Unit + Lesson's active sources
+      // (all sequential book pages in ascending order + only linked YouTube transcripts)
       // and outputs a complete sequential Table of Contents + Verified Fact Outline.
       let researchBrief = '';
       let outlineSections: string[] = [];
-      if (activeSources.length > 0) {
+      if (requestScopedSources.length > 0) {
         setGenerationStage('researching');
         const researchResult = await researchCurriculumSourcesWithGemini({
           subject: currentSubjectDisplay,
-          lessonTitle: effectiveLessonTitle || activeLessonTarget || undefined,
-          branchTitle: selectedBranchTitle || undefined,
+          lessonTitle: targetLessonForRequest || undefined,
+          branchTitle: cleanBranchForRequest || undefined,
           queryOrExtractedQuestions: combinedQuery || topicDisplay,
-          activeSources,
+          activeSources: requestScopedSources,
           mode: selectedMode,
-          exactLessonScoped: Boolean(effectiveLessonTitle && !isFullBookReviewMode),
+          exactLessonScoped: Boolean(targetLessonForRequest && !isFullBookReviewMode),
         });
         if (generationSessionRef.current !== activeGenId) {
           return;
@@ -414,8 +445,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         englishTrack: state.englishTrack,
         isEnglish: currentSubject.id === 'english',
         languageSchoolMode,
-        activeSources,
-        branchTitle: selectedBranchTitle || undefined,
+        activeSources: requestScopedSources,
+        branchTitle: cleanBranchForRequest || undefined,
         lessonTitle: activeLessonTarget || undefined,
         specificPart: isSpecificMode ? specificPartText : undefined,
         userQuery: userQuestion.trim() || undefined,
@@ -427,11 +458,11 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       const isDetailedMode = selectedMode === 'detailed';
       const isStrictArabic = isStrictArabicSubject(currentSubjectDisplay, currentSubject.id);
       const detailedDefaultInstruction = isStrictArabic
-        ? `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق من الألف للياء بناءً على كامل نصوص المصادر المرفقة، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
-        : `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء اعتماداً على كامل نص المصادر المرفقة، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع القوانين والوحدات بصيغة LaTeX ($ ... $) مع سلامة علامة (=)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ومخطط Mermaid منظم بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة، وقسم الحالات الشاذة والاستثناءات.`;
+        ? `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق من الألف للياء بناءً على كامل نصوص المصادر المرفقة بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات فيديوهات وسط الجمل (اجمع الإشارات المقروءة للمصادر فقط في نهاية الأقسام أو في قسم «## المصادر المستخدمة في الشرح» بأسفل الدرس)، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
+        : `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات يوتيوب وسط الجمل (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ومخطط Mermaid منظم بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة، وقسم الحالات الشاذة والاستثناءات.`;
       const promptParts = [
         `المادة: ${currentSubjectDisplay}`,
-        selectedBranchTitle ? `الوحدة / الفرع: ${selectedBranchTitle}` : '',
+        cleanBranchForRequest ? `الوحدة / الفرع: ${cleanBranchForRequest}` : '',
         effectiveLessonTitle ? `الدرس: ${effectiveLessonTitle}` : '',
         specificPartText ? `الجزء المراد شرحه: ${specificPartText}` : '',
         `الوضع المطلوب: ${currentModeMeta.label}`,
@@ -460,8 +491,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         userPrompt: promptParts.join('\n'),
         subjectId: currentSubject.id,
         subjectNameAr: currentSubjectDisplay,
-        activeSources,
-        branchTitle: selectedBranchTitle || undefined,
+        activeSources: requestScopedSources,
+        branchTitle: cleanBranchForRequest || undefined,
         lessonTitle: activeLessonTarget || undefined,
         userQuery: combinedQuery || undefined,
         attachedImages: sourceLookupPreview?.matchedImages,

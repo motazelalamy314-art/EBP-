@@ -46,6 +46,7 @@ import {
   type MatchedSourceImage,
 } from './sourceLookup';
 import {
+  cleanLeakedInlineSourceTags,
   deduplicatePageImageTags,
   extractPdfPageNumbersFromContent,
   isWebImageForbiddenSubject,
@@ -1476,14 +1477,17 @@ export async function generateStudyContent(params: {
 
   const finalizeStudyText = (raw: string): string => {
     const scripted = modeId === 'script' ? sanitizeSpokenScript(raw) : raw;
-    const dedupedPages = deduplicatePageImageTags(scripted);
+    const cleanedInlineTags = cleanLeakedInlineSourceTags(scripted);
+    const dedupedPages = deduplicatePageImageTags(cleanedInlineTags);
     const sanitizedMath = strictArabic
       ? dedupedPages
       : sanitizeLatexEquations(dedupedPages);
     const cleaned = strictArabic
       ? sanitizeStrictArabicOutput(sanitizedMath)
       : sanitizeForeignTokenizerGlitches(sanitizedMath);
-    const dedupedAfterClean = deduplicatePageImageTags(cleaned);
+    const dedupedAfterClean = deduplicatePageImageTags(
+      cleanLeakedInlineSourceTags(cleaned)
+    );
     return webImageForbidden
       ? stripWebImageDirectives(dedupedAfterClean)
       : dedupedAfterClean;

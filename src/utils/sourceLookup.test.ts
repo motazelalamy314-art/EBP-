@@ -848,6 +848,113 @@ test('collectFormattedActiveSourcesForResearch scopes strictly to exact selected
   assert.equal(collected.sourcesText.includes('الاحتباس الحراري في الدرس الرابع'), false);
 });
 
+test('filterSourcesForExactUnitAndLesson and collectFormattedActiveSourcesForResearch strictly stop cross-unit mixing on generic words like Physical or System', async () => {
+  const { filterSourcesForExactUnitAndLesson } = await import('./sourceLookup.ts');
+
+  const multiUnitBook: SourceItem = {
+    id: 'src_moasser_full',
+    subjectId: 'science',
+    title: 'El-Moasser Integrated Science',
+    type: 'ministry_book',
+    content: [
+      '--- [صفحة 12] ---\nUnit 1: Aquatic Ecosystem\nLesson 3: Physical Properties of Water\nUNIT1_AQUATIC_LEAK_MARKER: Density and buoyancy of water in Unit 1.',
+      '--- [صفحة 13] ---\nContinuation of Physical Properties in Aquatic System — UNIT1_PAGE13_MARKER.',
+      '--- [صفحة 282] ---\nUnit 2: Atmospheric System\nLesson 3: Physical Factors in the Atmosphere\nPage 282 start: Atmospheric pressure and solar radiation.',
+      '--- [صفحة 283] ---\nPage 283: Temperature scales t_F = (1.8 * t_C) + 32 and Kelvin scale.',
+      '--- [صفحة 284] ---\nPage 284: Wave speed V = f * lambda and electromagnetic spectrum.',
+      '--- [صفحة 285] ---\nPage 285: Wind systems and humidity closing notes.',
+      '--- [صفحة 286] ---\nLesson 4: Climate Change\nUNIT2_LESSON4_MARKER: Greenhouse gases.',
+    ].join('\n\n'),
+    charCount: 800,
+    active: true,
+    createdAt: '2026-12-15T00:00:00Z',
+  };
+
+  const unit1OnlyPdf: SourceItem = {
+    id: 'src_u1_only',
+    subjectId: 'science',
+    title: 'Unit 1 Summary - Physical System',
+    type: 'summary_sheet',
+    content: '--- [صفحة 1] ---\nUnit 1: Aquatic Ecosystem\nUNIT1_SEPARATE_PDF_MARKER\n--- [صفحة 2] ---\nWater density.',
+    charCount: 120,
+    active: true,
+    createdAt: '2026-12-15T00:00:00Z',
+  };
+
+  const ytUnit1: SourceItem = {
+    id: 'src_yt_u1',
+    subjectId: 'science',
+    title: 'Unit 1 Lesson 3 Physical Properties of Aquatic System',
+    type: 'video_link',
+    sourceUrl: 'https://www.youtube.com/watch?v=unit1Vid123',
+    content: '[01:00] UNIT1_YT_MARKER aquatic density.',
+    charCount: 60,
+    active: true,
+    createdAt: '2026-12-15T00:00:00Z',
+  };
+
+  const ytUnit2Lesson3: SourceItem = {
+    id: 'src_yt_u2_l3',
+    subjectId: 'science',
+    title: 'Unit 2 Lesson 3 Atmospheric System Physical Factors',
+    type: 'video_link',
+    sourceUrl: 'https://www.youtube.com/watch?v=zaqwp-8MPk1',
+    content: '[02:15] UNIT2_YT_VALID_MARKER Fahrenheit conversion and atmospheric pressure.',
+    charCount: 80,
+    active: true,
+    createdAt: '2026-12-15T00:00:00Z',
+  };
+
+  const ytUnrelated: SourceItem = {
+    id: 'src_yt_unrelated',
+    subjectId: 'science',
+    title: 'General Biology Revision Cell Organelles',
+    type: 'video_link',
+    sourceUrl: 'https://www.youtube.com/watch?v=unrelVid123',
+    content: '[03:00] UNRELATED_YT_MARKER mitochondria and ribosomes.',
+    charCount: 65,
+    active: true,
+    createdAt: '2026-12-15T00:00:00Z',
+  };
+
+  const scoped = filterSourcesForExactUnitAndLesson({
+    activeSources: [multiUnitBook, unit1OnlyPdf, ytUnit1, ytUnit2Lesson3, ytUnrelated],
+    branchTitle: 'Unit 2: Atmospheric System',
+    lessonTitle: 'Lesson 3: Physical Factors in the Atmosphere',
+  });
+
+  const scopedIds = scoped.map((s) => s.id);
+  assert.ok(scopedIds.includes('src_moasser_full'));
+  assert.ok(scopedIds.includes('src_yt_u2_l3'));
+  assert.equal(scopedIds.includes('src_u1_only'), false);
+  assert.equal(scopedIds.includes('src_yt_u1'), false);
+  assert.equal(scopedIds.includes('src_yt_unrelated'), false);
+
+  const collected = collectFormattedActiveSourcesForResearch({
+    activeSources: scoped,
+    branchTitle: 'Unit 2: Atmospheric System',
+    lessonTitle: 'Lesson 3: Physical Factors in the Atmosphere',
+    exactLessonScoped: true,
+  });
+
+  // Must load all sequential Unit 2 Lesson 3 pages (282, 283, 284, 285) in ascending order + Unit 2 YouTube transcript
+  assert.ok(collected.sourcesText.includes('صفحة 282]'));
+  assert.ok(collected.sourcesText.includes('صفحة 283]'));
+  assert.ok(collected.sourcesText.includes('صفحة 284]'));
+  assert.ok(collected.sourcesText.includes('صفحة 285]'));
+  assert.ok(collected.sourcesText.indexOf('صفحة 282]') < collected.sourcesText.indexOf('صفحة 283]'));
+  assert.ok(collected.sourcesText.indexOf('صفحة 283]') < collected.sourcesText.indexOf('صفحة 285]'));
+  assert.ok(collected.sourcesText.includes('UNIT2_YT_VALID_MARKER'));
+
+  // Must NEVER pull Unit 1 pages or Lesson 4 pages or unrelated transcripts
+  assert.equal(collected.sourcesText.includes('UNIT1_AQUATIC_LEAK_MARKER'), false);
+  assert.equal(collected.sourcesText.includes('UNIT1_PAGE13_MARKER'), false);
+  assert.equal(collected.sourcesText.includes('UNIT2_LESSON4_MARKER'), false);
+  assert.equal(collected.sourcesText.includes('UNIT1_YT_MARKER'), false);
+  assert.equal(collected.sourcesText.includes('UNRELATED_YT_MARKER'), false);
+});
+
+
 
 
 

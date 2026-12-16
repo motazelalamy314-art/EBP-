@@ -1693,10 +1693,111 @@ function scoreBookPageRelevance(params: {
 }
 
 const NEXT_LESSON_HEADING_REGEX =
-  /^\s*(?:#{1,4}\s*)?(?:الدرس|lesson|topic|section)\s+(?:[0-9٠-٩]+|الأول|الاول|الأولى|الاولى|الثاني|الثانية|الثانيه|الثالث|الثالثة|الثالثه|الرابع|الرابعة|الرابعه|الخامس|الخامسة|الخامسه|السادس|السادسة|السادسه|السابع|السابعة|السابعه|الثامن|الثامنة|الثامنه|التاسع|التاسعة|التاسعه|العاشر|العاشرة|العاشره|الحادي\s+عشر|الثاني\s+عشر)(?![\u0621-\u064A0-9٠-٩A-Za-z])/i;
+  /^\s*(?:#{1,4}\s*)?(?:\*\*\s*)?(?:الدرس|lesson|topic|section)\s*(?:number|no\.?|رقم|#)?\s*(?:[0-9٠-٩]+|I{1,3}|IV|V|VI{0,3}|IX|X|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|one|two|three|four|five|six|seven|eight|nine|ten|الأول|الاول|الأولى|الاولى|الثاني|التاني|الثانية|الثانيه|التانية|التانيه|الثالث|التالت|الثالثة|الثالثه|التالتة|التالته|الرابع|الرابعة|الرابعه|الخامس|الخامسة|الخامسه|السادس|السادسة|السادسه|السابع|السابعة|السابعه|الثامن|الثامنة|الثامنه|التاسع|التاسعة|التاسعه|العاشر|العاشرة|العاشره|الحادي\s+عشر|الثاني\s+عشر)(?![\u0621-\u064A0-9٠-٩A-Za-z])/i;
 
 const NEXT_UNIT_HEADING_REGEX =
-  /^\s*(?:#{1,4}\s*)?(?:الوحدة|الوحده|الفصل|الباب|المحور|unit|chapter|module)\s+(?:[0-9٠-٩IVX]+|الأولى|الاولى|الأولي|الاولي|الثانية|الثانيه|الثالثة|الثالثه|الرابعة|الرابعه|الخامسة|الخامسه|السادسة|السادسه|السابعة|السابعه|الثامنة|الثامنه|التاسعة|التاسعه|العاشرة|العاشره|الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)(?![\u0621-\u064A0-9٠-٩A-Za-z])/i;
+  /^\s*(?:#{1,4}\s*)?(?:\*\*\s*)?(?:الوحدة|الوحده|الفصل|الباب|المحور|unit|chapter|ch\.?|module)\s*(?:number|no\.?|رقم|#)?\s*(?:[0-9٠-٩]+|I{1,3}|IV|V|VI{0,3}|IX|X|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|one|two|three|four|five|six|seven|eight|nine|ten|الأولى|الاولى|الأولي|الاولي|الثانية|الثانيه|التانية|التانيه|الثالثة|الثالثه|التالتة|التالته|الرابعة|الرابعه|الخامسة|الخامسه|السادسة|السادسه|السابعة|السابعه|الثامنة|الثامنه|التاسعة|التاسعه|العاشرة|العاشره|الأول|الاول|الثاني|التاني|الثالث|التالت|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)(?![\u0621-\u064A0-9٠-٩A-Za-z])/i;
+
+/**
+ * Common cross-unit academic terms that appear across multiple units (e.g., "Physical" or "System"
+ * in both Unit 1 Aquatic System and Unit 2 Atmospheric System). Must NOT trigger loose cross-unit matches.
+ */
+const GENERIC_CROSS_UNIT_WORDS = new Set([
+  'physical',
+  'chemical',
+  'biological',
+  'system',
+  'systems',
+  'ecosystem',
+  'ecosystems',
+  'properties',
+  'property',
+  'factors',
+  'factor',
+  'effects',
+  'effect',
+  'changes',
+  'change',
+  'types',
+  'type',
+  'introduction',
+  'concept',
+  'concepts',
+  'importance',
+  'study',
+  'general',
+  'part',
+  'section',
+  'chapter',
+  'unit',
+  'lesson',
+  'topic',
+  'module',
+  'science',
+  'integrated',
+  'first',
+  'second',
+  'third',
+  'fourth',
+  'fifth',
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'الخواص',
+  'خواص',
+  'الخصائص',
+  'خصائص',
+  'الفيزيائيه',
+  'فيزيائيه',
+  'الكيميائيه',
+  'كيميائيه',
+  'البيولوجيه',
+  'بيولوجيه',
+  'النظام',
+  'نظام',
+  'الانظمه',
+  'انظمه',
+  'العوامل',
+  'عوامل',
+  'التاثير',
+  'تاثير',
+  'انواع',
+  'مفهوم',
+  'اهميه',
+  'مقدمه',
+  'العلاقه',
+  'علاقه',
+  'التغيرات',
+  'تغيرات',
+  'الدرس',
+  'درس',
+  'الوحده',
+  'وحده',
+  'الفصل',
+  'فصل',
+  'الباب',
+  'باب',
+  'العلوم',
+  'المتكامله',
+  'الاول',
+  'الاولي',
+  'الثاني',
+  'الثانيه',
+  'الثالث',
+  'الثالثه',
+  'الرابع',
+  'الرابعه',
+  'الخامس',
+  'الخامسه',
+]);
+
+function extractDistinctiveKeywords(text: string): string[] {
+  const all = extractSearchKeywords(text);
+  const distinctive = all.filter((kw) => kw.length >= 3 && !GENERIC_CROSS_UNIT_WORDS.has(kw));
+  return distinctive;
+}
 
 function isNextLessonBoundaryHeadingLine(params: {
   line: string;
@@ -1788,10 +1889,14 @@ const ARABIC_ORDINAL_WORD_TO_NUM: Record<string, number> = {
   اولي: 1,
   الثاني: 2,
   الثانيه: 2,
+  التاني: 2,
+  التانيه: 2,
   ثاني: 2,
   ثانيه: 2,
   الثالث: 3,
   الثالثه: 3,
+  التالت: 3,
+  التالته: 3,
   ثالث: 3,
   ثالثه: 3,
   الرابع: 4,
@@ -1816,6 +1921,36 @@ const ARABIC_ORDINAL_WORD_TO_NUM: Record<string, number> = {
   العاشره: 10,
   'الحادي عشر': 11,
   'الثاني عشر': 12,
+  first: 1,
+  one: 1,
+  i: 1,
+  second: 2,
+  two: 2,
+  ii: 2,
+  third: 3,
+  three: 3,
+  iii: 3,
+  fourth: 4,
+  four: 4,
+  iv: 4,
+  fifth: 5,
+  five: 5,
+  v: 5,
+  sixth: 6,
+  six: 6,
+  vi: 6,
+  seventh: 7,
+  seven: 7,
+  vii: 7,
+  eighth: 8,
+  eight: 8,
+  viii: 8,
+  ninth: 9,
+  nine: 9,
+  ix: 9,
+  tenth: 10,
+  ten: 10,
+  x: 10,
 };
 
 function parseOrdinalTokenToNumber(rawToken: string): number | null {
@@ -1839,10 +1974,10 @@ export function extractExplicitUnitAndLessonNumbers(text: string): {
   if (!norm) return { unitNums, lessonNums };
 
   const ordinalPat =
-    '(?:\\d+|الحادي\\s+عشر|الثاني\\s+عشر|الاول|الاولي|اول|اولي|الثاني|الثانيه|ثاني|ثانيه|الثالث|الثالثه|ثالث|ثالثه|الرابع|الرابعه|رابع|رابعه|الخامس|الخامسه|خامس|خامسه|السادس|السادسه|سادس|سادسه|السابع|السابعه|الثامن|الثامنه|التاسع|التاسعه|العاشر|العاشره)';
+    '(?:\\d+|الحادي\\s+عشر|الثاني\\s+عشر|الاول|الاولي|اول|اولي|الثاني|الثانيه|التاني|التانيه|ثاني|ثانيه|الثالث|الثالثه|التالت|التالته|ثالث|ثالثه|الرابع|الرابعه|رابع|رابعه|الخامس|الخامسه|خامس|خامسه|السادس|السادسه|سادس|سادسه|السابع|السابعه|الثامن|الثامنه|التاسع|التاسعه|العاشر|العاشره|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|one|two|three|four|five|six|seven|eight|nine|ten|viii|vii|vi|iv|ix|iii|ii|i|v|x)';
 
   const unitRegex = new RegExp(
-    `(?:الوحده|وحده|الفصل|فصل|الباب|باب|المحور|محور|unit|chapter|module)\\s*(?:رقم\\s*)?(${ordinalPat})(?![\\u0621-\\u064A0-9])`,
+    `(?:الوحده|وحده|الفصل|فصل|الباب|باب|المحور|محور|unit|chapter|ch|module)\\s*(?:رقم|number|no)?\\s*(${ordinalPat})(?![\\u0621-\\u064A0-9A-Za-z])`,
     'gi'
   );
   let m: RegExpExecArray | null;
@@ -1851,13 +1986,26 @@ export function extractExplicitUnitAndLessonNumbers(text: string): {
     if (num !== null) unitNums.add(num);
   }
 
+  // Also detect compact folder/tag prefixes like `u2` / `unit2` / `ch2`
+  const compactUnitRegex = /(?:^|\s)(?:u|unit|ch|chapter)(\d{1,2})(?![0-9A-Za-z])/gi;
+  while ((m = compactUnitRegex.exec(norm)) !== null) {
+    const num = Number.parseInt(m[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 40) unitNums.add(num);
+  }
+
   const lessonRegex = new RegExp(
-    `(?:الدرس|درس|lesson|topic|section)\\s*(?:رقم\\s*)?(${ordinalPat})(?![\\u0621-\\u064A0-9])`,
+    `(?:الدرس|درس|lesson|topic|section)\\s*(?:رقم|number|no)?\\s*(${ordinalPat})(?![\\u0621-\\u064A0-9A-Za-z])`,
     'gi'
   );
   while ((m = lessonRegex.exec(norm)) !== null) {
     const num = parseOrdinalTokenToNumber(m[1]);
     if (num !== null) lessonNums.add(num);
+  }
+
+  const compactLessonRegex = /(?:^|\s)(?:l|les|lesson)(\d{1,2})(?![0-9A-Za-z])/gi;
+  while ((m = compactLessonRegex.exec(norm)) !== null) {
+    const num = Number.parseInt(m[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 40) lessonNums.add(num);
   }
 
   return { unitNums, lessonNums };
@@ -1870,47 +2018,66 @@ function setsIntersect(a: Set<number>, b: Set<number>): boolean {
   return false;
 }
 
+function resolveLeafBranchTitle(branchTitle: string): string {
+  const clean = (branchTitle || '').trim();
+  if (!clean) return '';
+  const parts = clean
+    .split(/\s*>\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : clean;
+}
+
 function pageHeadingMatchesUnit(params: {
   bodyText: string;
   fullBranchNorm: string;
   coreBranchNorm: string;
-  branchKeywords: string[];
+  distinctiveBranchKeywords: string[];
   targetUnitNums: Set<number>;
 }): 'match' | 'other_unit' | 'none' {
   const headLines = (params.bodyText || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean)
-    .slice(0, 6);
+    .slice(0, 8);
+
+  const RUNNING_UNIT_HEADER_REGEX =
+    /^(?:\[|\||-|—|\*\*|\s)*(?:الوحدة|الوحده|الفصل|الباب|المحور|unit|chapter|ch\.?|module)\s*(?:number|no\.?|رقم|#)?\s*(?:[0-9٠-٩]+|I{1,3}|IV|V|VI{0,3}|IX|X|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|one|two|three|four|five|six|seven|eight|nine|ten|الأولى|الاولى|الأولي|الاولي|الثانية|الثانيه|التانية|التانيه|الثالثة|الثالثه|التالتة|التالته|الرابعة|الرابعه|الخامسة|الخامسه|السادسة|السادسه|السابعة|السابعه|الثامنة|الثامنه|التاسعة|التاسعه|العاشرة|العاشره|الأول|الاول|الثاني|التاني|الثالث|التالت|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)(?![\u0621-\u064A0-9٠-٩A-Za-z])/i;
 
   let sawUnitHeading = false;
   for (const line of headLines) {
-    if (line.length > 140 || !NEXT_UNIT_HEADING_REGEX.test(line)) continue;
+    if (line.length > 140) continue;
+    const isExplicitUnitLine =
+      NEXT_UNIT_HEADING_REGEX.test(line) ||
+      (line.length <= 95 && RUNNING_UNIT_HEADER_REGEX.test(line));
+
+    if (!isExplicitUnitLine) continue;
     sawUnitHeading = true;
+
+    const lineNums = extractExplicitUnitAndLessonNumbers(line);
     const normLine = normalizeSearchText(line);
+    if (params.targetUnitNums.size > 0 && lineNums.unitNums.size > 0) {
+      if (setsIntersect(params.targetUnitNums, lineNums.unitNums)) {
+        return 'match';
+      }
+      // Explicit unit heading declares a DIFFERENT unit number -> immediately return other_unit
+      return 'other_unit';
+    }
+
     if (
       (params.fullBranchNorm &&
         params.fullBranchNorm.length >= 3 &&
         normLine.includes(params.fullBranchNorm)) ||
       (params.coreBranchNorm &&
-        params.coreBranchNorm.length >= 3 &&
+        params.coreBranchNorm.length >= 4 &&
         normLine.includes(params.coreBranchNorm))
     ) {
       return 'match';
     }
-    const lineNums = extractExplicitUnitAndLessonNumbers(line);
-    if (
-      params.targetUnitNums.size > 0 &&
-      lineNums.unitNums.size > 0
-    ) {
-      if (setsIntersect(params.targetUnitNums, lineNums.unitNums)) {
-        return 'match';
-      }
-      return 'other_unit';
-    }
-    if (params.branchKeywords.length > 0) {
-      const hits = params.branchKeywords.filter((kw) => normLine.includes(kw)).length;
-      if (hits / params.branchKeywords.length >= 0.6) {
+
+    if (params.distinctiveBranchKeywords.length > 0) {
+      const hits = params.distinctiveBranchKeywords.filter((kw) => normLine.includes(kw)).length;
+      if (hits / params.distinctiveBranchKeywords.length >= 0.6) {
         return 'match';
       }
     }
@@ -1919,41 +2086,94 @@ function pageHeadingMatchesUnit(params: {
   return sawUnitHeading ? 'other_unit' : 'none';
 }
 
+/**
+ * Classifies every page in a paginated book in ascending order into `'target' | 'other' | 'unknown'`
+ * using a strict state-machine tracker over explicit Unit headings and running page headers.
+ */
+function buildBookPageUnitMap(params: {
+  pages: BookPageBlock[];
+  branchTitle: string;
+}): {
+  tags: Array<'target' | 'other' | 'unknown'>;
+  hasAnyTarget: boolean;
+  hasAnyOther: boolean;
+} {
+  const leafBranch = resolveLeafBranchTitle(params.branchTitle);
+  const fullBranchNorm = normalizeSearchText(leafBranch);
+  const coreBranchNorm = normalizeSearchText(stripOrdinalPrefix(leafBranch));
+  const distinctiveBranchKeywords = extractDistinctiveKeywords(leafBranch);
+  const targetUnitNums = extractExplicitUnitAndLessonNumbers(params.branchTitle).unitNums;
+
+  const hasUnitConstraint = Boolean(
+    leafBranch && (targetUnitNums.size > 0 || distinctiveBranchKeywords.length > 0 || coreBranchNorm.length >= 4)
+  );
+  if (!hasUnitConstraint) {
+    return {
+      tags: params.pages.map(() => 'unknown'),
+      hasAnyTarget: false,
+      hasAnyOther: false,
+    };
+  }
+
+  const tags: Array<'target' | 'other' | 'unknown'> = [];
+  let currentUnit: 'target' | 'other' | 'unknown' = 'unknown';
+  let hasAnyTarget = false;
+  let hasAnyOther = false;
+
+  for (let i = 0; i < params.pages.length; i += 1) {
+    const page = params.pages[i];
+    if (isLikelyTocWindow(page.bodyText)) {
+      tags.push('unknown');
+      continue;
+    }
+    const headingStatus = pageHeadingMatchesUnit({
+      bodyText: page.bodyText,
+      fullBranchNorm,
+      coreBranchNorm,
+      distinctiveBranchKeywords,
+      targetUnitNums,
+    });
+    if (headingStatus === 'match') {
+      currentUnit = 'target';
+      hasAnyTarget = true;
+    } else if (headingStatus === 'other_unit') {
+      currentUnit = 'other';
+      hasAnyOther = true;
+    }
+    tags.push(currentUnit);
+  }
+
+  return { tags, hasAnyTarget, hasAnyOther };
+}
+
 function pageHeadingMatchesTargetLesson(params: {
   bodyText: string;
   fullLessonNorm: string;
   coreLessonNorm: string;
-  lessonKeywords: string[];
+  distinctiveLessonKeywords: string[];
   targetLessonNums: Set<number>;
 }): boolean {
   const headLines = (params.bodyText || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean)
-    .slice(0, 6);
+    .slice(0, 8);
 
   for (const line of headLines) {
-    if (line.length > 150) continue;
+    if (line.length > 160) continue;
     const normLine = normalizeSearchText(line);
     if (!normLine) continue;
 
-    if (
-      params.fullLessonNorm &&
-      params.fullLessonNorm.length >= 3 &&
-      normLine.includes(params.fullLessonNorm)
-    ) {
-      return true;
-    }
-    if (
-      params.coreLessonNorm &&
-      params.coreLessonNorm.length >= 4 &&
-      normLine.includes(params.coreLessonNorm)
-    ) {
-      return true;
-    }
-
+    // If the heading explicitly declares a DIFFERENT lesson number (e.g. Lesson 2 vs Lesson 3), reject immediately
     if (NEXT_LESSON_HEADING_REGEX.test(line)) {
       const lineNums = extractExplicitUnitAndLessonNumbers(line);
+      if (
+        params.targetLessonNums.size > 0 &&
+        lineNums.lessonNums.size > 0 &&
+        !setsIntersect(params.targetLessonNums, lineNums.lessonNums)
+      ) {
+        continue;
+      }
       if (
         params.targetLessonNums.size > 0 &&
         lineNums.lessonNums.size > 0 &&
@@ -1961,11 +2181,32 @@ function pageHeadingMatchesTargetLesson(params: {
       ) {
         return true;
       }
-      if (params.lessonKeywords.length > 0) {
-        const hits = params.lessonKeywords.filter((kw) => normLine.includes(kw)).length;
-        if (hits / params.lessonKeywords.length >= 0.65) {
-          return true;
-        }
+    }
+
+    if (
+      params.fullLessonNorm &&
+      params.fullLessonNorm.length >= 4 &&
+      normLine.includes(params.fullLessonNorm)
+    ) {
+      return true;
+    }
+    if (
+      params.coreLessonNorm &&
+      params.coreLessonNorm.length >= 4 &&
+      !GENERIC_CROSS_UNIT_WORDS.has(params.coreLessonNorm) &&
+      normLine.includes(params.coreLessonNorm)
+    ) {
+      return true;
+    }
+
+    if (NEXT_LESSON_HEADING_REGEX.test(line) && params.distinctiveLessonKeywords.length > 0) {
+      const hits = params.distinctiveLessonKeywords.filter((kw) => normLine.includes(kw)).length;
+      const requiredHits =
+        params.distinctiveLessonKeywords.length === 1
+          ? 1
+          : Math.max(2, Math.ceil(params.distinctiveLessonKeywords.length * 0.65));
+      if (hits >= requiredHits) {
+        return true;
       }
     }
   }
@@ -1975,7 +2216,7 @@ function pageHeadingMatchesTargetLesson(params: {
 /**
  * Extracts 100% of sequential pages belonging to an exact unit + lesson from a paginated book
  * in ascending page order, with NO arbitrary page-count cap (stops strictly at the next lesson
- * or next unit boundary so neighboring lessons are never mixed in).
+ * or next unit boundary so neighboring lessons and other units are NEVER mixed in).
  */
 export function extractExactLessonPagesFromBook(params: {
   pages: BookPageBlock[];
@@ -1985,7 +2226,7 @@ export function extractExactLessonPagesFromBook(params: {
   pageCriteria?: RequestedPageCriteria;
 }): BookPageBlock[] {
   const {
-    pages,
+    pages: rawPages,
     lessonTitle,
     branchTitle = '',
     queryKeywords = [],
@@ -1994,67 +2235,59 @@ export function extractExactLessonPagesFromBook(params: {
 
   const cleanLesson = (lessonTitle || '').trim();
   const cleanBranch = (branchTitle || '').trim();
-  if (!cleanLesson || pages.length === 0) return [];
+  if (!cleanLesson || rawPages.length === 0) return [];
 
+  // Always enforce ascending page order (`page 282`, `283`, `284`, ...)
+  const pages = [...rawPages].sort((a, b) => {
+    if (a.pageNumber !== null && b.pageNumber !== null && a.pageNumber !== b.pageNumber) {
+      return a.pageNumber - b.pageNumber;
+    }
+    return a.index - b.index;
+  });
+
+  const leafBranch = resolveLeafBranchTitle(cleanBranch);
   const fullLessonNorm = normalizeSearchText(cleanLesson);
   const coreLessonNorm = normalizeSearchText(stripOrdinalPrefix(cleanLesson));
   const lessonKeywords = extractSearchKeywords(cleanLesson);
+  const distinctiveLessonKeywords = extractDistinctiveKeywords(cleanLesson);
 
-  const fullBranchNorm = normalizeSearchText(cleanBranch);
-  const coreBranchNorm = normalizeSearchText(stripOrdinalPrefix(cleanBranch));
-  const branchKeywords = extractSearchKeywords(cleanBranch);
+  const fullBranchNorm = normalizeSearchText(leafBranch);
+  const coreBranchNorm = normalizeSearchText(stripOrdinalPrefix(leafBranch));
 
   const targetUnitNums = extractExplicitUnitAndLessonNumbers(cleanBranch).unitNums;
   const targetLessonNums = extractExplicitUnitAndLessonNumbers(cleanLesson).lessonNums;
 
-  // Step 1: Narrow to exact unit/branch range if unit headings are present in the book
-  let rangeStart = 0;
-  let rangeEnd = pages.length - 1;
-  if (cleanBranch && (fullBranchNorm || targetUnitNums.size > 0)) {
-    let foundUnitStart = -1;
-    for (let i = 0; i < pages.length; i += 1) {
-      if (isLikelyTocWindow(pages[i].bodyText)) continue;
-      const status = pageHeadingMatchesUnit({
-        bodyText: pages[i].bodyText,
-        fullBranchNorm,
-        coreBranchNorm,
-        branchKeywords,
-        targetUnitNums,
-      });
-      if (status === 'match') {
-        foundUnitStart = i;
-        break;
-      }
+  // Step 1: Build strict book-wide unit map so pages from other units (e.g. Unit 1 when Unit 2 is selected)
+  // can NEVER be matched or leaked by loose keyword overlap on generic words like "Physical" or "System".
+  const unitMap = buildBookPageUnitMap({ pages, branchTitle: cleanBranch });
+  const isPageAllowedForUnit = (idx: number): boolean => {
+    if (unitMap.hasAnyTarget) {
+      return unitMap.tags[idx] === 'target';
     }
-    if (foundUnitStart !== -1) {
-      rangeStart = foundUnitStart;
-      for (let i = foundUnitStart + 1; i < pages.length; i += 1) {
-        if (isLikelyTocWindow(pages[i].bodyText)) continue;
-        const status = pageHeadingMatchesUnit({
-          bodyText: pages[i].bodyText,
-          fullBranchNorm,
-          coreBranchNorm,
-          branchKeywords,
-          targetUnitNums,
-        });
-        if (status === 'other_unit') {
-          rangeEnd = i - 1;
-          break;
-        }
-      }
+    if (unitMap.hasAnyOther) {
+      // Book explicitly contains ONLY other unit(s) (e.g. Unit 1 book when Unit 2 is requested) -> forbid all `'other'` pages
+      return unitMap.tags[idx] !== 'other';
     }
+    return true;
+  };
+
+  // If the book explicitly belongs only to other unit(s) and has zero pages outside `'other'`, return [] immediately
+  if (!unitMap.hasAnyTarget && unitMap.hasAnyOther) {
+    const anyAllowed = pages.some((_, idx) => isPageAllowedForUnit(idx));
+    if (!anyAllowed) return [];
   }
 
-  // Step 2: Locate the exact non-TOC start page of the selected lesson inside [rangeStart, rangeEnd]
+  // Step 2: Locate the exact non-TOC start page of the selected lesson strictly inside allowed unit pages
   let startIdx = -1;
-  for (let i = rangeStart; i <= rangeEnd; i += 1) {
+  for (let i = 0; i < pages.length; i += 1) {
+    if (!isPageAllowedForUnit(i)) continue;
     if (isLikelyTocWindow(pages[i].bodyText)) continue;
     if (
       pageHeadingMatchesTargetLesson({
         bodyText: pages[i].bodyText,
         fullLessonNorm,
         coreLessonNorm,
-        lessonKeywords,
+        distinctiveLessonKeywords,
         targetLessonNums,
       })
     ) {
@@ -2063,22 +2296,43 @@ export function extractExactLessonPagesFromBook(params: {
     }
   }
 
-  // Fallback inside unit range: best non-TOC scored page matching the lesson
+  // Fallback strictly inside allowed unit pages: require strong distinctive lesson match
+  // (NEVER match on generic cross-unit words like "physical" or "system" alone)
   if (startIdx === -1) {
     let bestScore = 0;
     let bestIdx = -1;
-    for (let i = rangeStart; i <= rangeEnd; i += 1) {
+    const scoringKeywords =
+      distinctiveLessonKeywords.length > 0 ? distinctiveLessonKeywords : lessonKeywords;
+
+    for (let i = 0; i < pages.length; i += 1) {
+      if (!isPageAllowedForUnit(i)) continue;
       const page = pages[i];
       if (isLikelyTocWindow(page.bodyText)) continue;
+
+      const normBody = normalizeSearchText(page.bodyText);
+      const hasFullOrCore =
+        (fullLessonNorm.length >= 4 && normBody.includes(fullLessonNorm)) ||
+        (coreLessonNorm.length >= 4 &&
+          !GENERIC_CROSS_UNIT_WORDS.has(coreLessonNorm) &&
+          normBody.includes(coreLessonNorm));
+
+      if (!hasFullOrCore && distinctiveLessonKeywords.length > 0) {
+        const distinctiveHits = distinctiveLessonKeywords.filter((kw) =>
+          normBody.includes(kw)
+        ).length;
+        const minHits = distinctiveLessonKeywords.length === 1 ? 1 : 2;
+        if (distinctiveHits < minHits) continue;
+      }
+
       const score = scoreBookPageRelevance({
         page,
         fullLessonNorm,
         coreLessonNorm,
-        lessonKeywords,
-        fullBranchNorm: '',
-        coreBranchNorm: '',
-        branchKeywords: [],
-        queryKeywords,
+        lessonKeywords: scoringKeywords,
+        fullBranchNorm,
+        coreBranchNorm,
+        branchKeywords: extractDistinctiveKeywords(leafBranch),
+        queryKeywords: queryKeywords.filter((kw) => !GENERIC_CROSS_UNIT_WORDS.has(kw)),
         pageCriteria,
       });
       if (score > bestScore) {
@@ -2086,24 +2340,28 @@ export function extractExactLessonPagesFromBook(params: {
         bestIdx = i;
       }
     }
-    if (bestIdx !== -1 && bestScore >= 24) {
+    if (bestIdx !== -1 && bestScore >= 28) {
       startIdx = bestIdx;
     }
   }
 
   if (startIdx === -1) return [];
 
-  // Step 3: Walk forward 100% sequentially until the next lesson or next unit heading (ZERO arbitrary page cap)
+  // Step 3: Walk forward 100% sequentially in ascending page order until the next lesson OR next unit boundary
   const collected: BookPageBlock[] = [pages[startIdx]];
-  for (let i = startIdx + 1; i <= rangeEnd; i += 1) {
+  for (let i = startIdx + 1; i < pages.length; i += 1) {
     const candidate = pages[i];
     if (!candidate) break;
+    if (!isPageAllowedForUnit(i) || unitMap.tags[i] === 'other') {
+      break;
+    }
     if (
       pageStartsNewLesson({
         bodyText: candidate.bodyText,
         fullLessonNorm,
         coreLessonNorm,
-        lessonKeywords,
+        lessonKeywords:
+          distinctiveLessonKeywords.length > 0 ? distinctiveLessonKeywords : lessonKeywords,
         fullBranchNorm,
         coreBranchNorm,
       })
@@ -2120,60 +2378,200 @@ function classifyNonBookSourceForExactLesson(params: {
   src: SourceItem;
   lessonTitle: string;
   branchTitle?: string;
-}): 'exact_match' | 'compatible' | 'other_lesson' {
+}): 'exact_match' | 'compatible' | 'other_lesson' | 'unmatched' {
   const { src, lessonTitle, branchTitle = '' } = params;
   const cleanLesson = (lessonTitle || '').trim();
   const cleanBranch = (branchTitle || '').trim();
-  if (!cleanLesson) return 'compatible';
+  if (!cleanLesson && !cleanBranch) return 'compatible';
 
+  const leafBranch = resolveLeafBranchTitle(cleanBranch);
   const fullLessonNorm = normalizeSearchText(cleanLesson);
   const coreLessonNorm = normalizeSearchText(stripOrdinalPrefix(cleanLesson));
-  const lessonKeywords = extractSearchKeywords(cleanLesson);
+  const distinctiveLessonKeywords = extractDistinctiveKeywords(cleanLesson);
+  const distinctiveBranchKeywords = extractDistinctiveKeywords(leafBranch);
+  const fullBranchNorm = normalizeSearchText(leafBranch);
+  const coreBranchNorm = normalizeSearchText(stripOrdinalPrefix(leafBranch));
+
   const titleNorm = normalizeSearchText(src.title || '');
-  const bodySampleNorm = normalizeSearchText((src.content || '').slice(0, 6000));
+  const openingBody = (src.content || '').slice(0, 1200);
+  const bodySampleNorm = normalizeSearchText((src.content || '').slice(0, 8000));
   const combinedNorm = `${titleNorm} ${bodySampleNorm}`;
 
-  // Strong title or core-lesson match
-  const hasCoreTitleMatch =
-    (fullLessonNorm.length >= 3 && titleNorm.includes(fullLessonNorm)) ||
-    (coreLessonNorm.length >= 4 && titleNorm.includes(coreLessonNorm));
-  if (hasCoreTitleMatch) return 'exact_match';
-
-  // Check explicit unit/lesson number conflict in the source's title
+  // 1) STRICT UNIT CONFLICT CHECK FIRST (checks title, folder/tag prefix, and opening header before any title/keyword match!)
   const targetUnits = extractExplicitUnitAndLessonNumbers(cleanBranch).unitNums;
   const targetLessons = extractExplicitUnitAndLessonNumbers(cleanLesson).lessonNums;
   const srcTitleNums = extractExplicitUnitAndLessonNumbers(src.title || '');
+  const srcOpeningNums = extractExplicitUnitAndLessonNumbers(openingBody);
 
-  if (
-    targetUnits.size > 0 &&
-    srcTitleNums.unitNums.size > 0 &&
-    !setsIntersect(targetUnits, srcTitleNums.unitNums)
-  ) {
-    return 'other_lesson';
+  if (targetUnits.size > 0) {
+    if (srcTitleNums.unitNums.size > 0 && !setsIntersect(targetUnits, srcTitleNums.unitNums)) {
+      return 'other_lesson';
+    }
+    if (
+      srcTitleNums.unitNums.size === 0 &&
+      srcOpeningNums.unitNums.size > 0 &&
+      !setsIntersect(targetUnits, srcOpeningNums.unitNums)
+    ) {
+      return 'other_lesson';
+    }
   }
+
+  // 2) STRICT LESSON CONFLICT CHECK SECOND (in title or opening header)
+  if (targetLessons.size > 0) {
+    if (srcTitleNums.lessonNums.size > 0 && !setsIntersect(targetLessons, srcTitleNums.lessonNums)) {
+      return 'other_lesson';
+    }
+    if (
+      srcTitleNums.lessonNums.size === 0 &&
+      srcOpeningNums.lessonNums.size > 0 &&
+      !setsIntersect(targetLessons, srcOpeningNums.lessonNums)
+    ) {
+      return 'other_lesson';
+    }
+  }
+
+  // 3) Positive Unit + Lesson Match check
+  const matchesTargetUnit =
+    targetUnits.size === 0 ||
+    setsIntersect(targetUnits, srcTitleNums.unitNums) ||
+    setsIntersect(targetUnits, srcOpeningNums.unitNums) ||
+    (fullBranchNorm.length >= 4 && combinedNorm.includes(fullBranchNorm)) ||
+    (coreBranchNorm.length >= 4 &&
+      !GENERIC_CROSS_UNIT_WORDS.has(coreBranchNorm) &&
+      combinedNorm.includes(coreBranchNorm)) ||
+    (distinctiveBranchKeywords.length > 0 &&
+      distinctiveBranchKeywords.some((kw) => combinedNorm.includes(kw)));
+
+  const hasExactLessonPhrase =
+    Boolean(cleanLesson) &&
+    ((fullLessonNorm.length >= 4 && combinedNorm.includes(fullLessonNorm)) ||
+      (coreLessonNorm.length >= 4 &&
+        !GENERIC_CROSS_UNIT_WORDS.has(coreLessonNorm) &&
+        combinedNorm.includes(coreLessonNorm)));
+
+  if (hasExactLessonPhrase) {
+    return 'exact_match';
+  }
+
   if (
     targetLessons.size > 0 &&
-    srcTitleNums.lessonNums.size > 0 &&
-    !setsIntersect(targetLessons, srcTitleNums.lessonNums)
-  ) {
-    return 'other_lesson';
-  }
-
-  if (
-    (fullLessonNorm.length >= 3 && combinedNorm.includes(fullLessonNorm)) ||
-    (coreLessonNorm.length >= 4 && combinedNorm.includes(coreLessonNorm))
+    (setsIntersect(targetLessons, srcTitleNums.lessonNums) ||
+      setsIntersect(targetLessons, srcOpeningNums.lessonNums)) &&
+    matchesTargetUnit
   ) {
     return 'exact_match';
   }
 
-  if (lessonKeywords.length > 0) {
-    const titleHits = lessonKeywords.filter((kw) => titleNorm.includes(kw)).length;
-    if (titleHits / lessonKeywords.length >= 0.5) return 'exact_match';
-    const bodyHits = lessonKeywords.filter((kw) => bodySampleNorm.includes(kw)).length;
-    if (bodyHits / lessonKeywords.length >= 0.5) return 'exact_match';
+  if (distinctiveLessonKeywords.length > 0) {
+    const minDistinctiveHits = distinctiveLessonKeywords.length === 1 ? 1 : 2;
+    const titleHits = distinctiveLessonKeywords.filter((kw) => titleNorm.includes(kw)).length;
+    if (titleHits >= minDistinctiveHits && (matchesTargetUnit || targetUnits.size === 0)) {
+      return 'exact_match';
+    }
+    const bodyHits = distinctiveLessonKeywords.filter((kw) => bodySampleNorm.includes(kw)).length;
+    if (bodyHits >= minDistinctiveHits && (matchesTargetUnit || targetUnits.size === 0)) {
+      return 'exact_match';
+    }
   }
 
-  return 'compatible';
+  // If only branch/unit was selected (no lesson), allow sources matching the target unit
+  if (!cleanLesson && cleanBranch && matchesTargetUnit) {
+    return 'exact_match';
+  }
+
+  // If a unit was explicitly selected and this source matches that unit without conflicting lesson -> compatible
+  if (cleanBranch && matchesTargetUnit && srcTitleNums.lessonNums.size === 0) {
+    return 'compatible';
+  }
+
+  // If no specific unit was constrained (branchless general lookup) and this non-video note has no unit/lesson conflict -> compatible
+  if (
+    !cleanBranch &&
+    srcTitleNums.unitNums.size === 0 &&
+    srcTitleNums.lessonNums.size === 0 &&
+    classifyResearchSourceCategory(src) !== 'youtube'
+  ) {
+    return 'compatible';
+  }
+
+  return 'unmatched';
+}
+
+/**
+ * Strictly filters active curriculum sources by BOTH the selected Unit (`branchTitle`) AND
+ * selected Lesson (`lessonTitle`) before passing them to research or explanation generation:
+ * - Keeps multi-unit paginated books (whose pages are strictly unit+lesson filtered in `extractExactLessonPagesFromBook`),
+ *   while EXCLUDING single-unit books whose title/header explicitly belongs to a DIFFERENT unit.
+ * - Excludes any YouTube video transcript, summary, or note that belongs to a different unit/lesson
+ *   OR has no link to the selected unit/lesson when matched sources exist.
+ */
+export function filterSourcesForExactUnitAndLesson(params: {
+  activeSources: SourceItem[];
+  branchTitle?: string;
+  lessonTitle?: string;
+}): SourceItem[] {
+  const { activeSources, branchTitle = '', lessonTitle = '' } = params;
+  const cleanBranch = (branchTitle || '').trim();
+  const cleanLesson = (lessonTitle || '').trim();
+  if (
+    !Array.isArray(activeSources) ||
+    activeSources.length === 0 ||
+    (!cleanBranch && !cleanLesson) ||
+    (cleanBranch === 'الكل' && !cleanLesson)
+  ) {
+    return activeSources || [];
+  }
+
+  const targetUnits = extractExplicitUnitAndLessonNumbers(cleanBranch).unitNums;
+  const kept: SourceItem[] = [];
+
+  for (const src of activeSources) {
+    if (!src || src.active === false) continue;
+    const category = classifyResearchSourceCategory(src);
+    const pages = category === 'ocr_book' ? splitSourceIntoBookPages(src.content || '') : [];
+    const numberedPages = pages.filter((p) => p.pageNumber !== null && p.bodyText.trim());
+    const isPaginatedBook = numberedPages.length >= 2;
+
+    if (isPaginatedBook) {
+      // Check if the book's title itself explicitly declares a DIFFERENT unit (e.g. "El-Moasser Unit 1" when Unit 2 is selected)
+      if (targetUnits.size > 0) {
+        const titleNums = extractExplicitUnitAndLessonNumbers(src.title || '');
+        if (titleNums.unitNums.size > 0 && !setsIntersect(targetUnits, titleNums.unitNums)) {
+          continue;
+        }
+      }
+      // If the paginated book contains explicit unit headings and ONLY has pages from OTHER units (zero target unit pages), exclude it
+      const unitMap = buildBookPageUnitMap({ pages: numberedPages, branchTitle: cleanBranch });
+      if (!unitMap.hasAnyTarget && unitMap.hasAnyOther) {
+        continue;
+      }
+      kept.push(src);
+      continue;
+    }
+
+    const scope = classifyNonBookSourceForExactLesson({
+      src,
+      lessonTitle: cleanLesson,
+      branchTitle: cleanBranch,
+    });
+
+    if (scope === 'other_lesson') {
+      continue;
+    }
+    if (category === 'youtube') {
+      // For YouTube transcripts, ONLY keep transcripts linked to the selected unit/lesson
+      if (scope === 'exact_match' || scope === 'compatible') {
+        kept.push(src);
+      }
+      continue;
+    }
+    // For single-file summaries/notes/docs: keep exact matches or unit-compatible notes
+    if (scope === 'exact_match' || scope === 'compatible') {
+      kept.push(src);
+    }
+  }
+
+  return kept;
 }
 
 function findNextLessonBoundaryOffset(params: {
@@ -2491,17 +2889,37 @@ export function extractRelevantSourceExcerpts(params: {
         }
       }
 
-      const scoredPages = pages
+      // Filter out pages belonging explicitly to OTHER units when a specific Unit/Branch is selected
+      const unitMapForBook = cleanBranch
+        ? buildBookPageUnitMap({ pages, branchTitle: cleanBranch })
+        : null;
+      const unitScopedPages = unitMapForBook
+        ? pages.filter((_, idx) =>
+            unitMapForBook.hasAnyTarget
+              ? unitMapForBook.tags[idx] === 'target'
+              : unitMapForBook.hasAnyOther
+                ? unitMapForBook.tags[idx] !== 'other'
+                : true
+          )
+        : pages;
+
+      const scoredPages = unitScopedPages
         .map((page) => ({
           page,
           score: scoreBookPageRelevance({
             page,
             fullLessonNorm,
             coreLessonNorm,
-            lessonKeywords,
+            lessonKeywords:
+              extractDistinctiveKeywords(cleanLesson).length > 0
+                ? extractDistinctiveKeywords(cleanLesson)
+                : lessonKeywords,
             fullBranchNorm,
             coreBranchNorm,
-            branchKeywords,
+            branchKeywords:
+              extractDistinctiveKeywords(cleanBranch).length > 0
+                ? extractDistinctiveKeywords(cleanBranch)
+                : branchKeywords,
             queryKeywords,
             pageCriteria,
           }),
@@ -3164,7 +3582,7 @@ function formatSingleSourceForResearch(params: {
       };
 
       // Exact lesson-scoped mode: extract 100% of sequential pages for the selected unit + lesson
-      // in ascending page order with ZERO arbitrary page cap and ZERO neighboring-lesson leakage.
+      // in ascending page order with ZERO arbitrary page cap and ZERO cross-unit / neighboring-lesson leakage.
       if (exactLessonScoped && lessonTitle.trim()) {
         const exactPages = extractExactLessonPagesFromBook({
           pages: numberedPages,
@@ -3190,6 +3608,36 @@ function formatSingleSourceForResearch(params: {
             }
           }
           return orderedBlocks.join('\n\n');
+        }
+
+        // Strict cross-unit protection: if a specific unit was selected and this book explicitly contains
+        // other-unit pages (or has unit headings without matching this lesson), NEVER fall through and dump other units!
+        if (branchTitle.trim()) {
+          const unitMap = buildBookPageUnitMap({
+            pages: numberedPages,
+            branchTitle,
+          });
+          if (unitMap.hasAnyOther || unitMap.hasAnyTarget) {
+            // If the target unit IS present in this book, return ONLY target-unit pages (never Unit 1 pages!)
+            if (unitMap.hasAnyTarget) {
+              const targetUnitPages = numberedPages
+                .filter((_, idx) => unitMap.tags[idx] === 'target')
+                .sort((a, b) => (a.pageNumber ?? a.index) - (b.pageNumber ?? b.index));
+              const orderedBlocks: string[] = [];
+              let used = 0;
+              for (const page of targetUnitPages) {
+                const block = formatPageBlock(page);
+                if (used + block.length + 2 <= budgetChars) {
+                  orderedBlocks.push(block);
+                  used += block.length + 2;
+                } else {
+                  break;
+                }
+              }
+              return orderedBlocks.join('\n\n');
+            }
+            return '';
+          }
         }
       }
 
@@ -3314,7 +3762,7 @@ export function collectFormattedActiveSourcesForResearch(params: {
     category: ResearchSourceCategory;
     isMinistryBook: boolean;
     relevanceScore: number;
-    lessonScope: 'exact_match' | 'compatible' | 'other_lesson';
+    lessonScope: 'exact_match' | 'compatible' | 'other_lesson' | 'unmatched';
     contentLength: number;
     originalIdx: number;
   }
@@ -3336,22 +3784,41 @@ export function collectFormattedActiveSourcesForResearch(params: {
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
 
-    const titleScore = scoreResearchTextRelevance(src.title || '', keywords) * 2;
+    const distinctiveKeywords = extractDistinctiveKeywords(
+      [cleanLesson, cleanBranch, queryText].filter(Boolean).join(' ')
+    );
+    const scoringKeywords = distinctiveKeywords.length > 0 ? distinctiveKeywords : keywords;
+    const titleScore = scoreResearchTextRelevance(src.title || '', scoringKeywords) * 2;
     const bodySampleScore = scoreResearchTextRelevance(
       rawContent.slice(0, 20000),
-      keywords
+      scoringKeywords
     );
 
     const pages = category === 'ocr_book' ? splitSourceIntoBookPages(rawContent) : [];
     const hasPaginatedBook = pages.filter((p) => p.pageNumber !== null).length >= 2;
-    const lessonScope: 'exact_match' | 'compatible' | 'other_lesson' =
-      !isExactLessonMode || hasPaginatedBook
-        ? 'compatible'
-        : classifyNonBookSourceForExactLesson({
-            src,
-            lessonTitle: cleanLesson,
-            branchTitle: cleanBranch,
-          });
+    let lessonScope: 'exact_match' | 'compatible' | 'other_lesson' | 'unmatched' = 'compatible';
+    if (isExactLessonMode) {
+      if (hasPaginatedBook) {
+        // Reject single-unit books whose title explicitly names a DIFFERENT unit
+        const targetUnits = extractExplicitUnitAndLessonNumbers(cleanBranch).unitNums;
+        const srcTitleNums = extractExplicitUnitAndLessonNumbers(src.title || '');
+        if (
+          targetUnits.size > 0 &&
+          srcTitleNums.unitNums.size > 0 &&
+          !setsIntersect(targetUnits, srcTitleNums.unitNums)
+        ) {
+          lessonScope = 'other_lesson';
+        } else {
+          lessonScope = 'compatible';
+        }
+      } else {
+        lessonScope = classifyNonBookSourceForExactLesson({
+          src,
+          lessonTitle: cleanLesson,
+          branchTitle: cleanBranch,
+        });
+      }
+    }
 
     deduped.push({
       src,
@@ -3368,13 +3835,23 @@ export function collectFormattedActiveSourcesForResearch(params: {
     return { sourcesText: '', includedSourcesCount: 0, totalChars: 0 };
   }
 
-  // When a specific lesson is selected, drop non-book sources that explicitly belong to a DIFFERENT lesson
-  // (keep fallback to all deduped only if filtering would leave zero sources).
+  // When a specific Unit + Lesson is selected:
+  // 1) Strictly drop any source explicitly belonging to a DIFFERENT unit/lesson (`other_lesson`).
+  // 2) For YouTube transcripts & non-book sources, keep ONLY those linked to the selected unit/lesson
+  //    (drop `unmatched` unrelated videos/notes when at least one matched book/source exists).
   let scopedSources = deduped;
   if (isExactLessonMode) {
     const withoutOtherLessons = deduped.filter((item) => item.lessonScope !== 'other_lesson');
-    if (withoutOtherLessons.length > 0) {
+    const strictlyLinked = withoutOtherLessons.filter(
+      (item) => item.lessonScope !== 'unmatched'
+    );
+    if (strictlyLinked.length > 0) {
+      scopedSources = strictlyLinked;
+    } else if (withoutOtherLessons.length > 0) {
       scopedSources = withoutOtherLessons;
+    } else {
+      // Every active source explicitly belonged to a DIFFERENT unit/lesson — return empty rather than leaking Unit 1!
+      return { sourcesText: '', includedSourcesCount: 0, totalChars: 0 };
     }
   }
 

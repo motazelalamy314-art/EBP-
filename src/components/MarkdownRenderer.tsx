@@ -25,6 +25,7 @@ import {
   savePdfBlobForSource,
 } from '../utils/pdfExtractor';
 import {
+  cleanLeakedInlineSourceTags,
   deduplicatePageImageTags,
   extractReferencedSourceIdsFromMarkdown,
   isWebImageForbiddenSubject,
@@ -1580,7 +1581,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     const cleanInput = isWebImagesBlocked
       ? stripWebImageDirectives(content || '')
       : content || '';
-    const dedupedPages = deduplicatePageImageTags(cleanInput);
+    const cleanedInlineTags = cleanLeakedInlineSourceTags(cleanInput);
+    const dedupedPages = deduplicatePageImageTags(cleanedInlineTags);
     const sanitizedEquations = isStrictArabic
       ? dedupedPages
       : sanitizeLatexEquations(dedupedPages);

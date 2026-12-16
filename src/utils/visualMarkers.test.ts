@@ -264,4 +264,51 @@ test('prepareStrictEnglishMermaidCode enforces English/Latin double-quoted label
   assert.equal(singleNodeRejected.edgeCount, 0);
 });
 
+test('sanitizeLatexEquations restores OCR hyphen-corrupted equals signs in formulas while keeping genuine subtractions intact', async () => {
+  const { sanitizeLatexEquations } = await import('./visualMarkers.ts');
+
+  const input = [
+    'سرعة الموجة: $V - f \\cdot \\lambda$',
+    'تحويل الحرارة: $t_F - (1.8 \\times t_C) + 32$ و $T_K - t_C + 273$',
+    'معادلة صحيحة أصلاً: $t_C = \\frac{5}{9}(t_F - 32)$',
+    'طرح حقيقي يجب أن يبقى سالب: $x - y$ و $T_2 - T_1$ و $(a - b)^2$',
+  ].join('\n');
+
+  const cleaned = sanitizeLatexEquations(input);
+  assert.ok(cleaned.includes('$V = f \\cdot \\lambda$'));
+  assert.ok(cleaned.includes('$t_F = (1.8 \\times t_C) + 32$'));
+  assert.ok(cleaned.includes('$T_K = t_C + 273$'));
+  assert.ok(cleaned.includes('$t_C = \\frac{5}{9}(t_F - 32)$'));
+  assert.ok(cleaned.includes('$x - y$'));
+  assert.ok(cleaned.includes('$T_2 - T_1$'));
+  assert.ok(cleaned.includes('$(a - b)^2$'));
+});
+
+test('cleanLeakedInlineSourceTags removes raw OCR tags and stray YouTube IDs mid-sentence while keeping human-readable citations and SOURCE_PAGE cards', async () => {
+  const { cleanLeakedInlineSourceTags } = await import('./visualMarkers.ts');
+
+  const dirty = [
+    'الضغط الجوي بيقل كل ما نطلع لفوق [مصدر كتاب مصور OCR: المعاصر - صفحة 283] وده بيأثر على درجة الحرارة (temperature) حسب الشرح [مصدر فيديو يوتيوب: شرح الدرس | الرابط/المعرف: zaqwp-8MPk] (zaqwp-8MPk).',
+    'مثال آخر [... OCR مصدر كتاب مصور] مع رابط خام https://www.youtube.com/watch?v=zaqwp-8MPk وسط السطر.',
+    '[[SOURCE_PAGE: src_moasser | 283 | مخطط العلاقة بين الضغط والارتفاع]]',
+    '',
+    '## المصادر المستخدمة في الشرح',
+    '- المعاصر - ص 283',
+    '- فيديو الشرح - دقيقة 02:15',
+  ].join('\n');
+
+  const cleaned = cleanLeakedInlineSourceTags(dirty);
+  assert.equal(cleaned.includes('مصدر كتاب مصور'), false);
+  assert.equal(cleaned.includes('مصدر فيديو يوتيوب'), false);
+  assert.equal(cleaned.includes('zaqwp-8MPk'), false);
+  assert.equal(cleaned.includes('youtube.com/watch'), false);
+  // Preserves valid English terms, SOURCE_PAGE card, and clean footer references
+  assert.ok(cleaned.includes('(temperature)'));
+  assert.ok(cleaned.includes('[[SOURCE_PAGE: src_moasser | 283 | مخطط العلاقة بين الضغط والارتفاع]]'));
+  assert.ok(cleaned.includes('## المصادر المستخدمة في الشرح'));
+  assert.ok(cleaned.includes('المعاصر - ص 283'));
+  assert.ok(cleaned.includes('فيديو الشرح - دقيقة 02:15'));
+});
+
+
 

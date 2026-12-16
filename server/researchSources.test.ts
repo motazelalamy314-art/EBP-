@@ -289,3 +289,50 @@ test('Stage 1 Gemini research instructs full end-to-end page scanning and return
   assert.equal(result.outlineSections.length, 4);
   assert.equal(result.outlineSections[3], 'أنواع الرياح وتطبيقات الطقس');
 });
+
+test('Gemini research and OpenRouter chat enforce proper equation equals signs (= never -) and clean citation footers without raw OCR tags or YouTube IDs', async () => {
+  const { buildCurriculumResearchPrompts } = await import('./researchSources.ts');
+  const { callOpenRouterChat } = await import('./openrouter.ts');
+
+  const geminiPrompts = buildCurriculumResearchPrompts({
+    subject: 'Integrated Science',
+    lessonTitle: 'Lesson 3: Physical Factors in the Atmosphere',
+    queryOrExtractedQuestions: 'اشرح بالتفصيل',
+    sourcesText: '[مصدر كتاب مصور OCR: المعاصر - صفحة 283]\nt_F = (1.8 * t_C) + 32',
+    mode: 'detailed',
+  });
+
+  assert.ok(geminiPrompts.systemInstruction.includes('$V = f \\cdot \\lambda$'));
+  assert.ok(geminiPrompts.systemInstruction.includes('$t_F = (1.8 \\times t_C) + 32$'));
+  assert.ok(geminiPrompts.systemInstruction.includes('المعاصر - ص 283'));
+  assert.ok(geminiPrompts.systemInstruction.includes('zaqwp-8MPk'));
+
+  let sentSystemPrompt = '';
+  await callOpenRouterChat({
+    apiKey: 'or-test-key',
+    preferOpenRouterFirst: true,
+    messages: [
+      { role: 'system', content: 'أنت مدرس علوم متكاملة لطلاب أولى ثانوي.' },
+      { role: 'user', content: 'اشرح درس العوامل الفيزيائية في الغلاف الجوي.' },
+    ],
+    fetchFn: (async (_url: string | URL | Request, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body || '{}')) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      sentSystemPrompt = parsed.messages?.[0]?.content || '';
+      return new Response(
+        JSON.stringify({
+          model: 'openrouter/free',
+          choices: [{ message: { content: 'شرح سلس.' }, finish_reason: 'stop' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch,
+  });
+
+  assert.ok(sentSystemPrompt.includes('المصادر المستخدمة في الشرح'));
+  assert.ok(sentSystemPrompt.includes('zaqwp-8MPk'));
+  assert.ok(sentSystemPrompt.includes('$V = f \\cdot \\lambda$'));
+  assert.ok(sentSystemPrompt.includes('$t_F = (1.8 \\times t_C) + 32$'));
+});
+
