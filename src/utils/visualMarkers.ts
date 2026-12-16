@@ -85,14 +85,42 @@ export function normalizeMixedArabicEnglishSpacing(text: string): string {
 }
 
 export function parseSourcePageTag(rawInner: string): Omit<SourcePageCitation, 'raw'> | null {
-  const parts = (rawInner || '').split('|').map((p) => p.trim());
-  if (parts.length < 2) return null;
+  const parts = (rawInner || '').split('|').map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return null;
+
+  // Support both `sourceId | pageNumber | description` AND `[PAGE_IMAGE: pageNumber]` / `[PAGE_IMAGE: page_5 | وصف]`
+  if (parts.length === 1) {
+    const singlePageMatch = normalizeArabicDigits(parts[0]).match(/\d+/);
+    if (!singlePageMatch) return null;
+    const pageNumber = Number.parseInt(singlePageMatch[0], 10);
+    if (!Number.isFinite(pageNumber) || pageNumber < 1) return null;
+    return {
+      sourceId: 'active_source',
+      pageNumber,
+      description: `صفحة ${pageNumber} من المصدر`,
+    };
+  }
+
+  // Check if parts[0] itself is purely a page label like `page 5` or `صفحة 5` (e.g. `[PAGE_IMAGE: صفحة 5 | وصف]`)
+  const firstPartDigits = normalizeArabicDigits(parts[0]).match(/^(?:page|p|صفحة|ص)?[\s_:-]*(\d+)$/i);
+  const secondPartDigits = normalizeArabicDigits(parts[1]).match(/\d+/);
+
+  if (firstPartDigits && !secondPartDigits) {
+    const pageNumber = Number.parseInt(firstPartDigits[1], 10);
+    if (!Number.isFinite(pageNumber) || pageNumber < 1) return null;
+    const rawDescription = parts.slice(1).join(' | ').trim() || `صفحة ${pageNumber} من المصدر`;
+    const description = normalizeMixedArabicEnglishSpacing(rawDescription) || `صفحة ${pageNumber} من المصدر`;
+    return {
+      sourceId: 'active_source',
+      pageNumber,
+      description,
+    };
+  }
 
   const sourceId = parts[0];
-  const pageMatch = normalizeArabicDigits(parts[1]).match(/\d+/);
-  if (!sourceId || !pageMatch) return null;
+  if (!sourceId || !secondPartDigits) return null;
 
-  const pageNumber = Number.parseInt(pageMatch[0], 10);
+  const pageNumber = Number.parseInt(secondPartDigits[0], 10);
   if (!Number.isFinite(pageNumber) || pageNumber < 1) return null;
 
   const rawDescription = parts.slice(2).join(' | ').trim() || `صفحة ${pageNumber} من المصدر`;
@@ -131,14 +159,67 @@ function findCodeFenceRanges(text: string): Array<{ start: number; end: number }
 }
 
 const SOURCE_PAGE_TAG_REGEX =
-  /\[\[?\s*SOURCE_PAGE\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+  /\[\[?\s*(?:SOURCE_PAGE|PAGE_IMAGE)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
 
 const VISUAL_MARKER_TAG_REGEX =
-  /\[\[?\s*(SOURCE_PAGE|WEB_IMAGE)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+  /\[\[?\s*(SOURCE_PAGE|PAGE_IMAGE|WEB_IMAGE)\s*:\s*([^\]\n]+?)\s*\]?\]/gi;
+
+function buildPageCitationDedupeKey(citation: { sourceId: string; pageNumber: number }): string {
+  const normId = (citation.sourceId || '').trim().toLowerCase();
+  const canonicalSource =
+    !normId || normId === 'active_source' || normId === 'source' ? '*' : normId;
+  return `${canonicalSource}::${citation.pageNumber}`;
+}
 
 /**
- * Splits markdown content around `[[SOURCE_PAGE: sourceId | pageNumber | وصف الصفحة]]` tags
- * outside fenced code blocks so interactive page preview cards render cleanly without invalid HTML nesting.
+ * Deduplicates `[PAGE_IMAGE:...]` and `[[SOURCE_PAGE:...]]` tags across markdown output
+ * (outside fenced code blocks) so any given textbook page image is embedded AT MOST ONCE.
+ */
+export function deduplicatePageImageTags(markdown: string): string {
+  const text = markdown || '';
+  if (!text) return '';
+
+  const codeRanges = findCodeFenceRanges(text);
+  const isInsideCodeFence = (idx: number) =>
+    codeRanges.some((r) => idx >= r.start && idx < r.end);
+
+  const seenExactKeys = new Set<string>();
+  const seenPages = new Set<number>();
+
+  let result = '';
+  let cursor = 0;
+  SOURCE_PAGE_TAG_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = SOURCE_PAGE_TAG_REGEX.exec(text)) !== null) {
+    if (isInsideCodeFence(match.index)) continue;
+
+    const parsed = parseSourcePageTag(match[1]);
+    if (!parsed) continue;
+
+    const key = buildPageCitationDedupeKey(parsed);
+    const isWildcard = key.startsWith('*::');
+    const isDuplicate =
+      seenExactKeys.has(key) ||
+      (isWildcard && seenPages.has(parsed.pageNumber)) ||
+      seenExactKeys.has(`*::${parsed.pageNumber}`);
+
+    if (isDuplicate) {
+      result += text.slice(cursor, match.index);
+      cursor = match.index + match[0].length;
+    } else {
+      seenExactKeys.add(key);
+      seenPages.add(parsed.pageNumber);
+    }
+  }
+
+  result += text.slice(cursor);
+  return result.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Splits markdown content around `[[SOURCE_PAGE: ...]]` and `[PAGE_IMAGE: ...]` tags
+ * outside fenced code blocks, deduplicating repeated page cards so each page appears at most once.
  */
 export function splitMarkdownWithSourcePages(markdown: string): MarkdownVisualSegment[] {
   const text = markdown || '';
@@ -148,6 +229,9 @@ export function splitMarkdownWithSourcePages(markdown: string): MarkdownVisualSe
   const codeRanges = findCodeFenceRanges(text);
   const isInsideCodeFence = (idx: number) =>
     codeRanges.some((r) => idx >= r.start && idx < r.end);
+
+  const seenKeys = new Set<string>();
+  const seenPages = new Set<number>();
 
   let cursor = 0;
   SOURCE_PAGE_TAG_REGEX.lastIndex = 0;
@@ -170,13 +254,24 @@ export function splitMarkdownWithSourcePages(markdown: string): MarkdownVisualSe
       }
     }
 
-    segments.push({
-      type: 'source_page',
-      citation: {
-        raw: tagMatch[0],
-        ...parsed,
-      },
-    });
+    const key = buildPageCitationDedupeKey(parsed);
+    const isWildcard = key.startsWith('*::');
+    const isDuplicate =
+      seenKeys.has(key) ||
+      (isWildcard && seenPages.has(parsed.pageNumber)) ||
+      seenKeys.has(`*::${parsed.pageNumber}`);
+
+    if (!isDuplicate) {
+      seenKeys.add(key);
+      seenPages.add(parsed.pageNumber);
+      segments.push({
+        type: 'source_page',
+        citation: {
+          raw: tagMatch[0],
+          ...parsed,
+        },
+      });
+    }
 
     cursor = tagMatch.index + tagMatch[0].length;
   }
@@ -192,8 +287,9 @@ export function splitMarkdownWithSourcePages(markdown: string): MarkdownVisualSe
 }
 
 /**
- * Splits markdown content around BOTH `[[SOURCE_PAGE: ...]]` and `[[WEB_IMAGE: query | caption]]`
- * tags outside fenced code blocks in exact document order.
+ * Splits markdown content around `[[SOURCE_PAGE: ...]]`, `[PAGE_IMAGE: ...]`, and
+ * `[[WEB_IMAGE: query | caption]]` tags outside fenced code blocks in exact document order,
+ * ensuring any given textbook page card is embedded at most once.
  */
 export function splitMarkdownWithVisualMarkers(markdown: string): MarkdownVisualSegment[] {
   const text = markdown || '';
@@ -203,6 +299,9 @@ export function splitMarkdownWithVisualMarkers(markdown: string): MarkdownVisual
   const codeRanges = findCodeFenceRanges(text);
   const isInsideCodeFence = (idx: number) =>
     codeRanges.some((r) => idx >= r.start && idx < r.end);
+
+  const seenPageKeys = new Set<string>();
+  const seenPageNumbers = new Set<number>();
 
   let cursor = 0;
   VISUAL_MARKER_TAG_REGEX.lastIndex = 0;
@@ -216,7 +315,7 @@ export function splitMarkdownWithVisualMarkers(markdown: string): MarkdownVisual
     const tagType = (tagMatch[1] || '').toUpperCase();
     const rawInner = tagMatch[2] || '';
 
-    if (tagType === 'SOURCE_PAGE') {
+    if (tagType === 'SOURCE_PAGE' || tagType === 'PAGE_IMAGE') {
       const parsed = parseSourcePageTag(rawInner);
       if (!parsed) continue;
 
@@ -226,10 +325,22 @@ export function splitMarkdownWithVisualMarkers(markdown: string): MarkdownVisual
           segments.push({ type: 'markdown', content: mdChunk });
         }
       }
-      segments.push({
-        type: 'source_page',
-        citation: { raw: tagMatch[0], ...parsed },
-      });
+
+      const key = buildPageCitationDedupeKey(parsed);
+      const isWildcard = key.startsWith('*::');
+      const isDuplicate =
+        seenPageKeys.has(key) ||
+        (isWildcard && seenPageNumbers.has(parsed.pageNumber)) ||
+        seenPageKeys.has(`*::${parsed.pageNumber}`);
+
+      if (!isDuplicate) {
+        seenPageKeys.add(key);
+        seenPageNumbers.add(parsed.pageNumber);
+        segments.push({
+          type: 'source_page',
+          citation: { raw: tagMatch[0], ...parsed },
+        });
+      }
       cursor = tagMatch.index + tagMatch[0].length;
     } else if (tagType === 'WEB_IMAGE') {
       const parsed = parseWebImageTag(rawInner);
@@ -1229,6 +1340,238 @@ export function sanitizeDiagramJsonStrictArabic(
   };
 
   return JSON.stringify(output, null, 2);
+}
+
+/**
+ * Sanitizes a single inner LaTeX math expression so OCR-corrupted equality signs (`=`) and
+ * mathematical operators (`+`, `-`, `\times`, `\div`, `\rightarrow`) are restored cleanly.
+ */
+function sanitizeInnerLatexExpression(expr: string): string {
+  let out = (expr || '')
+    // Fullwidth / OCR-variant equals signs -> canonical ASCII `=`
+    .replace(/[＝﹦═]/g, '=')
+    // Unicode math operators -> clean LaTeX/ASCII operators
+    .replace(/[×✕✖]/g, ' \\times ')
+    .replace(/÷/g, ' \\div ')
+    .replace(/[→⟶⇒]/g, ' \\rightarrow ')
+    .replace(/−/g, '-')
+    // Ensure commands followed immediately by digits don't get mangled
+    .replace(/\\(times|div|pm|cdot)(\d)/g, '\\$1 $2');
+
+  // Repair OCR-corrupted `=` turned into an em-dash (`—`), en-dash (`–`), or colon (`:`)
+  // in an equation assignment where NO `=` exists yet (e.g. `P — \frac{F}{A}` -> `P = \frac{F}{A}`)
+  if (!out.includes('=')) {
+    const emDashEq = out.match(
+      /^(\s*(?:\\[a-zA-Z]+|[A-Za-z][A-Za-z0-9_^{}]*(?:\s*\([^)]+\))?)\s*)[—–](\s*(?:\\frac|\\sqrt|\d|[A-Za-z(])[\s\S]*)$/
+    );
+    if (emDashEq) {
+      out = `${emDashEq[1].trimEnd()} = ${emDashEq[2].trimStart()}`;
+    } else {
+      const colonFormulaEq = out.match(
+        /^(\s*(?:\\[a-zA-Z]+|[A-Za-z][A-Za-z0-9_^{}]*)\s*):(\s*(?:\\frac|\\sqrt|[^:\n]*(?:\\times|\\div|\\cdot|\/|\^))[\s\S]*)$/
+      );
+      if (colonFormulaEq) {
+        out = `${colonFormulaEq[1].trimEnd()} = ${colonFormulaEq[2].trimStart()}`;
+      }
+    }
+  }
+
+  return out.replace(/[ \t]{2,}/g, ' ').trim();
+}
+
+/**
+ * Sanitizes `$ ... $` and `$$ ... $$` LaTeX expressions across markdown (outside fenced code blocks)
+ * so equality signs (`=`) and operators (`+`, `-`, `\times`, `\div`, `\rightarrow`) are always preserved accurately.
+ */
+export function sanitizeLatexEquations(markdown: string): string {
+  const text = markdown || '';
+  if (!text || !text.includes('$')) return text;
+
+  const codeRanges = findCodeFenceRanges(text);
+  const isInsideCodeFence = (idx: number) =>
+    codeRanges.some((r) => idx >= r.start && idx < r.end);
+
+  // Match $$...$$ (multiline) OR $...$ (single-line, non-empty, not starting/ending with space around currency)
+  const mathRegex = /\$\$([\s\S]+?)\$\$|\$([^\n$]+?)\$/g;
+  let result = '';
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = mathRegex.exec(text)) !== null) {
+    if (isInsideCodeFence(m.index)) continue;
+
+    result += text.slice(cursor, m.index);
+    if (typeof m[1] === 'string') {
+      const inner = sanitizeInnerLatexExpression(m[1]);
+      result += `$$\n${inner}\n$$`;
+    } else if (typeof m[2] === 'string') {
+      const rawInline = m[2];
+      // Skip plain currency numbers like `$50`
+      if (/^\d+(?:[.,]\d+)?\s*$/.test(rawInline.trim())) {
+        result += m[0];
+      } else {
+        const inner = sanitizeInnerLatexExpression(rawInline);
+        result += `$${inner}$`;
+      }
+    } else {
+      result += m[0];
+    }
+    cursor = m.index + m[0].length;
+  }
+
+  result += text.slice(cursor);
+  return result;
+}
+
+export interface PreparedMermaidResult {
+  code: string;
+  isValidStructure: boolean;
+  nodeCount: number;
+  edgeCount: number;
+  hasForbiddenNonLatin: boolean;
+}
+
+const NON_LATIN_SCRIPT_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u4E00-\u9FFF\u0400-\u04FF]/;
+
+function sanitizeMermaidEnglishLabel(rawLabel: string): string {
+  return (rawLabel || '')
+    .replace(/<br\s*\/?>/gi, ' / ')
+    .replace(/["`]/g, "'")
+    .replace(/[\[\]{}()<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Prepares and validates Mermaid diagram code enforcing:
+ * 1) English/Latin labels ONLY wrapped cleanly in double quotes (`NodeA["Concept A"] --> NodeB["Concept B"]`),
+ * 2) Rejects Arabic/non-Latin labels inside Mermaid blocks,
+ * 3) Rejects broken single-node boxes (requires at least 2 distinct nodes and 1 edge).
+ */
+export function prepareStrictEnglishMermaidCode(rawMermaid: string): PreparedMermaidResult {
+  const cleanedRaw = (rawMermaid || '')
+    .replace(/^```(?:mermaid)?\s*\n?/i, '')
+    .replace(/\n?```\s*$/i, '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+
+  if (!cleanedRaw) {
+    return {
+      code: '',
+      isValidStructure: false,
+      nodeCount: 0,
+      edgeCount: 0,
+      hasForbiddenNonLatin: false,
+    };
+  }
+
+  // Reject any Arabic/non-Latin characters inside Mermaid blocks so garbled/RTL Mermaid boxes never appear
+  if (NON_LATIN_SCRIPT_REGEX.test(cleanedRaw)) {
+    return {
+      code: '',
+      isValidStructure: false,
+      nodeCount: 0,
+      edgeCount: 0,
+      hasForbiddenNonLatin: true,
+    };
+  }
+
+  const rawLines = cleanedRaw
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (rawLines.length === 0) {
+    return {
+      code: '',
+      isValidStructure: false,
+      nodeCount: 0,
+      edgeCount: 0,
+      hasForbiddenNonLatin: false,
+    };
+  }
+
+  const hasDirectiveHeader =
+    /^(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)\b|^(?:sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|mindmap|timeline)\b/i.test(
+      rawLines[0]
+    );
+
+  const normalizedLines: string[] = [];
+  if (!hasDirectiveHeader) {
+    normalizedLines.push('flowchart TD');
+  }
+
+  const nodeIds = new Set<string>();
+  let edgeCount = 0;
+
+  const normalizeNodeToken = (token: string): string => {
+    const trimmed = token.trim();
+    const idAndLabel = trimmed.match(/^([A-Za-z][A-Za-z0-9_-]*)\s*(\[|\(\(|\(|\{\{|\{)([\s\S]*?)(\]|\)\)|\)|\}\}|\})$/);
+    if (idAndLabel) {
+      const id = idAndLabel[1];
+      const open = idAndLabel[2];
+      const innerRaw = idAndLabel[3].trim().replace(/^"(.*)"$/, '$1');
+      const close = idAndLabel[4];
+      const safeLabel = sanitizeMermaidEnglishLabel(innerRaw);
+      if (!safeLabel || !/[A-Za-z0-9]/.test(safeLabel)) {
+        return id;
+      }
+      nodeIds.add(id);
+      return `${id}${open}"${safeLabel}"${close}`;
+    }
+    const bareId = trimmed.match(/^([A-Za-z][A-Za-z0-9_-]*)$/);
+    if (bareId) {
+      nodeIds.add(bareId[1]);
+      return bareId[1];
+    }
+    return trimmed;
+  };
+
+  for (const line of rawLines) {
+    if (
+      /^(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)\b/i.test(line) ||
+      /^(?:sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|mindmap|timeline|direction\b|subgraph\b|end$|classDef\b|class\b|style\b|linkStyle\b)/i.test(
+        line
+      )
+    ) {
+      normalizedLines.push(line);
+      continue;
+    }
+
+    // Parse edge statements: NodeA["A"] --> NodeB["B"] or NodeA["A"] -->|label| NodeB["B"]
+    const edgeMatch = line.match(
+      /^(.+?)\s*(--+>|==+>|-\.+->|---+)(?:\s*\|([^|\n]+)\|)?\s*(.+)$/
+    );
+    if (edgeMatch) {
+      const left = normalizeNodeToken(edgeMatch[1]);
+      const arrow = edgeMatch[2];
+      const edgeLabel = edgeMatch[3] ? sanitizeMermaidEnglishLabel(edgeMatch[3]) : '';
+      const right = normalizeNodeToken(edgeMatch[4]);
+      edgeCount += 1;
+      normalizedLines.push(
+        edgeLabel ? `${left} ${arrow}|"${edgeLabel}"| ${right}` : `${left} ${arrow} ${right}`
+      );
+      continue;
+    }
+
+    // Standalone node declaration
+    const standalone = normalizeNodeToken(line);
+    normalizedLines.push(standalone);
+  }
+
+  const finalCode = normalizedLines.join('\n').trim();
+  const isFlowchartOrGraph = /^(?:flowchart|graph)\s+/i.test(normalizedLines[0] || '');
+  const isValidStructure = isFlowchartOrGraph
+    ? nodeIds.size >= 2 && edgeCount >= 1
+    : normalizedLines.length >= 3;
+
+  return {
+    code: finalCode,
+    isValidStructure,
+    nodeCount: nodeIds.size,
+    edgeCount,
+    hasForbiddenNonLatin: false,
+  };
 }
 
 

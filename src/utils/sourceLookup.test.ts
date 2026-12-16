@@ -643,8 +643,8 @@ test('extractRelevantSourceExcerpts with expandFullLesson preserves full multi-p
   assert.ok(expandedUnpaginated.excerptsText.includes('تطبيقات وأسئلة علل في نهاية الدرس الثالث'));
 });
 
-test('collectFormattedActiveSourcesForResearch collects ALL active source formats with explicit tags, preserves timestamps, deduplicates, and caps at 60,000 chars', () => {
-  assert.equal(RESEARCH_SOURCES_MAX_CHARS, 60_000);
+test('collectFormattedActiveSourcesForResearch collects ALL active source formats with explicit tags, preserves timestamps, deduplicates, and respects RESEARCH_SOURCES_MAX_CHARS', () => {
+  assert.equal(RESEARCH_SOURCES_MAX_CHARS, 120_000);
 
   const ocrBook: SourceItem = {
     id: 'src_book_1',
@@ -751,6 +751,101 @@ test('collectFormattedActiveSourcesForResearch collects ALL active source format
   assert.ok(capped.sourcesText.includes('[مصدر كتاب مصور OCR: كتاب الوزارة التاريخ'));
   assert.ok(capped.sourcesText.includes('[مصدر فيديو يوتيوب: مراجعة الدولة القديمة والتريكات'));
   assert.ok(capped.sourcesText.includes('[04:15]'));
+});
+
+test('collectFormattedActiveSourcesForResearch scopes strictly to exact selected unit + lesson, collects 100% of sequential pages without arbitrary page caps, and excludes neighboring lessons', () => {
+  const unit1Pages = [
+    '--- [صفحة 10] ---\nالوحدة الأولى: الغلاف المائي\nالدرس الثالث: توازن الأنظمة المائية\nمحتوى درس مختلف في الوحدة الأولى لا ينتمي للوحدة الثانية.',
+    '--- [صفحة 11] ---\nتابع الدرس الثالث في الوحدة الأولى فقط.',
+  ];
+
+  // Unit 2 Lesson 2 (neighboring lesson before)
+  const unit2Lesson2Pages = [
+    '--- [صفحة 38] ---\nالوحدة الثانية: الغلاف الجوي\nالدرس الثاني: طبقات الغلاف الجوي\nتروبوسفير وستراتوسفير — درس مجاور سابق.',
+    '--- [صفحة 39] ---\nتابع طبقات الغلاف الجوي — درس مجاور سابق.',
+  ];
+
+  // Unit 2 Lesson 3: 26 sequential pages (> old 11/12/24 caps!)
+  const unit2Lesson3Pages = Array.from({ length: 26 }, (_, idx) => {
+    const pageNum = 40 + idx;
+    if (idx === 0) {
+      return `--- [صفحة ${pageNum}] ---\nالدرس الثالث: الرطوبة والضغط الجوي\nمقدمة الضغط الجوي والبارومتر صفحة ${pageNum}.`;
+    }
+    if (idx === 25) {
+      return `--- [صفحة ${pageNum}] ---\nخاتمة الدرس الثالث: أنواع الرياح والتطبيقات النهائية صفحة ${pageNum}.`;
+    }
+    return `--- [صفحة ${pageNum}] ---\nتابع الرطوبة والضغط الجوي — محور رقم ${idx + 1} صفحة ${pageNum}.`;
+  });
+
+  // Unit 2 Lesson 4 (neighboring lesson after)
+  const unit2Lesson4Pages = [
+    '--- [صفحة 66] ---\nالدرس الرابع: التغيرات المناخية\nالاحتباس الحراري — درس مجاور لاحق يجب استبعاده.',
+  ];
+
+  const bookContent = [
+    ...unit1Pages,
+    ...unit2Lesson2Pages,
+    ...unit2Lesson3Pages,
+    ...unit2Lesson4Pages,
+  ].join('\n\n');
+
+  const bookSource: SourceItem = {
+    id: 'src_sci_book',
+    subjectId: 'science',
+    title: 'كتاب العلوم المتكاملة',
+    type: 'ministry_book',
+    content: bookContent,
+    charCount: bookContent.length,
+    active: true,
+    createdAt: '2026-12-15T00:00:00Z',
+  };
+
+  const ytLesson3: SourceItem = {
+    id: 'src_yt_l3',
+    subjectId: 'science',
+    title: 'شرح الدرس الثالث الرطوبة والضغط الجوي كامل',
+    type: 'video_link',
+    sourceUrl: 'https://www.youtube.com/watch?v=sciLesson301',
+    content: '[01:20] شرح البارومتر.\n[14:55] تريكة أنواع الرياح في نهاية الدرس الثالث.',
+    charCount: 90,
+    active: true,
+    createdAt: '2026-12-15T00:00:00Z',
+  };
+
+  const ytOtherLesson: SourceItem = {
+    id: 'src_yt_l4',
+    subjectId: 'science',
+    title: 'شرح الدرس الرابع التغيرات المناخية',
+    type: 'video_link',
+    sourceUrl: 'https://www.youtube.com/watch?v=sciLesson401',
+    content: '[02:10] الاحتباس الحراري في الدرس الرابع.',
+    charCount: 45,
+    active: true,
+    createdAt: '2026-12-15T00:00:00Z',
+  };
+
+  const collected = collectFormattedActiveSourcesForResearch({
+    activeSources: [bookSource, ytLesson3, ytOtherLesson],
+    branchTitle: 'الوحدة الثانية: الغلاف الجوي',
+    lessonTitle: 'الدرس الثالث: الرطوبة والضغط الجوي',
+    exactLessonScoped: true,
+  });
+
+  // Must include ALL 26 sequential pages (page 40 through page 65) in ascending order!
+  assert.ok(collected.sourcesText.includes('صفحة 40]'));
+  assert.ok(collected.sourcesText.includes('صفحة 52]'));
+  assert.ok(collected.sourcesText.includes('صفحة 65]'));
+  assert.ok(collected.sourcesText.includes('خاتمة الدرس الثالث: أنواع الرياح والتطبيقات النهائية صفحة 65'));
+  assert.ok(collected.sourcesText.indexOf('صفحة 40]') < collected.sourcesText.indexOf('صفحة 65]'));
+
+  // Must include linked Lesson 3 YouTube transcript with timestamps
+  assert.ok(collected.sourcesText.includes('[14:55] تريكة أنواع الرياح'));
+
+  // Must EXCLUDE Unit 1 Lesson 3, Unit 2 Lesson 2, Unit 2 Lesson 4 pages, and Lesson 4 YouTube video!
+  assert.equal(collected.sourcesText.includes('توازن الأنظمة المائية'), false);
+  assert.equal(collected.sourcesText.includes('درس مجاور سابق'), false);
+  assert.equal(collected.sourcesText.includes('درس مجاور لاحق يجب استبعاده'), false);
+  assert.equal(collected.sourcesText.includes('الاحتباس الحراري في الدرس الرابع'), false);
 });
 
 

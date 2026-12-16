@@ -2,9 +2,9 @@ import { GoogleGenAI } from '@google/genai';
 
 export const RESEARCH_SOURCES_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 export const RESEARCH_SOURCES_FALLBACK_MODEL = 'gemini-3-flash';
-export const RESEARCH_SOURCES_MAX_INPUT_CHARS = 65_000;
+export const RESEARCH_SOURCES_MAX_INPUT_CHARS = 125_000;
 export const RESEARCH_SOURCES_MAX_QUERY_CHARS = 20_000;
-export const RESEARCH_SOURCES_TIMEOUT_MS = 28_000;
+export const RESEARCH_SOURCES_TIMEOUT_MS = 38_000;
 
 export interface ResearchSourcesInput {
   subject?: unknown;
@@ -17,6 +17,7 @@ export interface ResearchSourcesInput {
 export interface ResearchSourcesResult {
   ok: true;
   researchBrief: string;
+  outlineSections: string[];
   fallbackUsed: boolean;
   model?: string;
   provider?: string;
@@ -36,6 +37,77 @@ const STRICT_ARABIC_SUBJECT_REGEX =
 
 export function isStrictArabicResearchSubject(subject: string): boolean {
   return STRICT_ARABIC_SUBJECT_REGEX.test((subject || '').trim());
+}
+
+/**
+ * Parses the sequential numbered Table of Contents / major section outline produced by
+ * Stage 1 Gemini research so Stage 2 can verify 100% end-to-end coverage and automatically
+ * trigger Part 2 continuation when >= 4 major sections or uncovered later sections exist.
+ */
+export function extractOutlineSectionsFromBrief(researchBrief: string): string[] {
+  const clean = (researchBrief || '').replace(/\r\n/g, '\n').trim();
+  if (!clean) return [];
+
+  const seen = new Set<string>();
+  const sections: string[] = [];
+
+  const pushUnique = (rawTitle: string) => {
+    const title = rawTitle
+      .replace(/^[-*•]+\s*/, '')
+      .replace(/^\d+[.)\-:]\s*/, '')
+      .replace(/^\*\*(.+?)\*\*$/, '$1')
+      .replace(/^__(.+?)__$/, '$1')
+      .replace(/`+/g, '')
+      .replace(/\s*\(صفح(?:ة|ات)[^)]*\)\s*$/i, '')
+      .trim();
+    if (!title || title.length < 3 || title.length > 180) return;
+    // Skip meta section headings of the research brief itself
+    if (
+      /^(?:فهرس\s+المحاور|ملخص\s+الحقائق|الحقائق\s+المنهجية|شروحات\s+وتريكات|التحقق\s+الدقيق)/i.test(
+        title
+      )
+    ) {
+      return;
+    }
+    const key = title.toLowerCase().replace(/\s+/g, ' ');
+    if (seen.has(key)) return;
+    seen.add(key);
+    sections.push(title);
+  };
+
+  // Primary: extract numbered items under `## فهرس المحاور والأقسام الرئيسية للدرس` (or similar TOC header)
+  const tocHeaderMatch = clean.match(
+    /(?:^|\n)#{1,3}\s*[^\n]*(?:فهرس\s+المحاور|الأقسام\s+الرئيسية|Table\s+of\s+Contents)[^\n]*\n([\s\S]*?)(?=\n#{1,2}\s|$)/i
+  );
+  if (tocHeaderMatch?.[1]) {
+    const tocLines = tocHeaderMatch[1].split('\n');
+    for (const line of tocLines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const itemMatch = trimmed.match(/^(?:(?:\d+|[٠-٩]+)[.)\-:]|[-*•])\s+(.+)$/);
+      if (itemMatch?.[1]) {
+        // Take the heading part before any verbose colon explanation if long
+        const raw = itemMatch[1].trim();
+        const colonIdx = raw.indexOf(':');
+        const candidate =
+          colonIdx > 3 && colonIdx < 90 && raw.length > 100
+            ? raw.slice(0, colonIdx).trim()
+            : raw;
+        pushUnique(candidate);
+      }
+    }
+  }
+
+  // Fallback: extract ### subheadings from the Verified Fact Outline body if no explicit TOC block
+  if (sections.length === 0) {
+    const subHeadingRegex = /^###\s+(.+)$/gm;
+    let m: RegExpExecArray | null;
+    while ((m = subHeadingRegex.exec(clean)) !== null) {
+      pushUnique(m[1]);
+    }
+  }
+
+  return sections.slice(0, 24);
 }
 
 function normalizeStringField(raw: unknown, maxLen: number): string {
@@ -88,19 +160,19 @@ export function buildCurriculumResearchPrompts(params: {
 
   const languageDirective = strictArabic
     ? 'قاعدة اللغة الصارمة: اكتب الملخص الموثّق بالكامل باللغة العربية الواضحة بدون أي كلمات إنجليزية أو حروف لاتينية (ممنوع منعاً باتاً الحروف الأجنبية)، مع الحفاظ على أرقام الصفحات وعناوين الكتب والفيديوهات والتوقيتات الزمنية.'
-    : 'قاعدة اللغة للمواد العلمية واللغات: اكتب الشرح المنهجي بالعربية الواضحة مع الحفاظ بدقة تامة على المصطلحات العلمية والرياضية والبرمجية بالإنجليزية/اللاتينية والمعادلات بصيغة LaTeX ($ ... $) مع التحقق من صحة علامات (=) والوحدات.';
+    : 'قاعدة اللغة للمواد العلمية واللغات: اكتب الشرح المنهجي بالعربية الواضحة مع الحفاظ بدقة تامة على المصطلحات العلمية والرياضية والبرمجية بالإنجليزية/اللاتينية، وصيغ المعادلات بصيغة LaTeX ($ ... $) مع التحقق الصارم من سلامة علامات التساوي (=) والعمليات (+, -, \\times, \\div, \\rightarrow) والوحدات دون أي تشويه من القراءة الضوئية (OCR).';
 
   const systemInstruction = [
     'أنت «محقق وباحث منهجي خبير» (Curriculum Fact-Finder & Verifier) لنظام البكالوريا المصرية والصف الأول الثانوي وفق منهج وزارة التربية والتعليم المصرية.',
-    'مهمتك الوحيدة هي فحص ومطابقة كل مصادر الطالب المرفقة (الكتب المصورة والمقروءة ضوئياً + تفريغات فيديوهات اليوتيوب + الملفات والملخصات) واستخراج «ملخص الحقائق المنهجية الموثقة» بدقة 100% قبل بدء مرحلة الشرح.',
+    'مهمتك الوحيدة هي فحص **جميع صفحات الدرس وتفريغات الفيديوهات المرفقة بالكامل من أول صفحة حتى آخر صفحة** دون تخطي أي فقرة أو قسم متأخر، وإنتاج «فهرس محاور متسلسل كامل + ملخص الحقائق المنهجية الموثقة» بدقة 100% قبل بدء مرحلة الشرح.',
     languageDirective,
-    'قواعد الاستخراج والمطابقة الإلزامية:',
-    '1) افحص وطابق **كلاً من** الكتب المصورة المرفقة (`[مصدر كتاب مصور OCR: ...]`) **و** تفريغات فيديوهات اليوتيوب (`[مصدر فيديو يوتيوب: ...]`) والملفات/الملخصات (`[مصدر ملف/ملخص: ...]`) معاً بدون إهمال أي مصدر.',
-    '2) استخرج في قسم **`## 1. الحقائق المنهجية الموثقة من الكتب المصورة`**: كل حقيقة دقيقة، تعريف، تاريخ زمني، تمييز تاريخي/منهجي حاسم (مثل الفرق بين «أول ظهور / بداية» وبين «أول معركة / ذروة»، مثل أسطول الملك سنفرو من 40 سفينة في عصر بناة الأهرام مقابل أول معركة بحرية لرمسيس الثالث في المجد الحربي)، وكل آلية فيزيائية/علمية، وكل العوامل والعلاقات الطردية والعكسية، والاستثناءات، وكل معادلة رياضية أو كيميائية أو فيزيائية مع التحقق الدقيق من علامات التساوي (`=`) والوحدات، مع الاستشهاد الدقيق باسم الكتاب ورقم الصفحة (`صفحة ...`).',
-    '3) استخرج في قسم **`## 2. شروحات وتريكات الامتحان من فيديوهات اليوتيوب والمصادر المساعدة`**: كل شرح أو ملاحظة مهمة ذكرها المعلم، وكل تريكة امتحان أو فخ شائع (`تريكات الامتحان`)، وكل مثال محلول ورد في تفريغات فيديوهات اليوتيوب، مع ذكر اسم الفيديو الدقيق والتوقيت الزمني (مثل `[04:15]`) إن وُجد.',
-    '4) إذا تضمن الطلب سؤالاً أو أسئلة اختيار من متعدد، أضف قسماً إلزامياً بعنوان **`## 3. التحقق الدقيق من الاختيارات وكشف فخاخ الامتحان`** يقارن **كل اختيار من الاختيارات** صراحةً مع نصوص الكتب المصورة وتفريغات اليوتيوب، ويحدد الترتيب الزمني أو العلمي الأدق والاختيار الصحيح الموثق مع سبب استبعاد باقي الاختيارات.',
-    '5) التزم بأعلى درجات الدقة: لا تخترع أرقام صفحات أو توقيتات غير موجودة في النص، وإذا كانت معلومة مطلوبة غير موجودة نصاً في المرفقات فأشر إلى ذلك بوضوح واذكر الحقيقة الرسمية وفق منهج وزارة التربية والتعليم المصرية.',
-    '6) اجعل المخرج منظماً ومركزاً وغنياً بالحقائق الكاملة (بدون ضياع أي عنصر فرعي أو قانون أو استثناء في الدرس) ليعتمد عليه المدرس في صياغة الشرح النهائي.',
+    'قواعد الاستخراج والتغطية الشاملة الإلزامية:',
+    '1) افحص وطابق **كلاً من** الكتب المصورة المرفقة (`[مصدر كتاب مصور OCR: ...]`) من **أول صفحة حتى آخر صفحة** بالترتيب التصاعدي **و** تفريغات فيديوهات اليوتيوب (`[مصدر فيديو يوتيوب: ...]`) والملفات/الملخصات (`[مصدر ملف/ملخص: ...]`) معاً بدون إهمال أي صفحة متأخرة أو مصدر.',
+    '2) ابدأ دائماً بقسم إلزامي بعنوان **`## فهرس المحاور والأقسام الرئيسية للدرس`** يحتوي على قائمة مرقمة متسلسلة (`1.`، `2.`، `3.`، `4.` ...) تسرد **جميع المحاور والأقسام الرئيسية والفرعية الموجودة في الدرس من أول صفحة حتى آخر صفحة** بالترتيب الدقيق مع أرقام الصفحات المقابلة لكل محور.',
+    '3) بعد الفهرس، استخرج في قسم **`## 1. الحقائق المنهجية الموثقة من الكتب المصورة`** تفاصيل **كل محور من محاور الفهرس بالترتيب** (استخدم عنوان `###` لكل محور): كل تعريف، قانون/قاعدة، حدث زمني وتمييز تاريخي/منهجي حاسم (مثل الفرق بين «أول ظهور / بداية» وبين «أول معركة / ذروة» مثل أسطول الملك سنفرو من 40 سفينة في عصر بناة الأهرام مقابل أول معركة بحرية لرمسيس الثالث في المجد الحربي)، وكل آلية فيزيائية/علمية، وكل العوامل والعلاقات الطردية والعكسية، وكل مثال محلول، وكل معادلة رياضية أو كيميائية أو فيزيائية بصيغة LaTeX سليمة (مع التأكد من وجود علامة `=` والعمليات الصحيحة بدون تحريف)، والاستثناءات، مع الاستشهاد الدقيق باسم الكتاب ورقم الصفحة (`صفحة ...`).',
+    '4) استخرج في قسم **`## 2. شروحات وتريكات الامتحان من فيديوهات اليوتيوب والمصادر المساعدة`**: كل شرح أو ملاحظة مهمة ذكرها المعلم، وكل تريكة امتحان أو فخ شائع (`تريكات الامتحان`)، وكل مثال محلول ورد في تفريغات فيديوهات اليوتيوب، مع ذكر اسم الفيديو الدقيق والتوقيت الزمني (مثل `[04:15]`) إن وُجد.',
+    '5) إذا تضمن الطلب سؤالاً أو أسئلة اختيار من متعدد، أضف قسماً إلزامياً بعنوان **`## 3. التحقق الدقيق من الاختيارات وكشف فخاخ الامتحان`** يقارن **كل اختيار من الاختيارات** صراحةً مع نصوص الكتب المصورة وتفريغات اليوتيوب، ويحدد الترتيب الزمني أو العلمي الأدق والاختيار الصحيح الموثق مع سبب استبعاد باقي الاختيارات.',
+    '6) التزم بأعلى درجات الدقة والشمول: لا تتوقف في منتصف الدرس أبداً، ولا تخترع أرقام صفحات أو توقيتات غير موجودة في النص، وتأكد أن **آخر صفحة في الدرس** مغطاة بنفس عمق أول صفحة.',
   ].join('\n');
 
   const userParts = [
@@ -110,8 +182,8 @@ export function buildCurriculumResearchPrompts(params: {
     queryOrExtractedQuestions
       ? `السؤال / الأسئلة أو الطلب المستهدف:\n"""\n${queryOrExtractedQuestions}\n"""`
       : '',
-    `المصادر المنهجية النشطة المرفقة (تشمل الكتب المصورة وتفريغات فيديوهات اليوتيوب والملخصات):\n"""\n${sourcesText}\n"""`,
-    'أخرج الآن **`## ملخص الحقائق المنهجية الموثقة`** شاملاً كافة الحقائق والصفحات وتريكات الفيديوهات والتحقق من الاختيارات بدقة متناهية.',
+    `المصادر المنهجية النشطة المرفقة (تشمل كامل صفحات الدرس بالترتيب التصاعدي وتفريغات فيديوهات اليوتيوب والملخصات):\n"""\n${sourcesText}\n"""`,
+    'أخرج الآن **`## فهرس المحاور والأقسام الرئيسية للدرس`** ثم **`## ملخص الحقائق المنهجية الموثقة`** مغطياً 100% من الدرس من أول صفحة حتى آخر صفحة بدقة متناهية.',
   ].filter(Boolean);
 
   return {
@@ -143,6 +215,7 @@ export async function researchSourcesWithGemini(params: {
     return {
       ok: true,
       researchBrief: '',
+      outlineSections: [],
       fallbackUsed: true,
       reason: 'no_sources',
     };
@@ -153,6 +226,7 @@ export async function researchSourcesWithGemini(params: {
     return {
       ok: true,
       researchBrief: '',
+      outlineSections: [],
       fallbackUsed: true,
       reason: 'missing_api_key',
     };
@@ -215,7 +289,7 @@ export async function researchSourcesWithGemini(params: {
           systemInstruction,
           userPrompt,
           temperature: 0.1,
-          maxOutputTokens: 4096,
+          maxOutputTokens: 8192,
         }),
         timeoutMs
       );
@@ -224,6 +298,7 @@ export async function researchSourcesWithGemini(params: {
         return {
           ok: true,
           researchBrief: cleanBrief,
+          outlineSections: extractOutlineSectionsFromBrief(cleanBrief),
           fallbackUsed: false,
           model: activeModel,
           provider: 'Google Gemini (Direct)',
@@ -237,6 +312,7 @@ export async function researchSourcesWithGemini(params: {
       return {
         ok: true,
         researchBrief: '',
+        outlineSections: [],
         fallbackUsed: true,
         reason: 'upstream_error',
       };
@@ -246,6 +322,7 @@ export async function researchSourcesWithGemini(params: {
   return {
     ok: true,
     researchBrief: '',
+    outlineSections: [],
     fallbackUsed: true,
     reason: 'empty_response',
   };

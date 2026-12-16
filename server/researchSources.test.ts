@@ -247,3 +247,45 @@ test('OpenRouter Stage 2 forwards frequency_penalty (0.45), presence_penalty (0.
   assert.equal(sentBody!['presence_penalty'], 0.25);
   assert.ok(chatRes.text.includes('شرح مفصل'));
 });
+
+test('Stage 1 Gemini research instructs full end-to-end page scanning and returns structured sequential outlineSections', async () => {
+  const { extractOutlineSectionsFromBrief } = await import('./researchSources.ts');
+
+  const sampleBrief = [
+    '## فهرس المحاور والأقسام الرئيسية للدرس',
+    '1. مفهوم الضغط الجوي وقياسه (صفحة 40–42)',
+    '2. العوامل المؤثرة في الضغط الجوي (صفحة 43–45)',
+    '3. الرطوبة النسبية والندى والتكثيف (صفحة 46–49)',
+    '4. أنواع الرياح وتطبيقات الطقس (صفحة 50–54)',
+    '',
+    '## 1. الحقائق المنهجية الموثقة من الكتب المصورة',
+    '### مفهوم الضغط الجوي وقياسه',
+    '- $P = \\rho g h$ (صفحة 41).',
+  ].join('\n');
+
+  const extracted = extractOutlineSectionsFromBrief(sampleBrief);
+  assert.equal(extracted.length, 4);
+  assert.equal(extracted[0], 'مفهوم الضغط الجوي وقياسه');
+  assert.equal(extracted[3], 'أنواع الرياح وتطبيقات الطقس');
+
+  const result = await researchSourcesWithGemini({
+    geminiApiKey: 'test-key',
+    input: {
+      subject: 'Integrated Science',
+      lessonTitle: 'الدرس الثالث: الرطوبة والضغط الجوي',
+      sourcesText:
+        '[مصدر كتاب مصور OCR: العلوم المتكاملة - صفحة 40]\nالضغط الجوي\n\n[مصدر كتاب مصور OCR: العلوم المتكاملة - صفحة 54]\nأنواع الرياح',
+      mode: 'detailed',
+    },
+    generateFn: async (params) => {
+      assert.equal(params.maxOutputTokens, 8192);
+      assert.ok(params.systemInstruction.includes('فهرس المحاور والأقسام الرئيسية للدرس'));
+      assert.ok(params.systemInstruction.includes('من أول صفحة حتى آخر صفحة'));
+      return sampleBrief;
+    },
+  });
+
+  assert.equal(result.fallbackUsed, false);
+  assert.equal(result.outlineSections.length, 4);
+  assert.equal(result.outlineSections[3], 'أنواع الرياح وتطبيقات الطقس');
+});

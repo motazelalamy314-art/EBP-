@@ -359,6 +359,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
       res.json({
         ok: true,
         researchBrief: '',
+        outlineSections: [],
         fallbackUsed: true,
         reason: 'unexpected_error',
       });

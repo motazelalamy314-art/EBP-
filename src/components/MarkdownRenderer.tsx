@@ -25,12 +25,15 @@ import {
   savePdfBlobForSource,
 } from '../utils/pdfExtractor';
 import {
+  deduplicatePageImageTags,
   extractReferencedSourceIdsFromMarkdown,
   isWebImageForbiddenSubject,
   normalizeMixedArabicEnglishSpacing,
   normalizeSvgCodeBlocksInMarkdown,
   parseDiagramBlock,
   parseSvgDimensions,
+  prepareStrictEnglishMermaidCode,
+  sanitizeLatexEquations,
   sanitizeSvgMarkup,
   splitMarkdownWithVisualMarkers,
   stripWebImageDirectives,
@@ -440,6 +443,23 @@ const SourcePageVisualCard: React.FC<{
   const matchedSource = useMemo(() => {
     const exact = combinedSources.find((s) => s.id === citation.sourceId);
     if (exact) return exact;
+    if (citation.sourceId === 'active_source') {
+      const byPageImg = combinedSources.find(
+        (s) =>
+          s.active !== false &&
+          Array.isArray(s.images) &&
+          s.images.some((img) => img.pageNumber === citation.pageNumber)
+      );
+      if (byPageImg) return byPageImg;
+      const byPdfOrBook = combinedSources.find(
+        (s) =>
+          s.active !== false &&
+          (Boolean(s.hasPdfBlob) ||
+            s.type === 'ministry_book' ||
+            (typeof s.pageCount === 'number' && s.pageCount > 0))
+      );
+      if (byPdfOrBook) return byPdfOrBook;
+    }
     const normTarget = normalizeSearchText(citation.sourceId);
     if (!normTarget) return undefined;
     return combinedSources.find(
@@ -448,7 +468,7 @@ const SourcePageVisualCard: React.FC<{
         normalizeSearchText(s.title).includes(normTarget) ||
         (s.sourceUrl && s.sourceUrl.trim() === citation.sourceId.trim())
     );
-  }, [combinedSources, citation.sourceId]);
+  }, [combinedSources, citation.sourceId, citation.pageNumber]);
 
   const resolvedSourceId = matchedSource?.id || citation.sourceId;
 
@@ -1330,6 +1350,188 @@ const SvgDiagramCard: React.FC<{ rawSvg: string }> = ({ rawSvg }) => {
   );
 };
 
+let mermaidInitialized = false;
+let mermaidRenderCounter = 0;
+
+const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
+  const prepared = useMemo(() => prepareStrictEnglishMermaidCode(rawCode), [rawCode]);
+  const [sanitizedSvg, setSanitizedSvg] = useState<string>('');
+  const [status, setStatus] = useState<'loading' | 'ready' | 'invalid'>(() =>
+    prepared.isValidStructure ? 'loading' : 'invalid'
+  );
+  const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [downloading, setDownloading] = useState<boolean>(false);
+  const [downloadError, setDownloadError] = useState<string>('');
+
+  useEffect(() => {
+    if (!prepared.isValidStructure || !prepared.code) {
+      setSanitizedSvg('');
+      setStatus('invalid');
+      return;
+    }
+
+    let cancelled = false;
+    setStatus('loading');
+
+    (async () => {
+      try {
+        const mermaidModule = await import('mermaid');
+        const mermaidApi = mermaidModule.default || mermaidModule;
+        if (!mermaidInitialized) {
+          mermaidApi.initialize({
+            startOnLoad: false,
+            securityLevel: 'strict',
+            theme: 'dark',
+            flowchart: {
+              htmlLabels: false,
+              curve: 'basis',
+            },
+            themeVariables: {
+              darkMode: true,
+              background: '#0f172a',
+              primaryColor: '#1e293b',
+              primaryTextColor: '#f8fafc',
+              primaryBorderColor: '#6366f1',
+              lineColor: '#818cf8',
+              secondaryColor: '#1e1b4b',
+              tertiaryColor: '#0f172a',
+              fontFamily: 'ui-sans-serif, system-ui, sans-serif',
+            },
+          });
+          mermaidInitialized = true;
+        }
+
+        // Strict pre-render validation with mermaid.parse() so broken syntax or single-node boxes never render
+        const parsedOk = await mermaidApi.parse(prepared.code, { suppressErrors: true });
+        if (!parsedOk) {
+          if (!cancelled) {
+            setSanitizedSvg('');
+            setStatus('invalid');
+          }
+          return;
+        }
+
+        mermaidRenderCounter += 1;
+        const renderId = `meridian_mmd_${mermaidRenderCounter}_${Date.now()}`;
+        const rendered = await mermaidApi.render(renderId, prepared.code);
+        const safeSvg = sanitizeSvgMarkup(rendered?.svg || '');
+        if (!cancelled) {
+          if (safeSvg) {
+            setSanitizedSvg(safeSvg);
+            setStatus('ready');
+          } else {
+            setSanitizedSvg('');
+            setStatus('invalid');
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setSanitizedSvg('');
+          setStatus('invalid');
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [prepared]);
+
+  const handleDownloadPng = useCallback(async () => {
+    if (!sanitizedSvg) return;
+    setDownloading(true);
+    setDownloadError('');
+    try {
+      const { width, height } = parseSvgDimensions(sanitizedSvg);
+      const pngUrl = await svgMarkupToPngDataUrl(sanitizedSvg, width, height);
+      triggerDataUrlDownload(pngUrl, `meridian-diagram-${Date.now()}.png`);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'تعذر تحميل المخطط كصورة PNG.'
+      );
+    } finally {
+      setDownloading(false);
+    }
+  }, [sanitizedSvg]);
+
+  if (status === 'invalid') {
+    return null;
+  }
+
+  if (status === 'loading') {
+    return (
+      <div className="my-5 rounded-2xl border border-indigo-500/25 bg-slate-950/90 px-4 py-6 flex items-center justify-center gap-2 text-xs text-slate-300">
+        <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+        <span>جاري تجهيز المخطط التوضيحي الذكي...</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="my-5 rounded-2xl border border-indigo-500/35 bg-slate-950 shadow-lg overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-gradient-to-l from-indigo-950/80 to-slate-900 border-b border-slate-800">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="p-1.5 rounded-lg bg-indigo-500/20 text-indigo-300 shrink-0">
+            <GitBranch className="w-4 h-4" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-indigo-200 truncate">
+              مخطط توضيحي ذكي
+            </div>
+            <div className="text-[11px] text-slate-400 truncate">
+              مخطط علمي موثّق — قابل للتكبير والتحميل
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={() => void handleDownloadPng()}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30 border border-emerald-500/30 transition-colors disabled:opacity-50"
+          >
+            {downloading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>تحميل PNG</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsExpanded(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
+          >
+            <Expand className="w-3.5 h-3.5" />
+            <span>تكبير</span>
+          </button>
+        </div>
+      </div>
+
+      <div dir="ltr" className="p-4 bg-slate-900 overflow-x-auto">
+        <div className="min-w-[300px] max-w-full mx-auto flex justify-center">
+          <SafeSvgCanvas sanitizedSvg={sanitizedSvg} />
+        </div>
+      </div>
+
+      {downloadError && (
+        <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/30 text-xs text-red-300">
+          {downloadError}
+        </div>
+      )}
+
+      {isExpanded && (
+        <ImageLightboxModal
+          title="مخطط توضيحي ذكي"
+          sanitizedSvg={sanitizedSvg}
+          onDownloadPng={() => void handleDownloadPng()}
+          onClose={() => setIsExpanded(false)}
+        />
+      )}
+    </div>
+  );
+};
+
 function extractTextFromReactNode(node: React.ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') {
     return String(node);
@@ -1365,16 +1567,29 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     return matchedSubjects.every((sId) => isWebImageForbiddenSubject(undefined, sId));
   }, [subjectId, subjectNameAr, content, sources]);
 
+  const isStrictArabic = useMemo(
+    () =>
+      isStrictArabicSubject(
+        subjectNameAr,
+        subjectId === 'general' ? undefined : subjectId
+      ),
+    [subjectNameAr, subjectId]
+  );
+
   const segments = useMemo(() => {
     const cleanInput = isWebImagesBlocked
       ? stripWebImageDirectives(content || '')
       : content || '';
-    const normalized = normalizeSvgCodeBlocksInMarkdown(cleanInput);
+    const dedupedPages = deduplicatePageImageTags(cleanInput);
+    const sanitizedEquations = isStrictArabic
+      ? dedupedPages
+      : sanitizeLatexEquations(dedupedPages);
+    const normalized = normalizeSvgCodeBlocksInMarkdown(sanitizedEquations);
     const split = splitMarkdownWithVisualMarkers(normalized);
     return isWebImagesBlocked
       ? split.filter((seg) => seg.type !== 'web_image')
       : split;
-  }, [content, isWebImagesBlocked]);
+  }, [content, isWebImagesBlocked, isStrictArabic]);
 
   const markdownComponents = useMemo(
     () => ({
@@ -1445,19 +1660,27 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           const codeClass = String(firstChild.props.className || '');
           const rawCode = extractTextFromReactNode(firstChild.props.children).trim();
 
+          const isMermaidBlock =
+            codeClass.includes('language-mermaid') ||
+            ((!codeClass || codeClass === 'language-text') &&
+              (/^\s*(?:flowchart\s+(?:TD|TB|BT|LR|RL)|graph\s+(?:TD|TB|BT|LR|RL)|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram)\b/i.test(
+                rawCode
+              ) ||
+                (!/^\s*\{/.test(rawCode) &&
+                  /[A-Za-z][A-Za-z0-9_-]*\s*(?:\[[^\]]+\]|\([^)]+\))?\s*(?:--+>|==+>)\s*[A-Za-z]/.test(
+                    rawCode
+                  ))));
+
+          if (isMermaidBlock && rawCode) {
+            return <MermaidDiagramCard rawCode={rawCode} />;
+          }
+
           const isDiagramBlock =
             codeClass.includes('language-diagram') ||
-            codeClass.includes('language-mermaid') ||
             (codeClass.includes('language-json') &&
               /"nodes"\s*:\s*\[/.test(rawCode)) ||
             ((!codeClass || codeClass === 'language-text') &&
-              (/^\s*(?:flowchart\s+(?:TD|TB|BT|LR|RL)|graph\s+(?:TD|TB|BT|LR|RL)|mindmap|timeline)\b/i.test(
-                rawCode
-              ) ||
-                (/^\s*\{[\s\S]*"nodes"\s*:\s*\[[\s\S]*\}\s*$/.test(rawCode)) ||
-                /[A-Za-z][A-Za-z0-9_-]*\s*(?:\[[^\]]+\]|\([^)]+\))?\s*(?:--+>|==+>)\s*[A-Za-z]/.test(
-                  rawCode
-                )));
+              /^\s*\{[\s\S]*"nodes"\s*:\s*\[[\s\S]*\}\s*$/.test(rawCode));
 
           if (isDiagramBlock && rawCode) {
             return <VisualDiagram rawCode={rawCode} />;

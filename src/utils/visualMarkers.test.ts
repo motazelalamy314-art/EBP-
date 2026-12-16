@@ -196,4 +196,72 @@ test('normalizeMixedArabicEnglishSpacing and parseSourcePageTag prevent Arabic �
   });
 });
 
+test('deduplicatePageImageTags and splitMarkdownWithVisualMarkers embed each textbook page at most once across PAGE_IMAGE and SOURCE_PAGE tags', async () => {
+  const { deduplicatePageImageTags } = await import('./visualMarkers.ts');
+
+  const md = [
+    '# شرح الدرس',
+    '[[SOURCE_PAGE: src_sci_1 | 14 | الضغط الجوي]]',
+    'فقرة الشرح الأولى',
+    '[[SOURCE_PAGE: src_sci_1 | 14 | تكرار لنفس الصفحة]]',
+    '[PAGE_IMAGE: 14]',
+    '[[SOURCE_PAGE: src_sci_1 | 15 | الرطوبة النسبية]]',
+    '[PAGE_IMAGE: src_sci_1 | 15 | تكرار آخر]]',
+  ].join('\n\n');
+
+  const deduped = deduplicatePageImageTags(md);
+  const segments = splitMarkdownWithVisualMarkers(md);
+  const pageSegments = segments.filter((s) => s.type === 'source_page');
+
+  assert.equal(pageSegments.length, 2);
+  if (pageSegments[0]?.type === 'source_page' && pageSegments[1]?.type === 'source_page') {
+    assert.equal(pageSegments[0].citation.pageNumber, 14);
+    assert.equal(pageSegments[1].citation.pageNumber, 15);
+  }
+  assert.equal(
+    splitMarkdownWithVisualMarkers(deduped).filter((s) => s.type === 'source_page').length,
+    2
+  );
+});
+
+test('sanitizeLatexEquations preserves equality signs and restores OCR-corrupted operators inside LaTeX blocks without touching code fences', async () => {
+  const { sanitizeLatexEquations } = await import('./visualMarkers.ts');
+
+  const input = [
+    'القانون الأول: $P — \\frac{F}{A}$ والضغط الهيدروستاتيكي $$P ＝ \\rho × g × h$$',
+    'معادلة كيميائية: $2H_2 + O_2 → 2H_2O$ والفرق $T_2 − T_1$ وسعر الكتاب $50.',
+    '```js',
+    'const x = a — b;',
+    '```',
+  ].join('\n');
+
+  const sanitized = sanitizeLatexEquations(input);
+  assert.ok(sanitized.includes('$P = \\frac{F}{A}$'));
+  assert.ok(sanitized.includes('P = \\rho \\times g \\times h'));
+  assert.ok(sanitized.includes('$2H_2 + O_2 \\rightarrow 2H_2O$'));
+  assert.ok(sanitized.includes('$T_2 - T_1$'));
+  assert.ok(sanitized.includes('$50.'));
+  assert.ok(sanitized.includes('const x = a — b;'));
+});
+
+test('prepareStrictEnglishMermaidCode enforces English/Latin double-quoted labels and rejects Arabic or broken single-node boxes', async () => {
+  const { prepareStrictEnglishMermaidCode } = await import('./visualMarkers.ts');
+
+  const validRaw = 'flowchart TD\nNodeA[Solar Radiation] --> NodeB[Atmospheric Heating]\nNodeB --> NodeC[Wind Flow]';
+  const validPrepared = prepareStrictEnglishMermaidCode(validRaw);
+  assert.equal(validPrepared.isValidStructure, true);
+  assert.equal(validPrepared.hasForbiddenNonLatin, false);
+  assert.equal(validPrepared.nodeCount, 3);
+  assert.equal(validPrepared.edgeCount, 2);
+  assert.ok(validPrepared.code.includes('NodeA["Solar Radiation"] --> NodeB["Atmospheric Heating"]'));
+
+  const arabicRejected = prepareStrictEnglishMermaidCode('flowchart TD\nA["الضغط الجوي"] --> B["الرياح"]');
+  assert.equal(arabicRejected.isValidStructure, false);
+  assert.equal(arabicRejected.hasForbiddenNonLatin, true);
+
+  const singleNodeRejected = prepareStrictEnglishMermaidCode('flowchart TD\nOnlyOne["Single Isolated Box"]');
+  assert.equal(singleNodeRejected.isValidStructure, false);
+  assert.equal(singleNodeRejected.edgeCount, 0);
+});
+
 

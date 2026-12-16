@@ -83,6 +83,9 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const [userQuestion, setUserQuestion] = useState<string>('');
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [generationStage, setGenerationStage] = useState<
+    'idle' | 'researching' | 'part1' | 'part2'
+  >('idle');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [branchWarning, setBranchWarning] = useState<string>('');
   const [lessonWarning, setLessonWarning] = useState<string>('');
@@ -266,16 +269,18 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       .filter(Boolean)
       .join(' ');
     const isDetailedMode = selectedMode === 'detailed';
+    const hasExactLesson = Boolean(activeLessonTarget && !isFullBookReviewMode);
     return extractRelevantSourceExcerpts({
       activeSources,
       lessonTitle: activeLessonTarget,
       branchTitle: selectedBranchTitle,
       userQuery: combinedQuery,
-      maxTotalChars: isDetailedMode
-        ? Math.max(DEFAULT_STUDY_SOURCE_MAX_CHARS, DETAILED_LESSON_MIN_SOURCE_CHARS)
-        : DEFAULT_STUDY_SOURCE_MAX_CHARS,
+      maxTotalChars:
+        isDetailedMode || hasExactLesson
+          ? Math.max(DEFAULT_STUDY_SOURCE_MAX_CHARS, DETAILED_LESSON_MIN_SOURCE_CHARS)
+          : DEFAULT_STUDY_SOURCE_MAX_CHARS,
       isFullBookReview: isFullBookReviewMode,
-      expandFullLesson: isDetailedMode,
+      expandFullLesson: isDetailedMode || hasExactLesson,
     });
   }, [
     activeSources,
@@ -378,21 +383,27 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         .filter(Boolean)
         .join(' ');
 
-      // Stage 1: Gemini 3.5 Flash-Lite scans ALL active curriculum sources (YouTube transcripts, OCRed books, files)
+      // Stage 1: Gemini 3.5 Flash-Lite scans 100% of the exact selected lesson's active sources
+      // (all sequential book pages in ascending order + docs + linked YouTube transcripts)
+      // and outputs a complete sequential Table of Contents + Verified Fact Outline.
       let researchBrief = '';
+      let outlineSections: string[] = [];
       if (activeSources.length > 0) {
+        setGenerationStage('researching');
         const researchResult = await researchCurriculumSourcesWithGemini({
           subject: currentSubjectDisplay,
-          lessonTitle: activeLessonTarget || topicDisplay,
+          lessonTitle: effectiveLessonTitle || activeLessonTarget || undefined,
           branchTitle: selectedBranchTitle || undefined,
           queryOrExtractedQuestions: combinedQuery || topicDisplay,
           activeSources,
           mode: selectedMode,
+          exactLessonScoped: Boolean(effectiveLessonTitle && !isFullBookReviewMode),
         });
         if (generationSessionRef.current !== activeGenId) {
           return;
         }
         researchBrief = researchResult.researchBrief;
+        outlineSections = researchResult.outlineSections || [];
       }
 
       const systemInstruction = buildModeSystemPrompt({
@@ -416,8 +427,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       const isDetailedMode = selectedMode === 'detailed';
       const isStrictArabic = isStrictArabicSubject(currentSubjectDisplay, currentSubject.id);
       const detailedDefaultInstruction = isStrictArabic
-        ? `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في درس "${topicDisplay}" بالتفصيل الممل والعميق من الألف للياء بناءً على كامل نصوص المصادر المرفقة، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
-        : `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في درس "${topicDisplay}" بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء اعتماداً على كامل نص المصادر المرفقة، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع القوانين والوحدات بصيغة LaTeX ($ ... $)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ورسم توضيحي ASCII / Mermaid بسيط بالمصطلحات الإنجليزية/اللاتينية، وقسم الحالات الشاذة والاستثناءات.`;
+        ? `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق من الألف للياء بناءً على كامل نصوص المصادر المرفقة، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
+        : `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء اعتماداً على كامل نص المصادر المرفقة، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع القوانين والوحدات بصيغة LaTeX ($ ... $) مع سلامة علامة (=)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ومخطط Mermaid منظم بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة، وقسم الحالات الشاذة والاستثناءات.`;
       const promptParts = [
         `المادة: ${currentSubjectDisplay}`,
         selectedBranchTitle ? `الوحدة / الفرع: ${selectedBranchTitle}` : '',
@@ -439,7 +450,9 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
       ].filter(Boolean);
 
-      // Stage 2: OpenRouter generates the final pedagogical output grounded in Gemini's verified researchBrief
+      // Stage 2: OpenRouter generates the final pedagogical output grounded in Gemini's verified outline,
+      // automatically triggering Part 2 continuation seamlessly whenever >= 4 sections or uncovered topics remain.
+      setGenerationStage('part1');
       const result = await generateStudyContent({
         settings: state.settings,
         modeId: selectedMode,
@@ -453,6 +466,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         userQuery: combinedQuery || undefined,
         attachedImages: sourceLookupPreview?.matchedImages,
         researchBrief: researchBrief || undefined,
+        outlineSections,
+        onProgressStage: (stage) => {
+          if (generationSessionRef.current === activeGenId) {
+            setGenerationStage(stage);
+          }
+        },
       });
 
       if (generationSessionRef.current !== activeGenId) {
@@ -480,6 +499,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     } finally {
       if (generationSessionRef.current === activeGenId) {
         setIsLoading(false);
+        setGenerationStage('idle');
       }
     }
   };
@@ -1002,7 +1022,11 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   <span>
                     {selectedMode === 'question_bank'
                       ? 'جاري تجهيز بنك الـ 100 سؤال...'
-                      : 'جاري تحضير الشرح...'}
+                      : generationStage === 'researching'
+                        ? 'جاري فحص كامل صفحات الدرس والمصادر...'
+                        : generationStage === 'part2'
+                          ? 'جاري استكمال باقي محاور الدرس...'
+                          : 'جاري تحضير الشرح...'}
                   </span>
                 </>
               ) : (

@@ -17,7 +17,9 @@ import {
   STRICT_ARABIC_SYSTEM_INSTRUCTION,
   STUDY_MODES,
   buildLessonVerificationSystemPrompt,
+  buildPart2ContinuationPrompt,
   buildQuestionBankBatchPrompts,
+  detectUncoveredOutlineSections,
   isEnglishStemSubject,
   isStrictArabicSubject,
   isVisualExplanationMode,
@@ -44,9 +46,11 @@ import {
   type MatchedSourceImage,
 } from './sourceLookup';
 import {
+  deduplicatePageImageTags,
   extractPdfPageNumbersFromContent,
   isWebImageForbiddenSubject,
   normalizeMixedArabicEnglishSpacing,
+  sanitizeLatexEquations,
   stripWebImageDirectives,
 } from './visualMarkers';
 export { isWebImageForbiddenSubject, stripWebImageDirectives };
@@ -352,12 +356,12 @@ export function buildVisualAndCitationInstructions(params: {
         '### تعليمات عرض صفحات الكتب والـ PDF التفاعلية (مهم جداً):',
         'الطالب لديه صفحات مرفوعة ومفهرسة بالعلامة `--- [صفحة X] ---` من المصادر التالية (الأسماء التالية لتحديد `sourceId` فقط وممنوع تماماً استنتاج أو تخمين محتوى أي صفحة من اسم ملف الـ PDF):',
         ...pdfSourcesCatalog,
-        'كلما اعتمدت على صفحة من أي مصدر أعلاه ظهر نصها الفعلي (`--- [صفحة X] ---`) أو صورتها المرفقة داخل المقتطفات، يجب عليك كتابة سطر مستقل بالصيغة الحرفية التالية ليظهر للطالب صورة الصفحة الأصلية داخل الشرح:',
+        'كلما اعتمدت على صفحة من أي مصدر أعلاه ظهر نصها الفعلي (`--- [صفحة X] ---`) أو صورتها المرفقة داخل المقتطفات، يمكنك كتابة سطر مستقل بالصيغة الحرفية التالية **مرة واحدة فقط لكل صفحة (ممنوع تكرار نفس رقم الصفحة أبداً)** ليظهر للطالب صورة الصفحة الأصلية داخل الشرح:',
         '`[[SOURCE_PAGE: sourceId | pageNumber | وصف الصفحة]]`',
         STRICT_SOURCE_PAGE_SUMMARY_PROMPT,
         strictArabic
-          ? 'مثال توضيحي: `[[SOURCE_PAGE: src_123 | 14 | جدول مقارنة مراحل التفكير الفلسفي]]` — التزم بنسخ معرّف المصدر ورقم الصفحة بدقة، وصف فقط المحتوى الفعلي الموجود في هذه الصفحة بالعامية المصرية الواضحة فقط بدون أي كلمات إنجليزية.'
-          : 'مثال: `[[SOURCE_PAGE: src_123 | 14 | صفحة 14 بتشرح قسم Algorithm و Python Functions بالتفصيل]]` — التزم بنسخ `sourceId` ورقم الصفحة الصحيح، ولخّص فقط النص أو الصورة الفعلية للصفحة بدون تخمين من اسم الملف، واترك دائماً مسافة قبل وبعد أي مصطلح إنجليزي حتى لا يلتصق حرف «و» بالكلمات الإنجليزية.',
+          ? 'مثال توضيحي: `[[SOURCE_PAGE: src_123 | 14 | جدول مقارنة مراحل التفكير الفلسفي]]` — التزم بنسخ معرّف المصدر ورقم الصفحة بدقة بدون تكرار نفس الصفحة، وصف فقط المحتوى الفعلي الموجود في هذه الصفحة بالعامية المصرية الواضحة فقط بدون أي كلمات إنجليزية.'
+          : 'مثال: `[[SOURCE_PAGE: src_123 | 14 | صفحة 14 بتشرح قسم Algorithm و Python Functions بالتفصيل]]` — التزم بنسخ `sourceId` ورقم الصفحة الصحيح بدون تكرار نفس رقم الصفحة أبداً، ولخّص فقط النص أو الصورة الفعلية للصفحة بدون تخمين من اسم الملف، واترك دائماً مسافة قبل وبعد أي مصطلح إنجليزي حتى لا يلتصق حرف «و» بالكلمات الإنجليزية.',
       ].join('\n')
     );
   }
@@ -435,7 +439,7 @@ export function buildVisualAndCitationInstructions(params: {
       '### تعليمات المخططات الغنية والتفصيلية (كود ```diagram بصيغة JSON الصالحة):',
       '- استخدم كتلة ```diagram تحتوي على كائن JSON صالح يضم `"title"` و`"nodes"` (ويمكن تحديد `"type": "hierarchy"` أو `"type": "comparison"` وإضافة `"badge"` مختصرة لكل فرع لتقسيم الخط الزمني والأسباب والنتائج والمقارنات والقواعد إلى بطاقات منظمة).',
       allowAsciiOrMermaid && !strictArabic
-        ? '- في وضع «بالتفصيل» للمواد العلمية والرياضية والتقنية، يُسمح أيضاً بإضافة رسم توضيحي ASCII أو ```mermaid بسيط يوضح العلاقة بين عناصر الدرس، بشرط كتابة جميع المصطلحات والعُقد داخل الرسومات العلمية بالإنجليزية أو اللاتينية فقط (مثل Atmospheric Pressure, Humidity, Condensation) دون كتابة كود `<svg>` خام يدوياً.'
+        ? '- في المواد العلمية والرياضية والتقنية واللغات، يُسمح أيضاً بإضافة رسم توضيحي ASCII أو ```mermaid منظم يوضح العلاقة بين عناصر الدرس، بشرط كتابة **جميع العناوين بالإنجليزية أو اللاتينية فقط محاطة بعلامات تنصيص مزدوجة وبعقدتين متصلتين على الأقل** مثل: `flowchart TD` ثم `NodeA["Concept A"] --> NodeB["Concept B"]` (ممنوع تماماً وضع حروف عربية داخل كتلة `mermaid` أو إنشاء صندوق وحيد منفرد أو كتابة كود `<svg>` خام).'
         : '- **يُمنع تماماً** استخدام صيغة `mermaid` أو `flowchart` أو `mindmap` أو كتابة كود `<svg>` خام يدوياً.',
       '- التزم بهذا البناء الحرفي في كل مخطط ```diagram بحيث تحتوي عقدة الجذر على `"parentId": null` وتتفرع منها العقد الأبناء عبر `"parentId": "1"`، مع كتابة القاعدة والمثال واضحين داخل `"title"` و`"subtitle"`:',
       ...diagramJsonExample,
@@ -482,6 +486,7 @@ export const STAGE2_PRESENCE_PENALTY = 0.25;
 
 export interface CurriculumResearchClientResult {
   researchBrief: string;
+  outlineSections: string[];
   fallbackUsed: boolean;
   includedSourcesCount: number;
   model?: string;
@@ -489,10 +494,11 @@ export interface CurriculumResearchClientResult {
 
 /**
  * Stage 1 of the two-stage pipeline: collects ALL active source formats (YouTube transcripts,
- * OCRed book pages, PDFs, DOCX, TXT, summaries, web articles, and notes — up to 60,000 chars)
+ * OCRed book pages, PDFs, DOCX, TXT, summaries, web articles, and notes — scoped strictly to
+ * the exact selected unit + lesson when lessonTitle is provided, with zero arbitrary page cap)
  * and sends them to POST /api/ai/research-sources (Gemini 3.5 Flash-Lite at temperature 0.1).
- * Gracefully falls back to `{ researchBrief: '', fallbackUsed: true }` on empty sources, missing key,
- * network error, or timeout so the student's study flow is NEVER blocked.
+ * Gracefully falls back to `{ researchBrief: '', outlineSections: [], fallbackUsed: true }` on
+ * empty sources, missing key, network error, or timeout so the student's study flow is NEVER blocked.
  */
 export async function researchCurriculumSourcesWithGemini(params: {
   subject: string;
@@ -501,6 +507,7 @@ export async function researchCurriculumSourcesWithGemini(params: {
   queryOrExtractedQuestions?: string;
   activeSources: SourceItem[];
   mode?: string;
+  exactLessonScoped?: boolean;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
 }): Promise<CurriculumResearchClientResult> {
@@ -510,11 +517,13 @@ export async function researchCurriculumSourcesWithGemini(params: {
     branchTitle: params.branchTitle,
     queryText: params.queryOrExtractedQuestions,
     maxTotalChars: RESEARCH_SOURCES_MAX_CHARS,
+    exactLessonScoped: params.exactLessonScoped,
   });
 
   if (!collected.sourcesText) {
     return {
       researchBrief: '',
+      outlineSections: [],
       fallbackUsed: true,
       includedSourcesCount: 0,
     };
@@ -524,7 +533,7 @@ export async function researchCurriculumSourcesWithGemini(params: {
   const timeoutMs =
     typeof params.timeoutMs === 'number' && params.timeoutMs > 0
       ? params.timeoutMs
-      : 32_000;
+      : 40_000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -545,6 +554,7 @@ export async function researchCurriculumSourcesWithGemini(params: {
     if (!resp.ok) {
       return {
         researchBrief: '',
+        outlineSections: [],
         fallbackUsed: true,
         includedSourcesCount: collected.includedSourcesCount,
       };
@@ -552,15 +562,22 @@ export async function researchCurriculumSourcesWithGemini(params: {
 
     const data = (await resp.json().catch(() => null)) as {
       researchBrief?: unknown;
+      outlineSections?: unknown;
       fallbackUsed?: unknown;
       model?: unknown;
     } | null;
 
     const brief =
       typeof data?.researchBrief === 'string' ? data.researchBrief.trim() : '';
+    const outlineSections = Array.isArray(data?.outlineSections)
+      ? data.outlineSections
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim())
+      : [];
 
     return {
       researchBrief: brief,
+      outlineSections,
       fallbackUsed: !brief || data?.fallbackUsed === true,
       includedSourcesCount: collected.includedSourcesCount,
       model: typeof data?.model === 'string' ? data.model : undefined,
@@ -568,6 +585,7 @@ export async function researchCurriculumSourcesWithGemini(params: {
   } catch {
     return {
       researchBrief: '',
+      outlineSections: [],
       fallbackUsed: true,
       includedSourcesCount: collected.includedSourcesCount,
     };
@@ -1366,6 +1384,8 @@ export async function generateStudyContent(params: {
   userQuery?: string;
   attachedImages?: MatchedSourceImage[];
   researchBrief?: string;
+  outlineSections?: string[];
+  onProgressStage?: (stage: 'part1' | 'part2') => void;
 }): Promise<{ text: string; questions?: QuizQuestion[] }> {
   assertStudyAllowedDuringPomodoro();
   const {
@@ -1381,6 +1401,8 @@ export async function generateStudyContent(params: {
     userQuery,
     attachedImages,
     researchBrief,
+    outlineSections = [],
+    onProgressStage,
   } = params;
   const strictArabic =
     isStrictArabicSubject(subjectNameAr, subjectId) ||
@@ -1411,7 +1433,12 @@ export async function generateStudyContent(params: {
     userQuery
   );
   const isDetailedMode = modeId === 'detailed';
-  const detailedMaxTokens = isDetailedMode ? 8192 : undefined;
+  const isLongCoverageMode =
+    isDetailedMode ||
+    modeId === 'comprehensive_review' ||
+    modeId === 'script' ||
+    outlineSections.length >= 4;
+  const stage2MaxTokens = isLongCoverageMode ? 8192 : undefined;
   const useVisualExplanationAids = isVisualExplanationMode(modeId);
   const visualCitationBlock = useVisualExplanationAids
     ? buildVisualAndCitationInstructions({
@@ -1422,7 +1449,7 @@ export async function generateStudyContent(params: {
         includeDiagrams: true,
         includeWebImages: !webImageForbidden,
         isTeacherChat: false,
-        allowAsciiOrMermaid: isDetailedMode && !strictArabic,
+        allowAsciiOrMermaid: !strictArabic,
       })
     : modeId === 'qa'
       ? buildVisualAndCitationInstructions({
@@ -1449,10 +1476,17 @@ export async function generateStudyContent(params: {
 
   const finalizeStudyText = (raw: string): string => {
     const scripted = modeId === 'script' ? sanitizeSpokenScript(raw) : raw;
+    const dedupedPages = deduplicatePageImageTags(scripted);
+    const sanitizedMath = strictArabic
+      ? dedupedPages
+      : sanitizeLatexEquations(dedupedPages);
     const cleaned = strictArabic
-      ? sanitizeStrictArabicOutput(scripted)
-      : sanitizeForeignTokenizerGlitches(scripted);
-    return webImageForbidden ? stripWebImageDirectives(cleaned) : cleaned;
+      ? sanitizeStrictArabicOutput(sanitizedMath)
+      : sanitizeForeignTokenizerGlitches(sanitizedMath);
+    const dedupedAfterClean = deduplicatePageImageTags(cleaned);
+    return webImageForbidden
+      ? stripWebImageDirectives(dedupedAfterClean)
+      : dedupedAfterClean;
   };
 
   if (settings.provider === 'ollama') {
@@ -1540,7 +1574,7 @@ export async function generateStudyContent(params: {
       model,
       systemInstruction: augmentedSystemInstruction,
       userContent: buildOpenAiMultimodalContent(userPrompt, matchedImages, strictArabic),
-      maxTokens: detailedMaxTokens,
+      maxTokens: stage2MaxTokens,
     });
     return { text: finalizeStudyText(text) };
   }
@@ -1607,22 +1641,88 @@ export async function generateStudyContent(params: {
     }
 
     const hasVerifiedBrief = Boolean((researchBrief || '').trim());
-    const text = await callBackendOpenRouter({
+    onProgressStage?.('part1');
+
+    const userMultimodalContent = buildOpenAiMultimodalContent(
+      userPrompt,
+      matchedImages,
+      strictArabic
+    );
+
+    const part1Res = await callBackendOpenRouterWithTools({
       model: backendModel,
       frequency_penalty: STAGE2_FREQUENCY_PENALTY,
       presence_penalty: STAGE2_PRESENCE_PENALTY,
-      maxTokens: detailedMaxTokens,
-      preferHighReasoning: isDetailedMode ? true : undefined,
+      maxTokens: stage2MaxTokens,
+      preferHighReasoning: isLongCoverageMode ? true : undefined,
       preferOpenRouterFirst: hasVerifiedBrief,
+      enableWebsiteControl: false,
       messages: [
         { role: 'system', content: augmentedSystemInstruction },
         {
           role: 'user',
-          content: buildOpenAiMultimodalContent(userPrompt, matchedImages, strictArabic),
+          content: userMultimodalContent,
         },
       ],
     });
-    return { text: finalizeStudyText(text) };
+
+    let combinedRaw = (part1Res.text || '').trim();
+
+    // Automatic Stage 2 Part 2 continuation when a lesson has >= 4 major sections,
+    // was truncated, or Part 1 finished before covering every section in Gemini's outline.
+    const eligibleForAutoContinuation =
+      modeId === 'detailed' ||
+      modeId === 'comprehensive_review' ||
+      modeId === 'script' ||
+      modeId === 'exam' ||
+      modeId === 'comprehensive_exam';
+
+    if (eligibleForAutoContinuation && combinedRaw) {
+      const coverage = detectUncoveredOutlineSections({
+        generatedText: combinedRaw,
+        outlineSections,
+        finishReason: part1Res.finishReason,
+        truncated: part1Res.truncated,
+        requireExceptionsClosing:
+          modeId === 'detailed' || modeId === 'comprehensive_review',
+      });
+
+      if (coverage.needsPart2) {
+        onProgressStage?.('part2');
+        try {
+          const part2Prompt = buildPart2ContinuationPrompt({
+            lessonTitle: lessonTitle || branchTitle,
+            uncoveredSections: coverage.uncoveredSections,
+            allOutlineSections: outlineSections,
+            strictArabic,
+            modeId,
+          });
+          const part2Res = await callBackendOpenRouterWithTools({
+            model: backendModel,
+            frequency_penalty: STAGE2_FREQUENCY_PENALTY,
+            presence_penalty: STAGE2_PRESENCE_PENALTY,
+            maxTokens: 8192,
+            preferHighReasoning: true,
+            preferOpenRouterFirst: hasVerifiedBrief,
+            enableWebsiteControl: false,
+            messages: [
+              { role: 'system', content: augmentedSystemInstruction },
+              { role: 'user', content: userPrompt },
+              { role: 'assistant', content: combinedRaw },
+              { role: 'user', content: part2Prompt },
+            ],
+          });
+          const part2Text = (part2Res.text || '').trim();
+          if (part2Text) {
+            combinedRaw = `${combinedRaw}\n\n${part2Text}`;
+          }
+        } catch {
+          // Graceful fallback: keep Part 1 cleanly if continuation request fails
+        }
+      }
+    }
+
+    return { text: finalizeStudyText(combinedRaw) };
   }
 
   // Gemini direct browser fetch (custom user key)
@@ -1729,7 +1829,7 @@ export async function generateStudyContent(params: {
         model: activeModel,
         systemInstruction: augmentedSystemInstruction,
         parts: buildGeminiPartsWithImages(userPrompt, matchedImages, strictArabic),
-        maxOutputTokens: detailedMaxTokens,
+        maxOutputTokens: stage2MaxTokens,
         thinkingLevel:
           activeModel.startsWith('gemini-4') || activeModel.startsWith('gemini-3')
             ? 'LOW'

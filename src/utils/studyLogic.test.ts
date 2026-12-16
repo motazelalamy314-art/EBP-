@@ -2062,6 +2062,61 @@ test('buildModeSystemPrompt and buildTeacherChatSystemPrompt embed verified Gemi
   assert.equal(stemModePrompt.includes('RAW_NOISY_OCR_MARKER'), false);
 });
 
+test('detectUncoveredOutlineSections and buildPart2ContinuationPrompt trigger seamless Part 2 continuation when >= 4 sections or later sections are skipped', async () => {
+  const { detectUncoveredOutlineSections, buildPart2ContinuationPrompt } = await import(
+    './studyLogic.ts'
+  );
+
+  const outline = [
+    'مفهوم الضغط الجوي وقياسه',
+    'العوامل المؤثرة في الضغط الجوي',
+    'الرطوبة النسبية والندى والتكثيف',
+    'أنواع الرياح وتطبيقات الطقس',
+  ];
+
+  // Part 1 only covered the first 2 sections -> must trigger Part 2 for sections 3 & 4
+  const partialCheck = detectUncoveredOutlineSections({
+    generatedText:
+      '## مفهوم الضغط الجوي وقياسه\nشرح مفصل بالبارومتر...\n## العوامل المؤثرة في الضغط الجوي\nالارتفاع والحرارة...',
+    outlineSections: outline,
+    finishReason: 'stop',
+    truncated: false,
+    requireExceptionsClosing: true,
+  });
+  assert.equal(partialCheck.needsPart2, true);
+  assert.equal(partialCheck.uncoveredSections.length, 2);
+  assert.ok(partialCheck.uncoveredSections[0].includes('الرطوبة'));
+  assert.ok(partialCheck.uncoveredSections[1].includes('الرياح'));
+
+  // Complete Part 1 covering all 4 sections + mandatory الحالات الشاذة -> no Part 2 needed
+  const completeCheck = detectUncoveredOutlineSections({
+    generatedText: [
+      '## مفهوم الضغط الجوي وقياسه',
+      '## العوامل المؤثرة في الضغط الجوي',
+      '## الرطوبة النسبية والندى والتكثيف',
+      '## أنواع الرياح وتطبيقات الطقس',
+      '## الحالات الشاذة والاستثناءات الخاصة بالقاعدة',
+    ].join('\n'),
+    outlineSections: outline,
+    finishReason: 'stop',
+    truncated: false,
+    requireExceptionsClosing: true,
+  });
+  assert.equal(completeCheck.needsPart2, false);
+
+  // Strict Arabic humanities Part 2 continuation prompt must contain ZERO Latin letters
+  const strictPart2 = buildPart2ContinuationPrompt({
+    lessonTitle: 'عصر الدولة القديمة',
+    uncoveredSections: ['الأسطول البحري في عهد سنفرو', 'سقوط الدولة القديمة'],
+    allOutlineSections: outline,
+    strictArabic: true,
+    modeId: 'detailed',
+  });
+  assert.equal(/[A-Za-z]/.test(strictPart2), false);
+  assert.ok(strictPart2.includes('الأسطول البحري في عهد سنفرو'));
+  assert.ok(strictPart2.includes('الحالات الشاذة والاستثناءات'));
+});
+
 
 
 

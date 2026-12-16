@@ -217,9 +217,9 @@ export function sanitizeStrictArabicOutput(rawText: string): string {
     return `\n\n\uE000رسم_${idx}\uE001\n\n`;
   });
 
-  // 3. Protect [[SOURCE_PAGE: sourceId | pageNumber | وصف الصفحة]] citations while keeping description Arabic-only
+  // 3. Protect [[SOURCE_PAGE: ...]] / [PAGE_IMAGE: ...] citations while keeping description Arabic-only
   working = working.replace(
-    /\[\[?\s*SOURCE_PAGE\s*:\s*([^\]\n]+?)\s*\]?\]/gi,
+    /\[\[?\s*(?:SOURCE_PAGE|PAGE_IMAGE)\s*:\s*([^\]\n]+?)\s*\]?\]/gi,
     (_full, inner: string) => {
       const parsed = parseSourcePageTag(inner);
       if (!parsed) return '';
@@ -1462,8 +1462,8 @@ export function buildModeSystemPrompt(params: {
       ? sanitizeStrictArabicOutput(trimmedResearchBrief)
       : trimmedResearchBrief;
     const briefDirective = strictArabic
-      ? `تم فحص ومراجعة جميع مصادر الطالب النشطة (${activeSources.length} مصدر) واستخراج «ملخص الحقائق المنهجية الموثقة» التالي. التزم في شرحك وإجاباتك وأمثلتك بهذا الملخص الموثّق بدقة تامة دون الخروج عنه أو اختلاق حقائق أو أرقام صفحات غير مذكورة فيه، وبأسلوب العامية المصرية الخالصة فقط دون أي كلمات إنجليزية أو حروف لاتينية.`
-      : `تم فحص ومراجعة جميع مصادر الطالب النشطة (${activeSources.length} مصدر — تشمل الكتب المصورة وتفريغات فيديوهات اليوتيوب والملفات) واستخراج «ملخص الحقائق المنهجية الموثقة» التالي. التزم التزاماً صارماً ببناء شرحك وإجاباتك وأمثلتك على هذا الملخص الموثّق (مع الاستشهاد بأسماء الكتب وأرقام الصفحات وعناوين الفيديوهات والتوقيتات الواردة فيه)، مع الحفاظ على المصطلحات العلمية والرياضية بالإنجليزية وصيغ LaTeX ($ ... $) وكتابة جميع نصوص مخططات mermaid بالإنجليزية/اللاتينية فقط.`;
+      ? `تم فحص ومراجعة جميع مصادر الطالب النشطة (${activeSources.length} مصدر) من أول صفحة حتى آخر صفحة واستخراج «فهرس المحاور وملخص الحقائق المنهجية الموثقة» التالي. التزم في شرحك وإجاباتك وأمثلتك بتغطية كل محور وكل فقرة واردة في هذا الملخص الموثّق بالترتيب من البداية حتى النهاية بدقة تامة دون تخطي أي قسم متأخر ودون تكرار أي بطاقة صفحة أكثر من مرة، وبأسلوب العامية المصرية الخالصة فقط دون أي كلمات إنجليزية أو حروف لاتينية.`
+      : `تم فحص ومراجعة جميع مصادر الطالب النشطة (${activeSources.length} مصدر — تشمل كامل صفحات الدرس بالترتيب التصاعدي وتفريغات فيديوهات اليوتيوب والملفات) واستخراج «فهرس المحاور وملخص الحقائق المنهجية الموثقة» التالي. التزم التزاماً صارماً بتغطية **جميع المحاور الواردة في الفهرس بالترتيب من أول محور حتى آخر محور** دون تخطي أي قسم متأخر، مع الحفاظ على المصطلحات العلمية والرياضية بالإنجليزية، وسلامة علامات التساوي (=) والعمليات داخل معادلات LaTeX ($ ... $)، وعدم تكرار أي وسم صفحة [[SOURCE_PAGE:...]] أو [PAGE_IMAGE:...] لنفس الصفحة، وكتابة أي مخطط mermaid بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة مثل NodeA["Concept A"] --> NodeB["Concept B"].`;
 
     sourcesContext = `\n\n--- ملخص الحقائق المنهجية الموثقة (تم التحقق من جميع مصادر الطالب النشطة) ---\n${briefDirective}\n\n${safeBrief}`;
   } else if (activeSources.length > 0) {
@@ -1598,13 +1598,13 @@ ${exceptionsRuleMarkdown}`,
       }
     : {
         detailed: `وضع الشرح: "بالتفصيل"
-- ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء، بالعامية المصرية الواضحة مع الحفاظ دائماً على جميع المصطلحات العلمية والرياضية والتقنية بالإنجليزية/اللاتينية (مثل: Humidity, Atmospheric Pressure, Condensation) والمعادلات بصيغة LaTeX ($ ... $)، والاستشهاد المباشر بجميع أجزاء المصادر والصور المرفقة دون ضغط أو إغفال أي محور.
+- ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء من أول صفحة حتى آخر صفحة بدون تخطي أي قسم متأخر، بالعامية المصرية الواضحة مع الحفاظ دائماً على جميع المصطلحات العلمية والرياضية والتقنية بالإنجليزية/اللاتينية (مثل: Humidity, Atmospheric Pressure, Condensation) والمعادلات بصيغة LaTeX ($ ... $) مع الحفاظ الصارم على علامات التساوي (=) وجميع العمليات (+, -, \\times, \\div, \\rightarrow) بدون تحريف، وعدم تكرار بطاقة أي صفحة مصدر أكثر من مرة واحدة.
 - التزم بالبنية التعليمية العميقة الإلزامية التالية لكل عنصر أو محور فرعي في الدرس:
   1) **الشرح الفيزيائي / العلمي العميق:** كيف تحدث الظاهرة ولماذا (الآلية العلمية خطوة بخطوة، وليس مجرد تعريف سطري).
-  2) **العوامل المؤثرة والعلاقات الطردية والعكسية:** شرح كل عامل بالتفصيل مع القوانين والوحدات بصيغة LaTeX ($ ... $).
+  2) **العوامل المؤثرة والعلاقات الطردية والعكسية:** شرح كل عامل بالتفصيل مع القوانين والوحدات بصيغة LaTeX ($ ... $) السليمة.
   3) **مقارنات وجداول منظمة:** جدول Markdown يقارن بين المفاهيم المتقابلة في الدرس (مثل: الضغط المرتفع vs الضغط المنخفض، أو أنواع الرطوبة والرياح).
   4) **أمثلة تطبيقية وربط بالواقع + أسئلة "علل / ماذا يحدث إذا":** شرح التعلّيلات المهمة في كتاب الوزارة وكيفية التفكير فيها في الامتحان.
-  5) **رسم توضيحي ASCII / Mermaid بسيط:** يوضح العلاقة بين عناصر الدرس (مع كتابة جميع المصطلحات داخل الرسومات العلمية بالإنجليزية أو اللاتينية فقط).
+  5) **رسم توضيحي ASCII / Mermaid بسيط:** يوضح العلاقة بين عناصر الدرس، وعند استخدام كتلة \`\`\`mermaid اكتب جميع العناوين بالإنجليزية/اللاتينية فقط داخل علامات تنصيص مزدوجة وبعقدتين متصلتين على الأقل مثل \`NodeA["Concept A"] --> NodeB["Concept B"]\`.
 ${exceptionsRuleMarkdown}`,
 
         script: `وضع الشرح: "اسكريبت" (قواعد صارمة جداً - يجب الالتزام بها حرفياً)
@@ -1658,6 +1658,217 @@ ${exceptionsRuleMarkdown}`,
 المادة الحالية: ${subjectNameAr}${trackLine}${stemLanguageLine}
 
 ${modeRules[modeId]}${sourcesContext}${finalStrictReminder}`;
+}
+
+const OUTLINE_STOP_WORDS = new Set([
+  'الدرس',
+  'الوحده',
+  'الفصل',
+  'محور',
+  'قسم',
+  'مقدمه',
+  'تعريف',
+  'مفهوم',
+  'شرح',
+  'انواع',
+  'عوامل',
+  'اهميه',
+  'تطبيقات',
+  'امثله',
+  'العلاقه',
+  'بين',
+  'علي',
+  'الي',
+  'عن',
+  'من',
+  'في',
+  'مع',
+  'هذا',
+  'هذه',
+  'التي',
+  'الذي',
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'into',
+  'part',
+  'section',
+  'lesson',
+  'unit',
+]);
+
+function extractOutlineSectionTokens(title: string): string[] {
+  const norm = normalizeSearchText(title || '');
+  if (!norm) return [];
+  const rawTokens = norm
+    .split(/[\s\-_/:،,؛;()\[\]{}«»"']+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !OUTLINE_STOP_WORDS.has(t));
+  return Array.from(new Set(rawTokens));
+}
+
+export interface OutlineCoverageCheckResult {
+  needsPart2: boolean;
+  uncoveredSections: string[];
+  coveredCount: number;
+  reason?: 'truncated' | 'missing_sections' | 'missing_closing_exceptions';
+}
+
+/**
+ * Checks whether Stage 2 Part 1 covered 100% of the sequential Table of Contents sections
+ * produced by Stage 1 Gemini research, or whether an automatic Part 2 continuation pass
+ * is required (e.g., when a lesson has >= 4 major sections, Part 1 stopped early/truncated,
+ * or any later sections from Gemini's outline were skipped).
+ */
+export function detectUncoveredOutlineSections(params: {
+  generatedText: string;
+  outlineSections: string[];
+  finishReason?: string;
+  truncated?: boolean;
+  requireExceptionsClosing?: boolean;
+}): OutlineCoverageCheckResult {
+  const {
+    generatedText,
+    outlineSections = [],
+    finishReason = '',
+    truncated = false,
+    requireExceptionsClosing = false,
+  } = params;
+
+  const cleanText = (generatedText || '').trim();
+  const normBody = normalizeSearchText(cleanText);
+  const cleanOutline = outlineSections.map((s) => (s || '').trim()).filter(Boolean);
+
+  const uncoveredSections: string[] = [];
+  let coveredCount = 0;
+
+  for (const section of cleanOutline) {
+    const normSection = normalizeSearchText(section);
+    if (normSection.length >= 4 && normBody.includes(normSection)) {
+      coveredCount += 1;
+      continue;
+    }
+    const tokens = extractOutlineSectionTokens(section);
+    if (tokens.length === 0) {
+      coveredCount += 1;
+      continue;
+    }
+    const matchedTokens = tokens.filter((t) => normBody.includes(t)).length;
+    const threshold = tokens.length <= 2 ? 1 : Math.ceil(tokens.length * 0.5);
+    if (matchedTokens >= threshold) {
+      coveredCount += 1;
+    } else {
+      uncoveredSections.push(section);
+    }
+  }
+
+  const normalizedFinish = (finishReason || '').trim().toLowerCase();
+  const isTruncated =
+    truncated === true ||
+    normalizedFinish === 'length' ||
+    normalizedFinish === 'max_tokens';
+
+  if (isTruncated) {
+    return {
+      needsPart2: true,
+      uncoveredSections:
+        uncoveredSections.length > 0
+          ? uncoveredSections
+          : cleanOutline.slice(Math.max(0, Math.floor(cleanOutline.length / 2))),
+      coveredCount,
+      reason: 'truncated',
+    };
+  }
+
+  if (uncoveredSections.length > 0) {
+    return {
+      needsPart2: true,
+      uncoveredSections,
+      coveredCount,
+      reason: 'missing_sections',
+    };
+  }
+
+  // For long lessons (>= 4 major sections), verify Part 1 actually reached the mandatory
+  // closing exceptions section (when applicable) and didn't stop prematurely.
+  if (
+    requireExceptionsClosing &&
+    cleanOutline.length >= 4 &&
+    !normBody.includes(normalizeSearchText('الحالات الشاذة')) &&
+    !normBody.includes(normalizeSearchText('الاستثناءات'))
+  ) {
+    return {
+      needsPart2: true,
+      uncoveredSections: cleanOutline.slice(-2),
+      coveredCount,
+      reason: 'missing_closing_exceptions',
+    };
+  }
+
+  return {
+    needsPart2: false,
+    uncoveredSections: [],
+    coveredCount,
+  };
+}
+
+/**
+ * Builds the Stage 2 Part 2 seamless continuation prompt targeting the exact uncovered sections
+ * from Gemini's Table of Contents without repeating Part 1.
+ */
+export function buildPart2ContinuationPrompt(params: {
+  lessonTitle?: string;
+  uncoveredSections: string[];
+  allOutlineSections: string[];
+  strictArabic: boolean;
+  modeId: StudyModeId;
+}): string {
+  const {
+    lessonTitle = '',
+    uncoveredSections,
+    allOutlineSections,
+    strictArabic,
+    modeId,
+  } = params;
+
+  const targetSections =
+    uncoveredSections.length > 0
+      ? uncoveredSections
+      : allOutlineSections.slice(Math.max(0, Math.floor(allOutlineSections.length / 2)));
+
+  const numberedList = targetSections
+    .map((sec, idx) => `${idx + 1}. ${strictArabic ? sanitizeStrictArabicOutput(sec) || sec : sec}`)
+    .join('\n');
+
+  const lessonLabel = lessonTitle
+    ? strictArabic
+      ? sanitizeStrictArabicOutput(lessonTitle) || lessonTitle
+      : lessonTitle
+    : 'الدرس المختار';
+
+  if (strictArabic) {
+    return [
+      `أنت دلوقتي في **الجزء التاني (الاستكمال التلقائي المباشر)** لشرح "${lessonLabel}".`,
+      'ممنوع تماماً تعيد أي فقرة أو عنوان أو مثال أو بطاقة صفحة سبق وكتبتها في الجزء الأول، وممنوع تبدأ بمقدمة ترحيبية جديدة.',
+      'كمّل الشرح فوراً وبنفس العمق التفصيلي من النقطة اللي وقفت عندها بالظبط، وغطّي كل المحاور والأقسام المتبقية دي بالكامل حتى آخر صفحة في الدرس:',
+      numberedList || 'استكمال باقي محاور الدرس المتأخرة بالتفصيل الكامل حتى نهاية الدرس.',
+      modeId === 'script'
+        ? 'التزم تماماً بفقرات سردية متصلة فقط بدون أي عناوين أو نقاط أو جداول، واختم بفقرة الحالات الشاذة والاستثناءات الخاصة بالقاعدة.'
+        : 'التزم بالعامية المصرية الخالصة فقط (صفر كلمات إنجليزية أو حروف لاتينية)، ولا تكرر أي بطاقة صفحة مصدر سبق ذكرها، واختم بقسم واضح بعنوان `## الحالات الشاذة والاستثناءات الخاصة بالقاعدة`.',
+    ].join('\n\n');
+  }
+
+  return [
+    `أنت الآن في **الجزء الثاني (الاستكمال التلقائي المباشر)** لشرح "${lessonLabel}".`,
+    'ممنوع تماماً إعادة أي فقرة أو مقدمة ترحيبية أو جدول أو وسم صفحة `[[SOURCE_PAGE:...]]` أو `[PAGE_IMAGE:...]` سبق وكتبته في الجزء الأول.',
+    'أكمل الشرح فوراً وبنفس العمق المنهجي والفيزيائي/العلمي الكامل من النقطة التي توقفت عندها، وغطِّ **كل محور من المحاور المتبقية التالية بالكامل حتى آخر صفحة في الدرس**:',
+    numberedList || 'استكمال جميع المحاور والأقسام المتبقية في الدرس بالتفصيل الكامل حتى النهاية.',
+    modeId === 'script'
+      ? 'التزم بفقرات سردية متصلة فقط بدون عناوين أو نقاط أو جداول، واختم بفقرة الحالات الشاذة والاستثناءات.'
+      : 'حافظ بدقة على المصطلحات الإنجليزية/اللاتينية وسلامة علامات التساوي (`=`) والعمليات (`+`, `-`, `\\times`, `\\div`, `\\rightarrow`) داخل معادلات LaTeX (`$ ... $` / `$$ ... $$`)، واكتب أي مخطط `mermaid` بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة (`NodeA["Concept A"] --> NodeB["Concept B"]`)، واختم بقسم واضح بعنوان `## الحالات الشاذة والاستثناءات الخاصة بالقاعدة`.',
+  ].join('\n\n');
 }
 
 export function buildQuestionBankBatchPrompts(
