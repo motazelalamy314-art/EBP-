@@ -383,6 +383,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         studySystem?: unknown;
         customStudySystem?: unknown;
         yearOfStudy?: unknown;
+        preferredModel?: unknown;
       };
 
       const result = await discoverOfficialCurriculumSubjects({
@@ -390,17 +391,19 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         studySystem: body.studySystem,
         customStudySystem: body.customStudySystem,
         yearOfStudy: body.yearOfStudy,
+        preferredModel: body.preferredModel,
         appUrl: resolveRequestAppUrl(req),
       });
 
       res.json(result);
-    } catch {
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'unexpected_error';
       res.json({
         ok: false,
         subjects: [],
         fallbackUsed: true,
         reason: 'unexpected_error',
-        error: 'تعذر البحث عن المواد الرسمية حالياً. سيتم استخدام المواد الافتراضية.',
+        error: `تعذر البحث عن المواد الرسمية حالياً (${detail}).`,
       });
     }
   };

@@ -284,6 +284,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <button
                     type="button"
                     disabled={isRediscovering}
+                    data-testid="settings-retry-subjects-button"
                     onClick={async () => {
                       setIsRediscovering(true);
                       setRediscoverNotice(null);
@@ -292,7 +293,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         if (res.ok && res.subjects && res.subjects.length > 0 && onReplaceSubjects) {
                           onReplaceSubjects(res.subjects);
                         }
-                        setRediscoverNotice({ ok: res.ok, message: res.message });
+                        setRediscoverNotice({
+                          ok: res.ok,
+                          message:
+                            res.message ||
+                            (res.ok
+                              ? 'تم تحديث المواد الرسمية بنجاح.'
+                              : 'تعذر إعادة جلب المواد الرسمية. حاول مرة أخرى.'),
+                        });
+                      } catch (err) {
+                        setRediscoverNotice({
+                          ok: false,
+                          message:
+                            err instanceof Error && err.message
+                              ? err.message
+                              : 'حدث خطأ غير متوقع أثناء إعادة جلب المواد.',
+                        });
                       } finally {
                         setIsRediscovering(false);
                       }
@@ -300,22 +316,28 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors whitespace-nowrap"
                   >
                     {isRediscovering ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>جاري إعادة جلب المواد...</span>
+                      </>
                     ) : (
-                      <RefreshCw className="w-3.5 h-3.5" />
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>إعادة جلب المواد الرسمية</span>
+                      </>
                     )}
-                    <span>إعادة جلب المواد الرسمية</span>
                   </button>
                 </div>
               )}
 
               {rediscoverNotice && (
                 <div
-                  role="status"
-                  className={`p-3 rounded-xl border text-xs ${
+                  role={rediscoverNotice.ok ? 'status' : 'alert'}
+                  data-testid="settings-retry-subjects-notice"
+                  className={`p-3 rounded-xl border text-xs leading-relaxed ${
                     rediscoverNotice.ok
                       ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                      : 'bg-red-500/10 border-red-500/35 text-red-700 dark:text-red-300'
                   }`}
                 >
                   {rediscoverNotice.message}

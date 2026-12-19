@@ -111,7 +111,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }`}
         >
           <div
-            title="MERIDIAN · منصة البكالوريا الذكية"
+            title={
+              userProfile
+                ? `MERIDIAN · ${userProfile.studySystemLabel} · ${userProfile.yearOfStudyLabel}`
+                : isGuest
+                  ? 'MERIDIAN · وضع الضيف'
+                  : 'MERIDIAN · منصة المذاكرة الذكية'
+            }
             className={`rounded-xl bg-[#070b19] overflow-hidden flex items-center justify-center shrink-0 transition-all duration-300 ${
               isCompactRail ? 'w-10 h-9' : 'w-11 h-10'
             }`}
@@ -130,8 +136,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 MERIDIAN
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                منصة البكالوريا الذكية · أولى ثانوي
+              <div
+                data-testid="sidebar-brand-subtitle"
+                className="text-xs text-slate-500 dark:text-slate-400 truncate"
+              >
+                {userProfile
+                  ? `${userProfile.studySystemLabel} · ${userProfile.yearOfStudyLabel}`
+                  : isGuest
+                    ? 'وضع الضيف'
+                    : 'منصة المذاكرة الذكية'}
               </div>
             </div>
           )}

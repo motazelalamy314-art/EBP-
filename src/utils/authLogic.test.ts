@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import {
   AUTH_SESSION_STORAGE_KEY,
   AUTH_USERS_STORAGE_KEY,
+  STUDY_SYSTEM_CATEGORY_ORDER,
+  STUDY_SYSTEM_OPTIONS,
   USER_STATE_STORAGE_PREFIX,
   buildStudentNamePersonalizationRule,
+  filterStudySystemOptions,
   generatePasswordSalt,
+  getStudySystemOption,
   getUserStateStorageKey,
   hashPasswordWithSalt,
   mapDiscoveredSubjectsToSubjectData,
@@ -161,4 +165,82 @@ test('mapDiscoveredSubjectsToSubjectData preserves branches and isStrictArabic f
   assert.equal(mapped[0].id, 'arabic');
   assert.equal(mapped[0].isStrictArabic, true);
   assert.equal(mapped[0].branches.length, 2);
+});
+
+test('STUDY_SYSTEM_OPTIONS covers all global regions with unique IDs and legacy alias support', () => {
+  const seenIds = new Set<string>();
+  for (const opt of STUDY_SYSTEM_OPTIONS) {
+    assert.ok(!seenIds.has(opt.id), `Duplicate study system id: ${opt.id}`);
+    seenIds.add(opt.id);
+    assert.ok(opt.labelAr.trim().length > 0);
+    assert.ok(opt.labelEn.trim().length > 0);
+    assert.ok(opt.queryName.trim().length > 0);
+  }
+
+  for (const category of STUDY_SYSTEM_CATEGORY_ORDER) {
+    const items = STUDY_SYSTEM_OPTIONS.filter((o) => o.category === category);
+    assert.ok(items.length > 0, `Category ${category} should not be empty`);
+  }
+
+  // Spot-check key global systems from each region
+  for (const requiredId of [
+    'ib',
+    'ig_gcse',
+    'american_diploma',
+    'french_bac_intl',
+    'german_abitur_intl',
+    'canadian_intl',
+    'australian_intl',
+    'indian_intl',
+    'eg_baccalaureate',
+    'eg_azhar',
+    'eg_stem',
+    'saudi',
+    'uae',
+    'jordan',
+    'palestine',
+    'morocco',
+    'uk_national',
+    'turkey',
+    'singapore',
+    'china',
+    'japan',
+    'south_korea',
+    'hong_kong',
+    'new_zealand',
+    'brazil',
+    'south_africa',
+    'nigeria',
+    'kenya',
+    'other',
+  ]) {
+    assert.ok(getStudySystemOption(requiredId), `Missing study system: ${requiredId}`);
+  }
+
+  // Legacy saved profiles using gulf_other still resolve cleanly
+  assert.ok(getStudySystemOption('gulf_other'));
+});
+
+test('filterStudySystemOptions matches Arabic/English queries and always keeps other fallback', () => {
+  const egyptMatches = filterStudySystemOptions('مصر');
+  assert.ok(egyptMatches.some((o) => o.id === 'eg_baccalaureate'));
+  assert.ok(egyptMatches.some((o) => o.id === 'eg_azhar'));
+  assert.ok(egyptMatches.some((o) => o.id === 'eg_stem'));
+  assert.ok(egyptMatches.some((o) => o.id === 'other'));
+
+  const tawjihiMatches = filterStudySystemOptions('توجيهي');
+  assert.ok(tawjihiMatches.some((o) => o.id === 'jordan'));
+  assert.ok(tawjihiMatches.some((o) => o.id === 'palestine'));
+
+  const azharNoHamza = filterStudySystemOptions('ازهر');
+  assert.ok(azharNoHamza.some((o) => o.id === 'eg_azhar'));
+
+  const gaokao = filterStudySystemOptions('gaokao');
+  assert.ok(gaokao.some((o) => o.id === 'china'));
+
+  const noMatch = filterStudySystemOptions('zzzznonexistent999');
+  assert.deepEqual(
+    noMatch.map((o) => o.id),
+    ['other']
+  );
 });

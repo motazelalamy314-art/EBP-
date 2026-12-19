@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useMemo, useState } from
 import {
   type AuthSession,
   type AuthUserAccount,
+  buildDiscoveryFallbackNotice,
   discoverOfficialSubjectsFromApi,
   generatePasswordSalt,
   getStudySystemOption,
@@ -59,12 +60,16 @@ interface AuthContextValue {
   activeStateStorageKey: string;
   isDiscoveringSubjects: boolean;
   discoveryNotice: string | null;
+  discoveryNoticeVariant: 'success' | 'warning' | null;
+  needsSubjectRetry: boolean;
   clearDiscoveryNotice: () => void;
   signUp: (input: SignUpFormInput) => Promise<SignUpResult>;
   login: (name: string, password: string) => Promise<LoginResult>;
   enterGuestMode: () => void;
   logout: () => void;
-  retryDiscoverSubjects: () => Promise<{ ok: boolean; subjects?: SubjectData[]; message: string }>;
+  retryDiscoverSubjects: (options?: {
+    preferredModel?: string;
+  }) => Promise<{ ok: boolean; subjects?: SubjectData[]; message: string; reason?: string }>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -100,6 +105,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
   const [isDiscoveringSubjects, setIsDiscoveringSubjects] = useState<boolean>(false);
   const [discoveryNotice, setDiscoveryNotice] = useState<string | null>(null);
+  const [discoveryNoticeVariant, setDiscoveryNoticeVariant] = useState<
+    'success' | 'warning' | null
+  >(null);
 
   const currentUser = useMemo<AuthUserAccount | null>(() => {
     if (!session || session.mode !== 'user') return null;
@@ -109,6 +117,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isGuest = session?.mode === 'guest';
   const isAuthenticated = session?.mode === 'user' && Boolean(currentUser);
   const personalizedStudentName = isAuthenticated ? currentUser?.name : undefined;
+  const needsSubjectRetry = Boolean(
+    isAuthenticated &&
+      currentUser &&
+      (!currentUser.subjectsInitialized || currentUser.discoveredWithFallback === true)
+  );
 
   const activeStateStorageKey =
     session?.mode === 'user' && currentUser
@@ -117,6 +130,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearDiscoveryNotice = useCallback(() => {
     setDiscoveryNotice(null);
+    setDiscoveryNoticeVariant(null);
   }, []);
 
   const signUp = useCallback(
@@ -154,6 +168,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Run official curriculum subject discovery ONCE for brand-new sign-ups only
       setIsDiscoveringSubjects(true);
       setDiscoveryNotice(null);
+      setDiscoveryNoticeVariant(null);
 
       let discoveredSubjects: SubjectData[] = [];
       let fallbackUsed = false;
@@ -166,19 +181,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           yearOfStudy: input.yearOfStudy,
         });
 
-        if (discoveryRes.ok && discoveryRes.subjects.length > 0) {
+        if (discoveryRes.ok && discoveryRes.subjects.length >= 3) {
           discoveredSubjects = mapDiscoveredSubjectsToSubjectData(discoveryRes.subjects);
-          noticeText = `تم جلب ${discoveredSubjects.length} مادة رسمية لنظام «${studySystemLabel} · ${yearOfStudyLabel}» بنجاح.`;
+          fallbackUsed = false;
+          if (discoveryRes.source === 'preset') {
+            noticeText = `تم تحميل القائمة الرسمية المعتمدة محلياً لنظام «${studySystemLabel} · ${yearOfStudyLabel}» (${discoveredSubjects.length} مادة).`;
+          } else if (discoveryRes.source === 'direct_ai') {
+            noticeText = `تم تحميل ${discoveredSubjects.length} مادة رسمية لنظام «${studySystemLabel} · ${yearOfStudyLabel}» بنجاح.`;
+          } else {
+            noticeText = `تم جلب ${discoveredSubjects.length} مادة رسمية لنظام «${studySystemLabel} · ${yearOfStudyLabel}» بنجاح.`;
+          }
         } else {
           fallbackUsed = true;
           noticeText =
             discoveryRes.error ||
-            'تعذر جلب المواد الرسمية حالياً، وتم تفعيل قائمة المواد الافتراضية. يمكنك إعادة البحث أو تعديل المواد في أي وقت من الإعدادات.';
+            buildDiscoveryFallbackNotice(studySystemLabel, yearOfStudyLabel);
         }
       } catch {
         fallbackUsed = true;
-        noticeText =
-          'تعذر جلب المواد الرسمية حالياً، وتم تفعيل قائمة المواد الافتراضية. يمكنك إعادة البحث لاحقاً من الإعدادات.';
+        noticeText = buildDiscoveryFallbackNotice(studySystemLabel, yearOfStudyLabel);
       } finally {
         setIsDiscoveringSubjects(false);
       }
@@ -195,7 +216,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         yearOfStudyLabel,
         passwordHash,
         passwordSalt: salt,
-        subjectsInitialized: true,
+        // ONLY mark initialized when valid subjects for this exact system/grade were returned
+        subjectsInitialized: !fallbackUsed,
         discoveredWithFallback: fallbackUsed,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -229,6 +251,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (noticeText) {
         setDiscoveryNotice(noticeText);
+        setDiscoveryNoticeVariant(fallbackUsed ? 'warning' : 'success');
       }
 
       return {
@@ -272,6 +295,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Never trigger web search discovery on regular login
     setUsers(latestUsers);
     setDiscoveryNotice(null);
+    setDiscoveryNoticeVariant(null);
     const nextSession: AuthSession = {
       mode: 'user',
       userId: matchedUser.id,
@@ -285,6 +309,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const enterGuestMode = useCallback(() => {
     // Guest Mode enters directly using legacy STORAGE_KEY with NO personalized name and NO web search
     setDiscoveryNotice(null);
+    setDiscoveryNoticeVariant(null);
     const nextSession: AuthSession = {
       mode: 'guest',
       loggedInAt: new Date().toISOString(),
@@ -296,64 +321,111 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = useCallback(() => {
     // Only clears the active session pointer; preserves ALL per-user and legacy/guest data
     setDiscoveryNotice(null);
+    setDiscoveryNoticeVariant(null);
     saveAuthSession(null);
     setSession(null);
   }, []);
 
-  const retryDiscoverSubjects = useCallback(async (): Promise<{
-    ok: boolean;
-    subjects?: SubjectData[];
-    message: string;
-  }> => {
-    if (!currentUser) {
-      return { ok: false, message: 'إعادة جلب المواد الرسمية متاحة للحسابات المسجّلة فقط.' };
-    }
-
-    setIsDiscoveringSubjects(true);
-    try {
-      const discoveryRes = await discoverOfficialSubjectsFromApi({
-        studySystem: currentUser.studySystem,
-        customStudySystem: currentUser.customStudySystem,
-        yearOfStudy: currentUser.yearOfStudy,
-      });
-
-      if (!discoveryRes.ok || discoveryRes.subjects.length === 0) {
+  const retryDiscoverSubjects = useCallback(
+    async (options?: {
+      preferredModel?: string;
+    }): Promise<{ ok: boolean; subjects?: SubjectData[]; message: string; reason?: string }> => {
+      if (!currentUser) {
         return {
           ok: false,
-          message:
-            discoveryRes.error ||
-            'تعذر جلب المواد الرسمية حالياً. يمكنك المحاولة مرة أخرى لاحقاً.',
+          reason: 'guest_mode',
+          message: 'إعادة جلب المواد الرسمية متاحة للحسابات المسجّلة فقط.',
         };
       }
 
-      const mapped = mapDiscoveredSubjectsToSubjectData(discoveryRes.subjects);
-      const latestUsers = loadAuthUsers();
-      const nowIso = new Date().toISOString();
-      const updatedUsers = latestUsers.map((u) =>
-        u.id === currentUser.id
-          ? {
-              ...u,
-              subjectsInitialized: true,
-              discoveredWithFallback: false,
-              updatedAt: nowIso,
-            }
-          : u
-      );
-      saveAuthUsers(updatedUsers);
-      setUsers(updatedUsers);
+      // Always clear prior error notice and bypass subjectsInitialized on manual retry
+      setDiscoveryNotice(null);
+      setDiscoveryNoticeVariant(null);
+      setIsDiscoveringSubjects(true);
 
-      const message = `تم تحديث المواد الرسمية بنجاح (${mapped.length} مادة).`;
-      setDiscoveryNotice(message);
-      return { ok: true, subjects: mapped, message };
-    } catch {
-      return {
-        ok: false,
-        message: 'تعذر الاتصال بخدمة البحث عن المواد الرسمية الآن.',
-      };
-    } finally {
-      setIsDiscoveringSubjects(false);
-    }
-  }, [currentUser]);
+      try {
+        const discoveryRes = await discoverOfficialSubjectsFromApi({
+          studySystem: currentUser.studySystem,
+          customStudySystem: currentUser.customStudySystem,
+          yearOfStudy: currentUser.yearOfStudy,
+          preferredModel: options?.preferredModel,
+        });
+
+        if (!discoveryRes.ok || discoveryRes.subjects.length < 3) {
+          const message =
+            discoveryRes.error ||
+            buildDiscoveryFallbackNotice(
+              currentUser.studySystemLabel,
+              currentUser.yearOfStudyLabel
+            );
+          setDiscoveryNotice(message);
+          setDiscoveryNoticeVariant('warning');
+          return {
+            ok: false,
+            reason: discoveryRes.reason || 'retry_failed',
+            message,
+          };
+        }
+
+        const mapped = mapDiscoveredSubjectsToSubjectData(discoveryRes.subjects);
+
+        // Immediately persist updated subjects in the user's isolated localStorage key
+        // WITHOUT wiping sources, OCR data, notes, progress, settings, or legacy guest data.
+        const userStorageKey = getUserStateStorageKey(currentUser.id);
+        try {
+          const rawExisting = window.localStorage.getItem(userStorageKey);
+          const parsedExisting = rawExisting
+            ? (JSON.parse(rawExisting) as Partial<AppState>)
+            : null;
+          const nextState: AppState = {
+            ...createUserInitialStateWithSubjects(mapped),
+            ...(parsedExisting && typeof parsedExisting === 'object' ? parsedExisting : {}),
+            subjects: mapped,
+          };
+          window.localStorage.setItem(userStorageKey, JSON.stringify(nextState));
+        } catch {
+          // Ignore quota errors gracefully; React state still updates immediately
+        }
+
+        const latestUsers = loadAuthUsers();
+        const nowIso = new Date().toISOString();
+        const updatedUsers = latestUsers.map((u) =>
+          u.id === currentUser.id
+            ? {
+                ...u,
+                subjectsInitialized: true,
+                discoveredWithFallback: false,
+                updatedAt: nowIso,
+              }
+            : u
+        );
+        saveAuthUsers(updatedUsers);
+        setUsers(updatedUsers);
+
+        const message =
+          discoveryRes.source === 'preset'
+            ? `تم تحميل القائمة الرسمية المعتمدة محلياً لنظام «${currentUser.studySystemLabel} · ${currentUser.yearOfStudyLabel}» (${mapped.length} مادة).`
+            : discoveryRes.source === 'direct_ai'
+              ? `تم تحميل ${mapped.length} مادة رسمية لنظام «${currentUser.studySystemLabel} · ${currentUser.yearOfStudyLabel}» بنجاح.`
+              : `تم جلب ${mapped.length} مادة رسمية لنظام «${currentUser.studySystemLabel} · ${currentUser.yearOfStudyLabel}» بنجاح.`;
+        setDiscoveryNotice(message);
+        setDiscoveryNoticeVariant('success');
+        return { ok: true, subjects: mapped, message };
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : '';
+        const message = `${buildDiscoveryFallbackNotice(
+          currentUser.studySystemLabel,
+          currentUser.yearOfStudyLabel
+        )}${detail ? ` (${detail})` : ''}`;
+        setDiscoveryNotice(message);
+        setDiscoveryNoticeVariant('warning');
+        return { ok: false, reason: 'unexpected_error', message };
+      } finally {
+        setIsDiscoveringSubjects(false);
+      }
+    },
+    [currentUser]
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -365,6 +437,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeStateStorageKey,
       isDiscoveringSubjects,
       discoveryNotice,
+      discoveryNoticeVariant,
+      needsSubjectRetry,
       clearDiscoveryNotice,
       signUp,
       login,
@@ -381,6 +455,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeStateStorageKey,
       isDiscoveringSubjects,
       discoveryNotice,
+      discoveryNoticeVariant,
+      needsSubjectRetry,
       clearDiscoveryNotice,
       signUp,
       login,

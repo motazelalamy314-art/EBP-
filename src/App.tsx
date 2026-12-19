@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Menu, MessagesSquare, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Menu, MessagesSquare, RefreshCw, X } from 'lucide-react';
 import type {
   AppSettings,
   AppState,
@@ -766,6 +766,16 @@ function AppShell({ state, setState, storageKey, onLogPomodoroMinutes }: AppShel
     void clearAllPdfBlobs().catch(() => undefined);
   }, [storageKey]);
 
+  const handleRetrySubjectsWithModel = useCallback(async () => {
+    const candidateModel =
+      state.settings.provider === 'openrouter_backend' ||
+      (state.settings.provider === 'openai_compatible' &&
+        state.settings.openAiPreset === 'openrouter')
+        ? state.settings.customModelId.trim() || state.settings.modelId
+        : undefined;
+    return auth.retryDiscoverSubjects({ preferredModel: candidateModel });
+  }, [auth, state.settings.customModelId, state.settings.modelId, state.settings.openAiPreset, state.settings.provider]);
+
   const activeSourcesCount = state.sources.filter((s) => s.active).length;
 
   return (
@@ -815,7 +825,11 @@ function AppShell({ state, setState, storageKey, onLogPomodoroMinutes }: AppShel
             />
           </div>
           <span className="text-sm font-bold text-slate-900 dark:text-white whitespace-nowrap truncate">
-            MERIDIAN · منصة البكالوريا الذكية
+            {auth.currentUser
+              ? `MERIDIAN · ${auth.currentUser.studySystemLabel}`
+              : auth.isGuest
+                ? 'MERIDIAN · وضع الضيف'
+                : 'MERIDIAN'}
           </span>
         </div>
         <div className="flex items-center justify-end min-w-[36px] shrink-0">
@@ -835,24 +849,61 @@ function AppShell({ state, setState, storageKey, onLogPomodoroMinutes }: AppShel
             onNavigate={handleNavigate}
             variant="desktop"
           />
-          {auth.discoveryNotice && (
+          {auth.discoveryNotice &&
+            !(
+              auth.discoveryNoticeVariant === 'warning' &&
+              activePage === 'dashboard' &&
+              auth.needsSubjectRetry
+            ) && (
             <div
-              role="status"
+              role={auth.discoveryNoticeVariant === 'warning' ? 'alert' : 'status'}
               data-testid="discovery-notice-toast"
-              className="mb-5 p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/35 text-xs sm:text-sm text-slate-800 dark:text-slate-100 flex items-center justify-between gap-3"
+              className={`mb-5 p-3.5 rounded-2xl border text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3 ${
+                auth.discoveryNoticeVariant === 'warning'
+                  ? 'bg-amber-500/10 border-amber-500/40 text-amber-900 dark:text-amber-200'
+                  : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-900 dark:text-emerald-200'
+              }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-indigo-500 shrink-0" />
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                {auth.discoveryNoticeVariant === 'warning' ? (
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                )}
                 <span className="font-medium leading-relaxed">{auth.discoveryNotice}</span>
               </div>
-              <button
-                type="button"
-                onClick={auth.clearDiscoveryNotice}
-                aria-label="إغلاق إشعار تجهيز المواد"
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {auth.discoveryNoticeVariant === 'warning' && auth.currentUser && (
+                  <button
+                    type="button"
+                    disabled={auth.isDiscoveringSubjects}
+                    onClick={async () => {
+                      const res = await handleRetrySubjectsWithModel();
+                      if (res.ok && res.subjects && res.subjects.length > 0) {
+                        setState((prev) => ({ ...prev, subjects: res.subjects! }));
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-600 text-white hover:bg-amber-500 disabled:opacity-60 transition-colors whitespace-nowrap"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${auth.isDiscoveringSubjects ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {auth.isDiscoveringSubjects
+                        ? 'جاري إعادة جلب المواد...'
+                        : 'إعادة جلب المواد'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={auth.clearDiscoveryNotice}
+                  aria-label="إغلاق إشعار تجهيز المواد"
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           )}
           {pomodoro.breakCompletedNotice && (
@@ -948,6 +999,14 @@ function AppShell({ state, setState, storageKey, onLogPomodoroMinutes }: AppShel
                     }
                   : null
               }
+              needsSubjectRetry={auth.needsSubjectRetry}
+              onRetryDiscoverSubjects={handleRetrySubjectsWithModel}
+              onReplaceSubjects={(subjects) => {
+                setState((prev) => ({
+                  ...prev,
+                  subjects,
+                }));
+              }}
             />
           )}
 
@@ -1065,7 +1124,7 @@ function AppShell({ state, setState, storageKey, onLogPomodoroMinutes }: AppShel
               }
               isGuest={auth.isGuest}
               onLogout={auth.logout}
-              onRetryDiscoverSubjects={auth.retryDiscoverSubjects}
+              onRetryDiscoverSubjects={handleRetrySubjectsWithModel}
               onReplaceSubjects={(subjects) => {
                 setState((prev) => ({
                   ...prev,

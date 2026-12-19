@@ -13,6 +13,9 @@ import {
   BookOpen,
   FolderUp,
   ArrowLeft,
+  AlertTriangle,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import type {
   AppState,
@@ -20,6 +23,7 @@ import type {
   EnglishTrack,
   PageId,
   StudyContextPrefill,
+  SubjectData,
   SubjectId,
 } from '../types/study';
 import {
@@ -46,6 +50,13 @@ interface DashboardPageProps {
     studySystemLabel: string;
     yearOfStudyLabel: string;
   } | null;
+  needsSubjectRetry?: boolean;
+  onRetryDiscoverSubjects?: () => Promise<{
+    ok: boolean;
+    subjects?: SubjectData[];
+    message: string;
+  }>;
+  onReplaceSubjects?: (subjects: SubjectData[]) => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -55,9 +66,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onNavigate,
   onStudyLesson,
   userProfile = null,
+  needsSubjectRetry = false,
+  onRetryDiscoverSubjects,
+  onReplaceSubjects,
 }) => {
   const kpis = calculateDashboardKPIs(state);
   const languageSchoolMode = state.settings.languageSchoolMode ?? true;
+  const [isRetryingSubjects, setIsRetryingSubjects] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
 
   // Global persistent Pomodoro timer state (persists across all pages & localStorage)
   const {
@@ -132,6 +148,83 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Persistent Fallback Notice when official subjects weren't fetched */}
+      {needsSubjectRetry && userProfile && (
+        <div
+          role="alert"
+          data-testid="dashboard-subject-fallback-banner"
+          className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-xs sm:text-sm text-amber-900 dark:text-amber-200 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <p className="font-bold">
+                  تعذر جلب مواد «{userProfile.studySystemLabel}» تلقائياً، تم تحميل القائمة الافتراضية — يمكنك تعديلها أو إعادة المحاولة.
+                </p>
+                <p className="text-xs text-amber-800/80 dark:text-amber-200/80 mt-0.5">
+                  المواد المعروضة حالياً قد لا تطابق «{userProfile.studySystemLabel} · {userProfile.yearOfStudyLabel}» حتى يتم تحديثها بنجاح.
+                </p>
+              </div>
+            </div>
+            {onRetryDiscoverSubjects && (
+              <button
+                type="button"
+                disabled={isRetryingSubjects}
+                data-testid="dashboard-retry-subjects-button"
+                onClick={async () => {
+                  setRetryError(null);
+                  setIsRetryingSubjects(true);
+                  try {
+                    const res = await onRetryDiscoverSubjects();
+                    if (res.ok && res.subjects && res.subjects.length > 0) {
+                      onReplaceSubjects?.(res.subjects);
+                      setRetryError(null);
+                    } else {
+                      setRetryError(
+                        res.message ||
+                          `تعذر إعادة جلب مواد «${userProfile.studySystemLabel}». حاول مرة أخرى.`
+                      );
+                    }
+                  } catch (err) {
+                    setRetryError(
+                      err instanceof Error && err.message
+                        ? err.message
+                        : 'حدث خطأ غير متوقع أثناء إعادة جلب المواد.'
+                    );
+                  } finally {
+                    setIsRetryingSubjects(false);
+                  }
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 text-white hover:bg-amber-500 disabled:opacity-60 transition-colors shrink-0 whitespace-nowrap"
+              >
+                {isRetryingSubjects ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جاري إعادة جلب المواد...</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>إعادة جلب المواد</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+
+          {retryError && (
+            <div
+              role="alert"
+              data-testid="dashboard-retry-subjects-error"
+              className="px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/35 text-xs text-red-700 dark:text-red-300 leading-relaxed"
+            >
+              {retryError}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 4 Live KPI Cards */}
       <section aria-label="مؤشرات الأداء الرئيسية" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -391,10 +484,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">
             المواد الدراسية (المادة ← الفروع ← الدروس)
           </h2>
-          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+          <span
+            data-testid="dashboard-subject-count"
+            className="text-xs text-slate-500 dark:text-slate-400 tabular-nums"
+          >
             {userProfile
-              ? `${state.subjects.length} مادة · ${userProfile.yearOfStudyLabel}`
-              : `${state.subjects.length} مادة رسمية · الصف الأول الثانوي`}
+              ? `${state.subjects.length} مادة دراسية · ${userProfile.yearOfStudyLabel}`
+              : `${state.subjects.length} مادة دراسية`}
           </span>
         </div>
 
