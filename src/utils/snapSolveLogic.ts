@@ -7,6 +7,7 @@ import {
   sanitizePersonaForStrictArabic,
   sanitizeStrictArabicOutput,
 } from './studyLogic.ts';
+import { buildStudentNamePersonalizationRule } from './authLogic.ts';
 import {
   extractRelevantSourceExcerpts,
   extractSearchKeywords,
@@ -1056,6 +1057,7 @@ export function buildSnapSolveSystemPrompt(params: {
   basePersona: string;
   subjectId: SubjectId;
   subjectNameAr: string;
+  isStrictArabicFlag?: boolean;
   languageSchoolMode: boolean;
   solveMode: SnapSolveMode;
   questionScope?: SnapQuestionScope;
@@ -1063,6 +1065,7 @@ export function buildSnapSolveSystemPrompt(params: {
   activeSources: SourceItem[];
   userQuestion: string;
   researchBrief?: string;
+  studentName?: string;
 }): {
   systemInstruction: string;
   strictArabic: boolean;
@@ -1073,6 +1076,7 @@ export function buildSnapSolveSystemPrompt(params: {
     basePersona,
     subjectId,
     subjectNameAr,
+    isStrictArabicFlag,
     languageSchoolMode,
     solveMode,
     questionScope = 'single',
@@ -1080,9 +1084,10 @@ export function buildSnapSolveSystemPrompt(params: {
     activeSources,
     userQuestion,
     researchBrief,
+    studentName,
   } = params;
 
-  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
+  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId, isStrictArabicFlag);
   const englishStem = !strictArabic && isEnglishStemSubject(subjectId, languageSchoolMode);
 
   const safePersona = strictArabic
@@ -1109,6 +1114,11 @@ export function buildSnapSolveSystemPrompt(params: {
 
   if (safePersona) {
     sections.push(safePersona);
+  }
+
+  const studentNameNote = buildStudentNamePersonalizationRule(studentName, strictArabic);
+  if (studentNameNote) {
+    sections.push(studentNameNote);
   }
 
   sections.push(

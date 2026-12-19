@@ -11,6 +11,7 @@ import {
   BookmarkCheck,
   FileOutput,
   Lock,
+  LogOut,
   Palette,
   PanelRightClose,
   PanelRightOpen,
@@ -28,6 +29,14 @@ interface SidebarProps {
   activeSourcesCount: number;
   notesCount: number;
   isBreakLocked?: boolean;
+  subjectsCount?: number;
+  userProfile?: {
+    name: string;
+    studySystemLabel: string;
+    yearOfStudyLabel: string;
+  } | null;
+  isGuest?: boolean;
+  onLogout?: () => void;
 }
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'meridian_sidebar_collapsed';
@@ -59,6 +68,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeSourcesCount,
   notesCount,
   isBreakLocked = false,
+  subjectsCount = 9,
+  userProfile = null,
+  isGuest = false,
+  onLogout,
 }) => {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -241,15 +254,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </nav>
 
-      {/* Footer Info */}
-      {!isCompactRail && (
-        <div className="px-5 py-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-          <p className="font-medium text-slate-700 dark:text-slate-300 truncate">
-            نظام البكالوريا المصرية
-          </p>
-          <p className="mt-0.5 truncate">الصف الأول الثانوي · 9 مواد رسمية</p>
-        </div>
-      )}
+      {/* Footer Info & Account Switch */}
+      <div
+        className={`border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 ${
+          isCompactRail ? 'px-2 py-3 flex flex-col items-center gap-2' : 'px-4 py-3.5 space-y-2.5'
+        }`}
+      >
+        {!isCompactRail && (
+          <div className="min-w-0">
+            <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+              {userProfile ? userProfile.name : isGuest ? 'وضع الضيف' : 'نظام البكالوريا المصرية'}
+            </p>
+            <p className="mt-0.5 truncate">
+              {userProfile
+                ? `${userProfile.studySystemLabel} · ${userProfile.yearOfStudyLabel}`
+                : 'منصة المذاكرة الذكية'}
+            </p>
+            <p className="mt-0.5 truncate text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+              {subjectsCount} مادة دراسية
+            </p>
+          </div>
+        )}
+        {onLogout && (
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onLogout();
+            }}
+            data-testid="sidebar-logout-button"
+            aria-label={isGuest ? 'تبديل الحساب أو تسجيل الدخول' : 'تسجيل الخروج'}
+            title={isGuest ? 'تبديل الحساب أو تسجيل الدخول' : 'تسجيل الخروج'}
+            className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-xs font-semibold ${
+              isCompactRail ? 'p-2.5' : 'px-3 py-2'
+            }`}
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            {!isCompactRail && (
+              <span className="truncate">
+                {isGuest ? 'تسجيل الدخول / حساب' : 'تسجيل الخروج'}
+              </span>
+            )}
+          </button>
+        )}
+      </div>
     </div>
   );
 

@@ -53,6 +53,7 @@ interface TeacherChatPageProps {
   selectedLessonTitle: string;
   onChangeLessonTitle: (lessonTitle: string) => void;
   onExecuteWebsiteControl?: (commands: WebsiteControlCommand[], replyText: string) => void;
+  studentName?: string;
 }
 
 function formatMessageTime(iso: string): string {
@@ -79,6 +80,7 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
   selectedLessonTitle,
   onChangeLessonTitle,
   onExecuteWebsiteControl,
+  studentName,
 }) => {
   const [draft, setDraft] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -145,7 +147,12 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
     selectedSubject && isEnglishStemSubject(selectedSubject.id, languageSchoolMode)
   );
   const isStrictArabic = Boolean(
-    selectedSubject && isStrictArabicSubject(selectedSubjectDisplay, selectedSubject.id)
+    selectedSubject &&
+      isStrictArabicSubject(
+        selectedSubjectDisplay,
+        selectedSubject.id,
+        selectedSubject.isStrictArabic
+      )
   );
 
   const availableBranches = useMemo(
@@ -297,6 +304,8 @@ export const TeacherChatPage: React.FC<TeacherChatPageProps> = ({
         activeSources: relevantActiveSources,
         latestUserQuery: cleanText,
         researchBrief: researchBrief || undefined,
+        isStrictArabicFlag: selectedSubject?.isStrictArabic,
+        studentName,
       });
 
       // Stage 2: OpenRouter generates interactive tutoring reply grounded in Gemini's verified researchBrief

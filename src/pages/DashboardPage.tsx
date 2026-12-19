@@ -41,6 +41,11 @@ interface DashboardPageProps {
   onLogPomodoroMinutes?: (minutes: number) => void;
   onNavigate: (page: PageId) => void;
   onStudyLesson: (prefill: StudyContextPrefill) => void;
+  userProfile?: {
+    name: string;
+    studySystemLabel: string;
+    yearOfStudyLabel: string;
+  } | null;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -49,6 +54,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onChangeEnglishTrack,
   onNavigate,
   onStudyLesson,
+  userProfile = null,
 }) => {
   const kpis = calculateDashboardKPIs(state);
   const languageSchoolMode = state.settings.languageSchoolMode ?? true;
@@ -102,7 +108,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             لوحة التحكم الرئيسية
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            متابعة شاملة لتقدمك في مواد الصف الأول الثانوي (البكالوريا المصرية)
+            {userProfile
+              ? `أهلاً يا ${userProfile.name} · متابعة شاملة لتقدمك في ${userProfile.yearOfStudyLabel} (${userProfile.studySystemLabel})`
+              : 'متابعة شاملة لتقدمك في مواد الصف الأول الثانوي (البكالوريا المصرية)'}
           </p>
         </div>
         <div className="flex items-center gap-3 shrink-0">
@@ -383,8 +391,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">
             المواد الدراسية (المادة ← الفروع ← الدروس)
           </h2>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            9 مواد رسمية · الصف الأول الثانوي
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {userProfile
+              ? `${state.subjects.length} مادة · ${userProfile.yearOfStudyLabel}`
+              : `${state.subjects.length} مادة رسمية · الصف الأول الثانوي`}
           </span>
         </div>
 

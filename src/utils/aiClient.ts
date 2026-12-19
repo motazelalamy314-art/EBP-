@@ -3088,6 +3088,8 @@ export async function solveHomeworkMultimodal(params: {
   activeSources: SourceItem[];
   messages: SnapSolveMessage[];
   researchBrief?: string;
+  studentName?: string;
+  isStrictArabicFlag?: boolean;
 }): Promise<SnapSolveTurnResult> {
   assertStudyAllowedDuringPomodoro();
   const {
@@ -3101,6 +3103,8 @@ export async function solveHomeworkMultimodal(params: {
     activeSources,
     messages,
     researchBrief,
+    studentName,
+    isStrictArabicFlag,
   } = params;
 
   const validMessages = messages.filter(
@@ -3146,6 +3150,8 @@ export async function solveHomeworkMultimodal(params: {
     activeSources,
     userQuestion: latestUserQuestion,
     researchBrief,
+    studentName,
+    isStrictArabicFlag,
   });
 
   const citationBlock = buildVisualAndCitationInstructions({

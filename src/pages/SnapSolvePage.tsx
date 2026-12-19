@@ -58,6 +58,7 @@ import { STUDY_PAUSED_EVENT, usePomodoro } from '../context/PomodoroContext';
 interface SnapSolvePageProps {
   state: AppState;
   onNavigate?: (page: PageId) => void;
+  studentName?: string;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -103,7 +104,11 @@ function getSpeechSynthesisApi(): SpeechSynthesis | null {
   return window.speechSynthesis;
 }
 
-export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate }) => {
+export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({
+  state,
+  onNavigate,
+  studentName,
+}) => {
   const languageSchoolMode = state.settings.languageSchoolMode ?? true;
 
   const [selectedSubjectId, setSelectedSubjectId] = useState<SubjectId>(
@@ -176,7 +181,11 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
     () =>
       Boolean(
         selectedSubject &&
-          isStrictArabicSubject(selectedSubjectName, selectedSubject.id)
+          isStrictArabicSubject(
+            selectedSubjectName,
+            selectedSubject.id,
+            selectedSubject.isStrictArabic
+          )
       ),
     [selectedSubject, selectedSubjectName]
   );
@@ -684,6 +693,8 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         activeSources: subjectActiveSources,
         messages: historyToSend,
         researchBrief: researchBrief || undefined,
+        studentName,
+        isStrictArabicFlag: selectedSubject?.isStrictArabic,
       });
 
       if (solveSessionRef.current !== sessionId) {
@@ -895,6 +906,8 @@ export const SnapSolvePage: React.FC<SnapSolvePageProps> = ({ state, onNavigate 
         activeSources: subjectActiveSources,
         messages: nextHistory,
         researchBrief: researchBrief || undefined,
+        studentName,
+        isStrictArabicFlag: selectedSubject?.isStrictArabic,
       });
 
       if (solveSessionRef.current !== activeSessionId) {

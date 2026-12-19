@@ -36,7 +36,7 @@ export interface TeacherChatMessage {
   }>;
 }
 
-export type SubjectId =
+export type KnownSubjectId =
   | 'arabic'
   | 'english'
   | 'german'
@@ -46,6 +46,8 @@ export type SubjectId =
   | 'religion'
   | 'philosophy'
   | 'history';
+
+export type SubjectId = KnownSubjectId | (string & {});
 
 export type EnglishTrack = 'O-Level' | 'A-Level';
 
@@ -93,6 +95,7 @@ export interface SubjectData {
   nameEn: string;
   description: string;
   branches: BranchItem[];
+  isStrictArabic?: boolean;
 }
 
 export interface SourceImageAttachment {

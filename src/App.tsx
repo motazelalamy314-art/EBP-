@@ -16,7 +16,6 @@ import type {
   TeacherChatMessage,
 } from './types/study';
 import {
-  STORAGE_KEY,
   createInitialState,
   findBranchAndLessonById,
   getSubjectDisplayName,
@@ -25,6 +24,8 @@ import {
   toggleLessonCompletionInTree,
   validateAndParseBackup,
 } from './utils/studyLogic';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthEntryPage } from './pages/AuthEntryPage';
 import { recordUserEvent } from './utils/eventTracker';
 import {
   PAGE_LABELS_AR,
@@ -73,12 +74,12 @@ import {
   type ThemeConfig,
 } from './utils/themeManager';
 
-function loadPersistedState(): AppState {
+function loadPersistedState(storageKey: string): AppState {
   if (typeof window === 'undefined') {
     return createInitialState();
   }
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) {
       const initial = createInitialState();
       const storedTheme = loadThemeConfigFromStorage(initial.settings.theme);
@@ -111,7 +112,26 @@ function loadPersistedState(): AppState {
 }
 
 export default function App() {
-  const [state, setState] = useState<AppState>(() => loadPersistedState());
+  return (
+    <AuthProvider>
+      <AppAuthGate />
+    </AuthProvider>
+  );
+}
+
+function AppAuthGate() {
+  const auth = useAuth();
+  if (!auth.session) {
+    return <AuthEntryPage />;
+  }
+  return <AuthenticatedWorkspace key={auth.activeStateStorageKey} />;
+}
+
+function AuthenticatedWorkspace() {
+  const auth = useAuth();
+  const [state, setState] = useState<AppState>(() =>
+    loadPersistedState(auth.activeStateStorageKey)
+  );
 
   const handleLogPomodoroMinutes = useCallback((minutes: number) => {
     const today = getTodayDateString();
@@ -134,6 +154,7 @@ export default function App() {
       <AppShell
         state={state}
         setState={setState}
+        storageKey={auth.activeStateStorageKey}
         onLogPomodoroMinutes={handleLogPomodoroMinutes}
       />
     </PomodoroProvider>
@@ -143,10 +164,12 @@ export default function App() {
 interface AppShellProps {
   state: AppState;
   setState: React.Dispatch<React.SetStateAction<AppState>>;
+  storageKey: string;
   onLogPomodoroMinutes: (minutes: number) => void;
 }
 
-function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
+function AppShell({ state, setState, storageKey, onLogPomodoroMinutes }: AppShellProps) {
+  const auth = useAuth();
   const pomodoro = usePomodoro();
   const [activePage, setActivePage] = useState<PageId>(() => {
     if (typeof window !== 'undefined') {
@@ -245,14 +268,14 @@ function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
     return () => document.removeEventListener('click', handleDocumentClick, true);
   }, [activePage]);
 
-  // Persist all state updates to localStorage
+  // Persist all state updates to the active isolated localStorage key
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      window.localStorage.setItem(storageKey, JSON.stringify(state));
     } catch {
       // Ignore quota errors gracefully
     }
-  }, [state]);
+  }, [state, storageKey]);
 
   // Sync active theme variables & dark/light class on <html>
   const activeThemeConfig =
@@ -736,12 +759,12 @@ function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
     };
     setState(freshWithTheme);
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(freshWithTheme));
+      window.localStorage.setItem(storageKey, JSON.stringify(freshWithTheme));
     } catch {
       // Ignore
     }
     void clearAllPdfBlobs().catch(() => undefined);
-  }, []);
+  }, [storageKey]);
 
   const activeSourcesCount = state.sources.filter((s) => s.active).length;
 
@@ -759,6 +782,18 @@ function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
         activeSourcesCount={activeSourcesCount}
         notesCount={state.notes.length}
         isBreakLocked={pomodoro.isStudyLocked}
+        subjectsCount={state.subjects.length}
+        userProfile={
+          auth.currentUser
+            ? {
+                name: auth.currentUser.name,
+                studySystemLabel: auth.currentUser.studySystemLabel,
+                yearOfStudyLabel: auth.currentUser.yearOfStudyLabel,
+              }
+            : null
+        }
+        isGuest={auth.isGuest}
+        onLogout={auth.logout}
       />
 
       {/* Mobile Header Bar */}
@@ -800,6 +835,26 @@ function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
             onNavigate={handleNavigate}
             variant="desktop"
           />
+          {auth.discoveryNotice && (
+            <div
+              role="status"
+              data-testid="discovery-notice-toast"
+              className="mb-5 p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/35 text-xs sm:text-sm text-slate-800 dark:text-slate-100 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-indigo-500 shrink-0" />
+                <span className="font-medium leading-relaxed">{auth.discoveryNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={auth.clearDiscoveryNotice}
+                aria-label="إغلاق إشعار تجهيز المواد"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           {pomodoro.breakCompletedNotice && (
             <div
               role="status"
@@ -884,6 +939,15 @@ function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
               onLogPomodoroMinutes={handleLogPomodoroMinutes}
               onNavigate={handleNavigate}
               onStudyLesson={handleLaunchStudyRoom}
+              userProfile={
+                auth.currentUser
+                  ? {
+                      name: auth.currentUser.name,
+                      studySystemLabel: auth.currentUser.studySystemLabel,
+                      yearOfStudyLabel: auth.currentUser.yearOfStudyLabel,
+                    }
+                  : null
+              }
             />
           )}
 
@@ -895,6 +959,7 @@ function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
               onChangeEnglishTrack={handleChangeEnglishTrack}
               onSaveNote={handleSaveNote}
               onRecordQuizAttempt={handleRecordQuizAttempt}
+              studentName={auth.personalizedStudentName}
             />
           )}
 
@@ -912,11 +977,16 @@ function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
               selectedLessonTitle={teacherChatLessonTitle}
               onChangeLessonTitle={setTeacherChatLessonTitle}
               onExecuteWebsiteControl={handleExecuteWebsiteControl}
+              studentName={auth.personalizedStudentName}
             />
           )}
 
           {activePage === 'snap-solve' && (
-            <SnapSolvePage state={state} onNavigate={handleNavigate} />
+            <SnapSolvePage
+              state={state}
+              onNavigate={handleNavigate}
+              studentName={auth.personalizedStudentName}
+            />
           )}
 
           {activePage === 'flashcards' && (
@@ -983,6 +1053,25 @@ function AppShell({ state, setState, onLogPomodoroMinutes }: AppShellProps) {
               onChangeEnglishTrack={handleChangeEnglishTrack}
               onImportBackup={handleImportBackup}
               onResetAllData={handleResetAllData}
+              userProfile={
+                auth.currentUser
+                  ? {
+                      name: auth.currentUser.name,
+                      yearOfBirth: auth.currentUser.yearOfBirth,
+                      studySystemLabel: auth.currentUser.studySystemLabel,
+                      yearOfStudyLabel: auth.currentUser.yearOfStudyLabel,
+                    }
+                  : null
+              }
+              isGuest={auth.isGuest}
+              onLogout={auth.logout}
+              onRetryDiscoverSubjects={auth.retryDiscoverSubjects}
+              onReplaceSubjects={(subjects) => {
+                setState((prev) => ({
+                  ...prev,
+                  subjects,
+                }));
+              }}
             />
           )}
         </div>

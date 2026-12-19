@@ -57,6 +57,7 @@ interface StudyRoomPageProps {
   onChangeEnglishTrack: (track: EnglishTrack) => void;
   onSaveNote: (note: Omit<SavedNote, 'id' | 'createdAt'>) => void;
   onRecordQuizAttempt: (attempt: Omit<QuizAttempt, 'id' | 'createdAt'>) => void;
+  studentName?: string;
 }
 
 export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
@@ -66,9 +67,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   onChangeEnglishTrack,
   onSaveNote,
   onRecordQuizAttempt,
+  studentName,
 }) => {
   const [selectedSubjectId, setSelectedSubjectId] = useState<SubjectId>(
-    prefill?.subjectId || 'arabic'
+    prefill?.subjectId || state.subjects[0]?.id || 'arabic'
   );
   const [selectedBranchTitle, setSelectedBranchTitle] = useState<string>(
     prefill?.branchTitle || ''
@@ -451,12 +453,18 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         specificPart: isSpecificMode ? specificPartText : undefined,
         userQuery: userQuestion.trim() || undefined,
         researchBrief: researchBrief || undefined,
+        isStrictArabicFlag: currentSubject.isStrictArabic,
+        studentName,
       });
 
       const isExamMode =
         selectedMode === 'exam' || selectedMode === 'comprehensive_exam';
       const isDetailedMode = selectedMode === 'detailed';
-      const isStrictArabic = isStrictArabicSubject(currentSubjectDisplay, currentSubject.id);
+      const isStrictArabic = isStrictArabicSubject(
+        currentSubjectDisplay,
+        currentSubject.id,
+        currentSubject.isStrictArabic
+      );
       const detailedDefaultInstruction = isStrictArabic
         ? `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق من الألف للياء بناءً على كامل نصوص المصادر المرفقة بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات فيديوهات وسط الجمل (اجمع الإشارات المقروءة للمصادر فقط في نهاية الأقسام أو في قسم «## المصادر المستخدمة في الشرح» بأسفل الدرس)، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
         : `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات يوتيوب وسط الجمل (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ومخطط Mermaid منظم بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة، وقسم الحالات الشاذة والاستثناءات.`;

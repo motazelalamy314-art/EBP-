@@ -115,7 +115,9 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   onToggleAutoSync,
   onLaunchStudyRoom,
 }) => {
-  const [selectedSubjectId, setSelectedSubjectId] = useState<SubjectId>('arabic');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<SubjectId>(
+    state.subjects[0]?.id || 'arabic'
+  );
   const [sourceType, setSourceType] = useState<SourceType>('ministry_book');
   const [sourceLevel, setSourceLevel] = useState<SourceLevel>('O-Level');
   const [levelFilter, setLevelFilter] = useState<'all' | SourceLevel>('all');

@@ -34,6 +34,7 @@ import {
   sanitizeMermaidLabels,
   sanitizeSvgMarkup,
 } from './visualMarkers.ts';
+import { buildStudentNamePersonalizationRule } from './authLogic.ts';
 
 export const STORAGE_KEY = 'bacc_ai_study_hub_state_v1';
 
@@ -93,8 +94,12 @@ const STRICT_ARABIC_SUBJECT_NAMES = new Set<string>(
 
 export function isStrictArabicSubject(
   subjectName?: string,
-  subjectId?: SubjectId | 'general'
+  subjectId?: SubjectId | 'general',
+  explicitStrictArabic?: boolean
 ): boolean {
+  if (explicitStrictArabic === true) {
+    return true;
+  }
   if (subjectId && subjectId !== 'general' && STRICT_ARABIC_SUBJECT_IDS.has(subjectId)) {
     return true;
   }
@@ -1370,6 +1375,7 @@ export function buildModeSystemPrompt(params: {
   basePersona: string;
   subjectNameAr: string;
   subjectId?: SubjectId;
+  isStrictArabicFlag?: boolean;
   englishTrack?: EnglishTrack;
   isEnglish?: boolean;
   languageSchoolMode?: boolean;
@@ -1379,12 +1385,14 @@ export function buildModeSystemPrompt(params: {
   specificPart?: string;
   userQuery?: string;
   researchBrief?: string;
+  studentName?: string;
 }): string {
   const {
     modeId,
     basePersona,
     subjectNameAr,
     subjectId,
+    isStrictArabicFlag,
     englishTrack,
     isEnglish,
     languageSchoolMode = true,
@@ -1394,9 +1402,10 @@ export function buildModeSystemPrompt(params: {
     specificPart,
     userQuery,
     researchBrief,
+    studentName,
   } = params;
 
-  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
+  const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId, isStrictArabicFlag);
 
   const effectivePersona = strictArabic
     ? sanitizePersonaForStrictArabic(basePersona)
@@ -1650,12 +1659,15 @@ ${exceptionsRuleMarkdown}`,
 - استخدم المصطلحات الإنجليزية المعتمدة لطلاب مدارس اللغات، ووزّع الأسئلة على كافة دروس الوحدة وفق الأوزان النسبية والمستويات المعرفية الرسمية مع جدول الدرجات وقسم ختامي بعنوان \`## نموذج الإجابة الرسمي وتوزيع الدرجات\`.`,
       };
 
+  const studentNameNote = buildStudentNamePersonalizationRule(studentName, strictArabic);
+  const studentNameBlock = studentNameNote ? `\n\n${studentNameNote}` : '';
+
   const finalStrictReminder = strictArabic
     ? `\n\nتنبيه نهائي إلزامي: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
     : '';
 
   return `${effectivePersona}
-المادة الحالية: ${subjectNameAr}${trackLine}${stemLanguageLine}
+المادة الحالية: ${subjectNameAr}${trackLine}${stemLanguageLine}${studentNameBlock}
 
 ${modeRules[modeId]}${sourcesContext}${finalStrictReminder}`;
 }
@@ -2016,6 +2028,7 @@ export function buildTeacherChatSystemPrompt(params: {
   basePersona: string;
   subjectId?: SubjectId | 'general';
   subjectNameAr?: string;
+  isStrictArabicFlag?: boolean;
   englishTrack?: EnglishTrack;
   languageSchoolMode?: boolean;
   branchTitle?: string;
@@ -2023,11 +2036,13 @@ export function buildTeacherChatSystemPrompt(params: {
   activeSources: SourceItem[];
   latestUserQuery?: string;
   researchBrief?: string;
+  studentName?: string;
 }): string {
   const {
     basePersona,
     subjectId = 'general',
     subjectNameAr = 'محادثة عامة في المنهج',
+    isStrictArabicFlag,
     englishTrack = 'O-Level',
     languageSchoolMode = true,
     branchTitle,
@@ -2035,10 +2050,12 @@ export function buildTeacherChatSystemPrompt(params: {
     activeSources,
     latestUserQuery,
     researchBrief,
+    studentName,
   } = params;
 
   const isGeneral = subjectId === 'general';
-  const strictArabic = !isGeneral && isStrictArabicSubject(subjectNameAr, subjectId);
+  const strictArabic =
+    !isGeneral && isStrictArabicSubject(subjectNameAr, subjectId, isStrictArabicFlag);
   const isEngStem =
     !isGeneral && !strictArabic && isEnglishStemSubject(subjectId as SubjectId, languageSchoolMode);
 
@@ -2139,11 +2156,14 @@ ${STRICT_ARABIC_SYSTEM_INSTRUCTION}
       '\n\nملاحظة: لا توجد مصادر مرفوعة مفعّلة لهذه المادة حالياً، فاعتمد على المنهج الرسمي المصري للصف الأول الثانوي بدقة تامة.';
   }
 
+  const studentNameNote = buildStudentNamePersonalizationRule(studentName, strictArabic);
+  const studentNameBlock = studentNameNote ? `\n\n${studentNameNote}` : '';
+
   const finalStrictReminder = strictArabic
     ? `\n\nتنبيه نهائي إلزامي: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
     : '';
 
-  return `${teacherRoleRules}${customPersonaNote}
+  return `${teacherRoleRules}${customPersonaNote}${studentNameBlock}
 
 ${contextHeader}${languageContextLine}${sourcesBlock}${finalStrictReminder}`;
 }
@@ -2323,7 +2343,7 @@ export function validateAndParseBackup(rawJson: string): AppState {
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('ملف النسخة الاحتياطية غير صالح.');
   }
-  if (!Array.isArray(parsed.subjects) || parsed.subjects.length !== OFFICIAL_SUBJECTS.length) {
+  if (!Array.isArray(parsed.subjects) || parsed.subjects.length === 0) {
     throw new Error('بيانات المواد الدراسية غير مكتملة في ملف النسخة الاحتياطية.');
   }
 

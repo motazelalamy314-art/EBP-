@@ -16,6 +16,9 @@ import {
   Sun,
   Eye,
   EyeOff,
+  LogOut,
+  RefreshCw,
+  UserRound,
 } from 'lucide-react';
 import type {
   AiProvider,
@@ -23,6 +26,7 @@ import type {
   AppState,
   EnglishTrack,
   OpenAiPreset,
+  SubjectData,
 } from '../types/study';
 import {
   DEFAULT_SYSTEM_INSTRUCTION,
@@ -39,6 +43,20 @@ interface SettingsPageProps {
   onChangeEnglishTrack: (track: EnglishTrack) => void;
   onImportBackup: (restoredState: AppState) => void;
   onResetAllData: () => void;
+  userProfile?: {
+    name: string;
+    yearOfBirth: number;
+    studySystemLabel: string;
+    yearOfStudyLabel: string;
+  } | null;
+  isGuest?: boolean;
+  onLogout?: () => void;
+  onRetryDiscoverSubjects?: () => Promise<{
+    ok: boolean;
+    subjects?: SubjectData[];
+    message: string;
+  }>;
+  onReplaceSubjects?: (subjects: SubjectData[]) => void;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
@@ -47,6 +65,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onChangeEnglishTrack,
   onImportBackup,
   onResetAllData,
+  userProfile = null,
+  isGuest = false,
+  onLogout,
+  onRetryDiscoverSubjects,
+  onReplaceSubjects,
 }) => {
   const { settings } = state;
 
@@ -57,6 +80,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [backupNotice, setBackupNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
   const [serverAiConfigured, setServerAiConfigured] = useState<boolean | null>(null);
+  const [isRediscovering, setIsRediscovering] = useState<boolean>(false);
+  const [rediscoverNotice, setRediscoverNotice] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -198,6 +223,112 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           تخصيص مزود الذكاء الاصطناعي، شخصية المعلم، مؤقت المذاكرة، المظهر، والنسخ الاحتياطي
         </p>
       </header>
+
+      {/* Card 0: Account & Profile */}
+      {(userProfile || isGuest || onLogout) && (
+        <section className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <UserRound className="w-5 h-5 text-indigo-500" />
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                الحساب والنظام الدراسي
+              </h2>
+            </div>
+
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{isGuest ? 'تسجيل الدخول / تبديل الحساب' : 'تسجيل الخروج / تبديل الحساب'}</span>
+              </button>
+            )}
+          </div>
+
+          {userProfile ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">الاسم</div>
+                  <div className="mt-1 font-bold text-slate-900 dark:text-white truncate">
+                    {userProfile.name}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">سنة الميلاد</div>
+                  <div className="mt-1 font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {userProfile.yearOfBirth}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">النظام الدراسي</div>
+                  <div className="mt-1 font-bold text-slate-900 dark:text-white truncate">
+                    {userProfile.studySystemLabel}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">السنة الدراسية</div>
+                  <div className="mt-1 font-bold text-slate-900 dark:text-white truncate">
+                    {userProfile.yearOfStudyLabel}
+                  </div>
+                </div>
+              </div>
+
+              {onRetryDiscoverSubjects && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    تم جلب المواد الرسمية عند إنشاء الحساب. يمكنك تحديث قائمة المواد يدوياً إذا أردت.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isRediscovering}
+                    onClick={async () => {
+                      setIsRediscovering(true);
+                      setRediscoverNotice(null);
+                      try {
+                        const res = await onRetryDiscoverSubjects();
+                        if (res.ok && res.subjects && res.subjects.length > 0 && onReplaceSubjects) {
+                          onReplaceSubjects(res.subjects);
+                        }
+                        setRediscoverNotice({ ok: res.ok, message: res.message });
+                      } finally {
+                        setIsRediscovering(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors whitespace-nowrap"
+                  >
+                    {isRediscovering ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    <span>إعادة جلب المواد الرسمية</span>
+                  </button>
+                </div>
+              )}
+
+              {rediscoverNotice && (
+                <div
+                  role="status"
+                  className={`p-3 rounded-xl border text-xs ${
+                    rediscoverNotice.ok
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {rediscoverNotice.message}
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              أنت تستخدم المنصة حالياً في <strong>وضع الضيف</strong>. بياناتك ومصادرك محفوظة محلياً كما هي، ولا يتم استخدام مخاطبة شخصية بالاسم أو جلب مواد تلقائي عبر الإنترنت.
+            </p>
+          )}
+        </section>
+      )}
 
       {/* Card 1: AI Provider & Model Configuration */}
       <section className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5">

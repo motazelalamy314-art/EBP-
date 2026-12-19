@@ -30,6 +30,7 @@ import {
   researchSourcesWithGemini,
   type ResearchGeminiGenerateFn,
 } from './server/researchSources.ts';
+import { discoverOfficialCurriculumSubjects } from './server/curriculumDiscovery.ts';
 
 let __filename = '';
 let __dirname = process.cwd();
@@ -369,6 +370,44 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
   apiRouter
     .route('/ai/research-sources')
     .post(handleResearchSources)
+    .all((_req: Request, res: Response) => {
+      res.status(405).json({
+        ok: false,
+        error: 'طريقة الطلب غير مدعومة. استخدم POST.',
+      });
+    });
+
+  const handleDiscoverCurriculum = async (req: Request, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        studySystem?: unknown;
+        customStudySystem?: unknown;
+        yearOfStudy?: unknown;
+      };
+
+      const result = await discoverOfficialCurriculumSubjects({
+        apiKey: resolveApiKey(),
+        studySystem: body.studySystem,
+        customStudySystem: body.customStudySystem,
+        yearOfStudy: body.yearOfStudy,
+        appUrl: resolveRequestAppUrl(req),
+      });
+
+      res.json(result);
+    } catch {
+      res.json({
+        ok: false,
+        subjects: [],
+        fallbackUsed: true,
+        reason: 'unexpected_error',
+        error: 'تعذر البحث عن المواد الرسمية حالياً. سيتم استخدام المواد الافتراضية.',
+      });
+    }
+  };
+
+  apiRouter
+    .route('/curriculum/discover')
+    .post(handleDiscoverCurriculum)
     .all((_req: Request, res: Response) => {
       res.status(405).json({
         ok: false,
