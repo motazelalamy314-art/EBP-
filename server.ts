@@ -28,6 +28,7 @@ import {
 } from './server/snapSolve.ts';
 import {
   researchSourcesWithGemini,
+  verifySourcesForLessonWithGemini,
   type ResearchGeminiGenerateFn,
 } from './server/researchSources.ts';
 import { discoverOfficialCurriculumSubjects } from './server/curriculumDiscovery.ts';
@@ -51,6 +52,7 @@ export interface CreateAppOptions {
   geminiApiKey?: string;
   mistralApiKey?: string;
   researchGenerateFn?: ResearchGeminiGenerateFn;
+  verifySourcesGenerateFn?: ResearchGeminiGenerateFn;
 }
 
 function resolveRequestAppUrl(req: Request): string | undefined {
@@ -343,7 +345,9 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
     try {
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
         subject?: unknown;
+        branchTitle?: unknown;
         lessonTitle?: unknown;
+        specificPart?: unknown;
         queryOrExtractedQuestions?: unknown;
         sourcesText?: unknown;
         mode?: unknown;
@@ -370,6 +374,43 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
   apiRouter
     .route('/ai/research-sources')
     .post(handleResearchSources)
+    .all((_req: Request, res: Response) => {
+      res.status(405).json({
+        ok: false,
+        error: 'طريقة الطلب غير مدعومة. استخدم POST.',
+      });
+    });
+
+  const handleVerifySourcesLesson = async (req: Request, res: Response) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        subject?: unknown;
+        branchTitle?: unknown;
+        lessonTitle?: unknown;
+        specificPart?: unknown;
+        sources?: unknown;
+      };
+
+      const result = await verifySourcesForLessonWithGemini({
+        geminiApiKey: resolveGeminiApiKey(),
+        input: body,
+        generateFn: options.verifySourcesGenerateFn || options.researchGenerateFn,
+      });
+
+      res.json(result);
+    } catch {
+      res.json({
+        ok: true,
+        results: [],
+        fallbackUsed: true,
+        reason: 'unexpected_error',
+      });
+    }
+  };
+
+  apiRouter
+    .route('/ai/verify-sources-lesson')
+    .post(handleVerifySourcesLesson)
     .all((_req: Request, res: Response) => {
       res.status(405).json({
         ok: false,

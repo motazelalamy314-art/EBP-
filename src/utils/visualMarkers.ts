@@ -919,9 +919,393 @@ export interface VisualDiagramData {
   nodes: VisualDiagramNode[];
 }
 
+const KNOWN_LATEX_COMMAND_NAMES =
+  'frac|dfrac|tfrac|cfrac|sqrt|times|div|cdot|theta|vartheta|pi|varpi|alpha|beta|gamma|delta|Delta|epsilon|varepsilon|zeta|eta|iota|kappa|lambda|Lambda|mu|nu|xi|Xi|rho|varrho|sigma|Sigma|tau|upsilon|phi|varphi|Phi|chi|psi|Psi|omega|Omega|text|textbf|textit|textrm|texttt|mathsf|mathrm|mathbf|mathit|mathbb|mathcal|left|right|big|Big|bigg|Bigg|angle|measuredangle|triangle|bigtriangleup|overline|underline|vec|bar|hat|tilde|dot|ddot|pm|mp|neq|ne|leq|le|geq|ge|approx|equiv|sim|cong|propto|infty|sum|prod|int|iint|oint|lim|sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|deg|circ|perp|parallel|nparallel|in|notin|subset|subseteq|supset|supseteq|cup|cap|emptyset|forall|exists|nabla|partial|neg|not|rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|longrightarrow|longleftarrow|xrightarrow|to|gets|mapsto|therefore|because|binom|choose|boxed|begin|end|cases|matrix|pmatrix|bmatrix|vmatrix|aligned|langle|rangle|lceil|rceil|lfloor|rfloor|flat|frown|bullet|bot|top|tiny|real';
+
+const KNOWN_LATEX_DOUBLE_ESCAPE_REGEX = new RegExp(
+  `\\\\\\\\(?=(?:${KNOWN_LATEX_COMMAND_NAMES})(?![a-zA-Z]))`,
+  'g'
+);
+
+const AMBIGUOUS_JSON_LATEX_ESCAPE_REGEX =
+  /^(?:f(?:rac(?=\{|\s|\d|\b)|orall\b|lat\b|rown\b)|t(?:imes\b|heta\b|ext(?:bf|it|rm|tt|sf)?\{|an(?:h)?\b|au\b|o\b|riangle\b|op\b|iny\b|frac(?=\{|\s|\d|\b)|ilde\b|herefore\b)|b(?:eta\b|ar(?=\{|\s|\b)|egin\{|ig[glrm]*\b|oxed\{|inom\{|ullet\b|ot\b|mod\b|ecause\b|oldsymbol\{|f\b|m\b)|r(?:ho\b|ight(?:arrow|leftharpoons)?\b|angle\b|ceil\b|floor\b|eal\b|m\b)|n(?:eq\b|e(?![a-zA-Z])|u(?![a-zA-Z])|abla\b|eg\b|atural\b|orm\b|parallel\b|otin\b|ot(?=\s|\\|=)))/;
+
+/**
+ * Repairs JSON/JS escape corruption inside raw JSON string literals BEFORE calling JSON.parse
+ * so single-backslash LaTeX commands like `\frac`, `\times`, `\theta`, `\sqrt`, `\beta`, `\rho`
+ * never get turned into control characters (`\f` form-feed -> `rac{`) or throw SyntaxError.
+ */
+export function repairJsonLatexEscapes(jsonText: string): string {
+  const src = jsonText || '';
+  if (!src || !src.includes('\\')) {
+    return src;
+  }
+
+  let out = '';
+  let inString = false;
+  let i = 0;
+
+  while (i < src.length) {
+    const ch = src[i];
+
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // Inside a JSON string literal
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // Escape raw literal control characters inside JSON strings
+    if (ch === '\n') {
+      out += '\\n';
+      i += 1;
+      continue;
+    }
+    if (ch === '\r') {
+      out += '\\r';
+      i += 1;
+      continue;
+    }
+    if (ch === '\t') {
+      out += '\\t';
+      i += 1;
+      continue;
+    }
+    if (ch === '\f') {
+      out += '\\\\f';
+      i += 1;
+      continue;
+    }
+    if (ch === '\b') {
+      out += '\\\\b';
+      i += 1;
+      continue;
+    }
+
+    if (ch === '\\') {
+      const next = src[i + 1];
+      if (next === undefined) {
+        out += '\\\\';
+        i += 1;
+        continue;
+      }
+
+      // Preserve valid already-escaped backslash pairs, quotes, slashes, and \uXXXX
+      if (next === '\\' || next === '"' || next === '/') {
+        out += ch + next;
+        i += 2;
+        continue;
+      }
+      if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(src.slice(i + 2, i + 6))) {
+        out += src.slice(i, i + 6);
+        i += 6;
+        continue;
+      }
+
+      // Double-escape ambiguous JSON escapes (\f, \t, \b, \r, \n) ONLY when they start a LaTeX command
+      if (next === 'f' || next === 't' || next === 'b' || next === 'r' || next === 'n') {
+        const rest = src.slice(i + 1, i + 26);
+        if (AMBIGUOUS_JSON_LATEX_ESCAPE_REGEX.test(rest)) {
+          out += '\\\\' + next;
+          i += 2;
+          continue;
+        }
+        out += ch + next;
+        i += 2;
+        continue;
+      }
+
+      // Any other \x (e.g. \sqrt, \cdot, \div, \lambda, \pi, \alpha, \angle, \overline, \[, \])
+      // is INVALID in JSON — double-escape it so JSON.parse keeps the exact LaTeX command!
+      out += '\\\\' + next;
+      i += 2;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
+ * Repairs common corrupted LaTeX commands produced when `\f`, `\t`, `\b`, `\r`, `\n`, or `\\`
+ * are misinterpreted as control characters or stripped before rendering.
+ * Runs safely without disturbing valid LaTeX or regular prose.
+ */
+export function repairCorruptedLatexCommands(input: string): string {
+  if (!input) return '';
+  let out = input;
+
+  // 1) Restore JSON control-character corruptions (must run BEFORE \r\n -> \n normalization!)
+  out = out
+    .replace(/\u000c(rac(?=\{|\s|\d|\b)|orall\b|lat\b|rown\b)/g, '\\f$1')
+    .replace(/\u000c/g, '')
+    .replace(
+      /\u0008(eta\b|ar(?=\{|\s|\b)|egin\{|ig[glrm]*\b|oxed\{|inom\{|ullet\b|ot\b|mod\b|ecause\b|oldsymbol\{|f\b|m\b)/g,
+      '\\b$1'
+    )
+    .replace(/\u0008/g, '')
+    .replace(
+      /\u0009(imes\b|heta\b|ext(?:bf|it|rm|tt|sf)?\{|an(?:h)?\b|au\b|o\b|riangle\b|op\b|iny\b|frac(?=\{|\s|\d|\b)|ilde\b|herefore\b)/g,
+      '\\t$1'
+    )
+    .replace(
+      /\u000d(ho\b|ight(?:arrow|leftharpoons)?\b|angle\b|ceil\b|floor\b|eal\b|m\b)/g,
+      '\\r$1'
+    )
+    .replace(/\r\n?/g, '\n')
+    .replace(
+      /([\s$({=+\-*/,])\n(eq\b|e(?![a-zA-Z])|u(?![a-zA-Z])|abla\b|eg\b|atural\b|orm\b|parallel\b|otin\b)/g,
+      '$1\\n$2'
+    );
+
+  // 2) Collapse literal double-escaped LaTeX command names (e.g. `\\frac{a}{b}` -> `\frac{a}{b}`)
+  //    without touching matrix/cases row breaks `\\ ` or `\\\n`.
+  out = out.replace(KNOWN_LATEX_DOUBLE_ESCAPE_REGEX, '\\');
+
+  // 3) Repair stray orphaned command stems where the leading backslash + first letter disappeared
+  out = out
+    .replace(/(?<![\\a-zA-Z])rac\s*\{/g, '\\frac{')
+    .replace(/(?<![\\a-zA-Z])qrt\s*(\[|\{)/g, '\\sqrt$1')
+    .replace(/(?<![\\a-zA-Z])ightarrow\b/g, '\\rightarrow')
+    .replace(/(?<![\\a-zA-Z])eftrightarrow\b/g, '\\leftrightarrow')
+    .replace(/(?<![\\a-zA-Z])eftarrow\b/g, '\\leftarrow');
+
+  return out;
+}
+
+/**
+ * Repairs orphaned stems that are only unambiguous inside math mode (like `imes` -> `\times`,
+ * `ext{` -> `\text{`, `heta` -> `\theta`, `ho` -> `\rho`, `dot` -> `\cdot`).
+ */
+function repairMathOnlyCorruptedTokens(expr: string): string {
+  return repairCorruptedLatexCommands(expr)
+    .replace(/(?<![\\a-zA-Z])ext(bf|it|rm|tt|sf)?\s*\{/g, '\\text$1{')
+    .replace(/(?<![\\a-zA-Z])imes(?=\s|\\|\d|\(|[A-Za-z]|$)/g, '\\times')
+    .replace(/(?<![\\a-zA-Z])heta\b/g, '\\theta')
+    .replace(/(?<![\\a-zA-Z])ambda\b/g, '\\lambda')
+    .replace(/(?<![\\a-zA-Z])pprox\b/g, '\\approx')
+    .replace(/(?<![\\a-zA-Z])angle\b/g, '\\angle')
+    .replace(/(?<![\\a-zA-Z])verline\s*\{/g, '\\overline{');
+}
+
+function normalizeMathDelimiters(text: string): string {
+  if (!text) return '';
+  return text
+    // \[ ... \] -> display math $$ ... $$
+    .replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => `\n$$\n${inner.trim()}\n$$\n`)
+    // \( ... \) -> inline math $ ... $
+    .replace(/\\\(([\s\S]+?)\\\)/g, (_m, inner: string) => `$${inner.trim()}$`);
+}
+
+/**
+ * Reads a balanced `{...}` group starting at `startIdx` (pointing at `{`).
+ * Returns the index immediately after the closing `}`, or -1 if unbalanced.
+ */
+function skipBalancedBraces(text: string, startIdx: number): number {
+  if (text[startIdx] !== '{') return -1;
+  let depth = 0;
+  for (let i = startIdx; i < text.length; i += 1) {
+    if (text[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '{') depth += 1;
+    else if (text[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Wraps bare standalone LaTeX fraction/root expressions (like `\frac{AB}{AC} = \frac{BD}{DC}`
+ * or `\sqrt{x^2 + y^2}`) that appear outside `$...$` delimiters so KaTeX renders them cleanly
+ * instead of showing raw LaTeX text.
+ */
+function wrapBareLatexCommands(chunk: string): string {
+  if (!chunk || !/\\(?:frac|dfrac|tfrac|sqrt)\s*(?:\[|\{)/.test(chunk)) {
+    return chunk;
+  }
+
+  // Split around existing $$...$$ and $...$ tokens so we never double-wrap math
+  const parts: Array<{ isMath: boolean; text: string }> = [];
+  const existingMathRegex = /\$\$[\s\S]+?\$\$|\$[^\n$]+?\$/g;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = existingMathRegex.exec(chunk)) !== null) {
+    if (m.index > lastIdx) {
+      parts.push({ isMath: false, text: chunk.slice(lastIdx, m.index) });
+    }
+    parts.push({ isMath: true, text: m[0] });
+    lastIdx = m.index + m[0].length;
+  }
+  if (lastIdx < chunk.length) {
+    parts.push({ isMath: false, text: chunk.slice(lastIdx) });
+  }
+
+  const wrapPlain = (plain: string): string => {
+    let result = '';
+    let i = 0;
+    const cmdRegex = /\\(?:frac|dfrac|tfrac|sqrt)\s*(?:\[|\{)/g;
+    cmdRegex.lastIndex = 0;
+    let cm: RegExpExecArray | null;
+
+    while ((cm = cmdRegex.exec(plain)) !== null) {
+      const start = cm.index;
+      if (start < i) continue;
+
+      let end = start;
+      const token = cm[0];
+      if (/\\sqrt/.test(token)) {
+        let pos = start + token.length - 1;
+        if (plain[pos] === '[') {
+          const closeBracket = plain.indexOf(']', pos + 1);
+          if (closeBracket === -1) continue;
+          pos = closeBracket + 1;
+          while (pos < plain.length && /\s/.test(plain[pos])) pos += 1;
+        }
+        const after = skipBalancedBraces(plain, pos);
+        if (after === -1) continue;
+        end = after;
+      } else {
+        const brace1 = start + token.length - 1;
+        const after1 = skipBalancedBraces(plain, brace1);
+        if (after1 === -1) continue;
+        let pos2 = after1;
+        while (pos2 < plain.length && /\s/.test(plain[pos2])) pos2 += 1;
+        const after2 = skipBalancedBraces(plain, pos2);
+        if (after2 === -1) continue;
+        end = after2;
+      }
+
+      // Optionally include chained `= \frac{...}{...}` or trailing `= simpleExpr`
+      let look = end;
+      while (look < plain.length) {
+        const chainMatch = plain
+          .slice(look)
+          .match(/^\s*(?:=|\\times|\\cdot|\\div|\+|-|\\leq|\\geq|\\approx|\\neq)\s*/);
+        if (!chainMatch) break;
+        const afterOp = look + chainMatch[0].length;
+        const nextCmd = plain
+          .slice(afterOp)
+          .match(/^\\(?:frac|dfrac|tfrac|sqrt)\s*(?:\[|\{)/);
+        if (nextCmd) {
+          let p = afterOp + nextCmd[0].length - 1;
+          if (/\\sqrt/.test(nextCmd[0]) && plain[p] === '[') {
+            const cb = plain.indexOf(']', p + 1);
+            if (cb === -1) break;
+            p = cb + 1;
+            while (p < plain.length && /\s/.test(plain[p])) p += 1;
+          }
+          const a1 = skipBalancedBraces(plain, p);
+          if (a1 === -1) break;
+          if (/\\sqrt/.test(nextCmd[0])) {
+            end = a1;
+            look = a1;
+            continue;
+          }
+          let p2 = a1;
+          while (p2 < plain.length && /\s/.test(plain[p2])) p2 += 1;
+          const a2 = skipBalancedBraces(plain, p2);
+          if (a2 === -1) break;
+          end = a2;
+          look = a2;
+          continue;
+        }
+        const simpleTerm = plain
+          .slice(afterOp)
+          .match(/^(?:[A-Za-z0-9_^{}().]+(?:\\[a-zA-Z]+)?)/);
+        if (simpleTerm && simpleTerm[0]) {
+          end = afterOp + simpleTerm[0].length;
+          look = end;
+          continue;
+        }
+        break;
+      }
+
+      result += plain.slice(i, start);
+      result += `$${plain.slice(start, end).trim()}$`;
+      i = end;
+      cmdRegex.lastIndex = end;
+    }
+
+    result += plain.slice(i);
+    return result;
+  };
+
+  return parts.map((p) => (p.isMath ? p.text : wrapPlain(p.text))).join('');
+}
+
+/**
+ * Closes a genuinely unclosed `$` delimiter on a single line (e.g. `النسبة: $\frac{AB}{AC}` ->
+ * `النسبة: $\frac{AB}{AC}$`) without touching plain currency numbers like `$50`.
+ */
+function repairUnclosedDollarDelimiters(text: string): string {
+  if (!text || !text.includes('$')) return text;
+
+  const lines = text.split('\n');
+  let insideDisplayBlock = false;
+
+  return lines
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed === '$$') {
+        insideDisplayBlock = !insideDisplayBlock;
+        return line;
+      }
+      if (insideDisplayBlock) return line;
+
+      // Ignore lines containing inline $$ ... $$ pairs cleanly
+      const withoutDisplay = line.replace(/\$\$[^$]+?\$\$/g, (m) => ' '.repeat(m.length));
+      // Find standalone single `$` positions (not `$$` and not escaped `\$`)
+      const positions: number[] = [];
+      for (let i = 0; i < withoutDisplay.length; i += 1) {
+        if (withoutDisplay[i] === '$' && withoutDisplay[i - 1] !== '\\') {
+          if (withoutDisplay[i + 1] === '$') {
+            i += 1;
+            continue;
+          }
+          positions.push(i);
+        }
+      }
+      if (positions.length % 2 === 1) {
+        const lastPos = positions[positions.length - 1];
+        const tail = line.slice(lastPos + 1);
+        // Skip plain currency values like `$50` or `$12.50`
+        if (/^\s*\d+(?:[.,]\d+)?(?:\s|[.,؛،)!؟]|$)/.test(tail)) {
+          return line;
+        }
+        // Only auto-close if the remainder clearly looks like math (LaTeX cmd, =, ^, _, or algebraic ops)
+        if (/\\[a-zA-Z]+|[=^_*/]|(?:\d\s*[+\-])|[A-Za-z]\s*[+\-]\s*[A-Za-z0-9]/.test(tail)) {
+          // Close before trailing Arabic text or punctuation if present
+          const mathMatch = tail.match(/^([\s\S]*?)(\s*[\u0600-\u06FF،؛؟!.:]+[\s\S]*)?$/);
+          const mathBody = (mathMatch?.[1] || tail).trimEnd();
+          const afterArabic = mathMatch?.[2] || '';
+          if (mathBody.trim().length > 0) {
+            return `${line.slice(0, lastPos + 1)}${mathBody}$${afterArabic}`;
+          }
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
 function normalizeDiagramTextField(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  return repairCorruptedLatexCommands(raw)
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/\r\n?/g, '\n')
     .split('\n')
@@ -960,16 +1344,21 @@ function tryParseDiagramJson(rawCode: string): VisualDiagramData | null {
   }
 
   const jsonSlice = candidate.slice(firstBrace, lastBrace + 1);
+  const repairedJson = repairJsonLatexEscapes(jsonSlice);
   let parsed: unknown = null;
   try {
-    parsed = JSON.parse(jsonSlice);
+    parsed = JSON.parse(repairedJson);
   } catch {
     try {
       // Remove trailing commas before } or ] as a lenient recovery
-      const noTrailingCommas = jsonSlice.replace(/,\s*([}\]])/g, '$1');
+      const noTrailingCommas = repairedJson.replace(/,\s*([}\]])/g, '$1');
       parsed = JSON.parse(noTrailingCommas);
     } catch {
-      return null;
+      try {
+        parsed = JSON.parse(jsonSlice.replace(/,\s*([}\]])/g, '$1'));
+      } catch {
+        return null;
+      }
     }
   }
 
@@ -1347,7 +1736,7 @@ export function sanitizeDiagramJsonStrictArabic(
  * mathematical operators (`+`, `-`, `\times`, `\div`, `\rightarrow`) are restored cleanly.
  */
 function sanitizeInnerLatexExpression(expr: string): string {
-  let out = (expr || '')
+  let out = repairMathOnlyCorruptedTokens(expr || '')
     // Fullwidth / OCR-variant equals signs -> canonical ASCII `=`
     .replace(/[＝﹦═]/g, '=')
     // Unicode math operators -> clean LaTeX/ASCII operators
@@ -1403,48 +1792,141 @@ function sanitizeInnerLatexExpression(expr: string): string {
 }
 
 /**
- * Sanitizes `$ ... $` and `$$ ... $$` LaTeX expressions across markdown (outside fenced code blocks)
- * so equality signs (`=`) and operators (`+`, `-`, `\times`, `\div`, `\rightarrow`) are always preserved accurately
- * and NEVER corrupted to `-`.
+ * Sanitizes `$ ... $`, `$$ ... $$`, `\[ ... \]`, and `\( ... \)` LaTeX expressions across markdown
+ * (outside fenced code blocks) so corrupted escapes (`\f`->`rac{`, `\\frac`), unclosed `$` delimiters,
+ * equality signs (`=`), and operators (`+`, `-`, `\times`, `\div`, `\rightarrow`) are always clean.
  */
 export function sanitizeLatexEquations(markdown: string): string {
   const text = markdown || '';
-  if (!text || !text.includes('$')) return text;
+  if (!text) return text;
 
   const codeRanges = findCodeFenceRanges(text);
-  const isInsideCodeFence = (idx: number) =>
-    codeRanges.some((r) => idx >= r.start && idx < r.end);
 
-  // Match $$...$$ (multiline) OR $...$ (single-line, non-empty, not starting/ending with space around currency)
+  const sanitizeProseChunk = (rawChunk: string): string => {
+    if (!rawChunk) return rawChunk;
+    // 1) Repair control-char / stripped LaTeX corruptions & normalize \[...\] / \(...\)
+    let prepared = normalizeMathDelimiters(repairCorruptedLatexCommands(rawChunk));
+    // 2) Wrap bare `\frac{...}{...}` / `\sqrt{...}` expressions missing `$` delimiters
+    prepared = wrapBareLatexCommands(prepared);
+    // 3) Repair genuinely unclosed single-line `$` delimiters
+    prepared = repairUnclosedDollarDelimiters(prepared);
+
+    if (!prepared.includes('$')) return prepared;
+
+    // 4) Match $$...$$ (multiline) OR $...$ (single-line) and sanitize inner LaTeX expressions
+    const mathRegex = /\$\$([\s\S]+?)\$\$|\$([^\n$]+?)\$/g;
+    let result = '';
+    let cursor = 0;
+    let m: RegExpExecArray | null;
+
+    while ((m = mathRegex.exec(prepared)) !== null) {
+      result += prepared.slice(cursor, m.index);
+      if (typeof m[1] === 'string') {
+        const inner = sanitizeInnerLatexExpression(m[1]);
+        result += `$$\n${inner}\n$$`;
+      } else if (typeof m[2] === 'string') {
+        const rawInline = m[2];
+        // Skip plain currency numbers like `$50`
+        if (/^\d+(?:[.,]\d+)?\s*$/.test(rawInline.trim())) {
+          result += m[0];
+        } else {
+          const inner = sanitizeInnerLatexExpression(rawInline);
+          result += `$${inner}$`;
+        }
+      } else {
+        result += m[0];
+      }
+      cursor = m.index + m[0].length;
+    }
+
+    result += prepared.slice(cursor);
+    return result;
+  };
+
+  if (codeRanges.length === 0) {
+    return sanitizeProseChunk(text);
+  }
+
+  let output = '';
+  let cursor = 0;
+  for (const range of codeRanges) {
+    if (range.start > cursor) {
+      output += sanitizeProseChunk(text.slice(cursor, range.start));
+    }
+    output += text.slice(range.start, range.end);
+    cursor = range.end;
+  }
+  if (cursor < text.length) {
+    output += sanitizeProseChunk(text.slice(cursor));
+  }
+  return output;
+}
+
+export interface DiagramTextSegment {
+  type: 'text' | 'math';
+  content: string;
+  displayMode?: boolean;
+}
+
+/**
+ * Sanitizes text inside a "مخطط توضيحي ذكي" card so corrupted escapes, raw `\[...\]`/`\(...\)`,
+ * unclosed `$`, and bare `\frac`/`\sqrt` commands are ready for clean KaTeX rendering.
+ */
+export function sanitizeDiagramMathText(text: string): string {
+  if (!text) return '';
+  let prepared = normalizeMathDelimiters(repairCorruptedLatexCommands(text));
+  prepared = wrapBareLatexCommands(prepared);
+  prepared = repairUnclosedDollarDelimiters(prepared);
+  return prepared;
+}
+
+/**
+ * Splits a diagram card string into plain text and math segments (`$...$` / `$$...$$`)
+ * so DiagramMathText can render formulas with KaTeX instead of showing raw `$` strings.
+ */
+export function splitDiagramTextWithMath(text: string): DiagramTextSegment[] {
+  const raw = text || '';
+  if (!raw) return [];
+
+  const prepared = sanitizeDiagramMathText(raw);
+  if (!prepared.includes('$')) {
+    return [{ type: 'text', content: prepared }];
+  }
+
+  const segments: DiagramTextSegment[] = [];
   const mathRegex = /\$\$([\s\S]+?)\$\$|\$([^\n$]+?)\$/g;
-  let result = '';
   let cursor = 0;
   let m: RegExpExecArray | null;
 
-  while ((m = mathRegex.exec(text)) !== null) {
-    if (isInsideCodeFence(m.index)) continue;
-
-    result += text.slice(cursor, m.index);
+  while ((m = mathRegex.exec(prepared)) !== null) {
+    if (m.index > cursor) {
+      segments.push({ type: 'text', content: prepared.slice(cursor, m.index) });
+    }
     if (typeof m[1] === 'string') {
       const inner = sanitizeInnerLatexExpression(m[1]);
-      result += `$$\n${inner}\n$$`;
+      if (inner) {
+        segments.push({ type: 'math', content: inner, displayMode: true });
+      }
     } else if (typeof m[2] === 'string') {
       const rawInline = m[2];
-      // Skip plain currency numbers like `$50`
+      // Preserve plain currency like `$50`
       if (/^\d+(?:[.,]\d+)?\s*$/.test(rawInline.trim())) {
-        result += m[0];
+        segments.push({ type: 'text', content: m[0] });
       } else {
         const inner = sanitizeInnerLatexExpression(rawInline);
-        result += `$${inner}$`;
+        if (inner) {
+          segments.push({ type: 'math', content: inner, displayMode: false });
+        }
       }
-    } else {
-      result += m[0];
     }
     cursor = m.index + m[0].length;
   }
 
-  result += text.slice(cursor);
-  return result;
+  if (cursor < prepared.length) {
+    segments.push({ type: 'text', content: prepared.slice(cursor) });
+  }
+
+  return segments.length > 0 ? segments : [{ type: 'text', content: prepared }];
 }
 
 /**

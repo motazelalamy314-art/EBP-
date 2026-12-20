@@ -11,6 +11,11 @@ import {
   Sparkles,
   CheckCircle2,
   XCircle,
+  Pin,
+  PinOff,
+  Type,
+  EyeOff,
+  KeyRound,
 } from 'lucide-react';
 import type {
   AppState,
@@ -49,6 +54,11 @@ import {
 } from '../utils/aiClient';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { STUDY_PAUSED_EVENT, usePomodoro } from '../context/PomodoroContext';
+import { extractSecretKeyword } from '../utils/secretKeyword';
+import {
+  readCachedLessonVerification,
+  verifySourcesForLessonClient,
+} from '../utils/sourceLessonVerifier';
 
 interface StudyRoomPageProps {
   state: AppState;
@@ -56,6 +66,14 @@ interface StudyRoomPageProps {
   onClearPrefill: () => void;
   onChangeEnglishTrack: (track: EnglishTrack) => void;
   onSaveNote: (note: Omit<SavedNote, 'id' | 'createdAt'>) => void;
+  onAutoSaveSecretKeyword?: (entry: {
+    subjectId: SubjectId;
+    subjectNameAr: string;
+    branchTitle: string;
+    lessonTitle: string;
+    phrase: string;
+    isStrictArabic?: boolean;
+  }) => void;
   onRecordQuizAttempt: (attempt: Omit<QuizAttempt, 'id' | 'createdAt'>) => void;
   studentName?: string;
 }
@@ -66,6 +84,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   onClearPrefill,
   onChangeEnglishTrack,
   onSaveNote,
+  onAutoSaveSecretKeyword,
   onRecordQuizAttempt,
   studentName,
 }) => {
@@ -87,8 +106,15 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [generationStage, setGenerationStage] = useState<
-    'idle' | 'researching' | 'part1' | 'part2'
+    'idle' | 'verifying' | 'researching' | 'part1' | 'part2'
   >('idle');
+  const [lessonVerificationSnapshot, setLessonVerificationSnapshot] = useState<{
+    contextKey: string;
+    verifiedSourceIds: string[];
+    excludedCount: number;
+    excludedTitles: string[];
+    fallbackUsed: boolean;
+  } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [branchWarning, setBranchWarning] = useState<string>('');
   const [lessonWarning, setLessonWarning] = useState<string>('');
@@ -119,6 +145,12 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const [ttsNotice, setTtsNotice] = useState<string>('');
+  const [lessonScale, setLessonScale] = useState<100 | 115 | 130>(100);
+  const [zoomBarPinned, setZoomBarPinned] = useState<boolean>(false);
+  const [zoomBarHidden, setZoomBarHidden] = useState<boolean>(false);
+  const [currentSecretKeyword, setCurrentSecretKeyword] = useState<string>('');
+  const [secretKeywordAutoSaved, setSecretKeywordAutoSaved] = useState<boolean>(false);
+  const [copiedSecretKeyword, setCopiedSecretKeyword] = useState<boolean>(false);
   const { isStudyLocked, notifyBreakStudyBlocked } = usePomodoro();
   const generationSessionRef = useRef<number>(0);
 
@@ -270,10 +302,85 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     });
   }, [activeSources, selectedBranchTitle, activeLessonTarget, isFullBookReviewMode]);
 
+  const verificationContextKey = useMemo(() => {
+    const cleanBranch =
+      selectedBranchTitle && selectedBranchTitle.trim() !== 'الكل'
+        ? selectedBranchTitle.trim()
+        : '';
+    return [
+      selectedSubjectId,
+      cleanBranch,
+      activeLessonTarget.trim(),
+      isSpecificMode ? customTopic.trim() : '',
+    ].join('::');
+  }, [selectedSubjectId, selectedBranchTitle, activeLessonTarget, isSpecificMode, customTopic]);
+
+  const activeVerificationInfo = useMemo(() => {
+    const cleanBranch =
+      selectedBranchTitle && selectedBranchTitle.trim() !== 'الكل'
+        ? selectedBranchTitle.trim()
+        : '';
+    const cleanLesson = activeLessonTarget.trim();
+    if (isFullBookReviewMode || !cleanLesson || scopedActiveSources.length === 0) {
+      return null;
+    }
+    if (
+      lessonVerificationSnapshot &&
+      lessonVerificationSnapshot.contextKey === verificationContextKey
+    ) {
+      const idSet = new Set(lessonVerificationSnapshot.verifiedSourceIds);
+      const cached = readCachedLessonVerification({
+        subject: currentSubjectDisplay,
+        branchTitle: cleanBranch,
+        lessonTitle: cleanLesson,
+        specificPart: isSpecificMode ? customTopic.trim() : '',
+        sources: scopedActiveSources,
+      });
+      return {
+        verifiedSources: cached.hasAllCached
+          ? cached.verifiedSources
+          : scopedActiveSources.filter((s) => idSet.has(s.id)),
+        excludedCount: lessonVerificationSnapshot.excludedCount,
+        excludedTitles: lessonVerificationSnapshot.excludedTitles,
+        fallbackUsed: lessonVerificationSnapshot.fallbackUsed,
+      };
+    }
+    const cached = readCachedLessonVerification({
+      subject: currentSubjectDisplay,
+      branchTitle: cleanBranch,
+      lessonTitle: cleanLesson,
+      specificPart: isSpecificMode ? customTopic.trim() : '',
+      sources: scopedActiveSources,
+    });
+    if (cached.hasAllCached) {
+      return {
+        verifiedSources: cached.verifiedSources,
+        excludedCount: cached.excludedSources.length,
+        excludedTitles: cached.excludedSources.map((e) => e.source.title),
+        fallbackUsed: false,
+      };
+    }
+    return null;
+  }, [
+    isFullBookReviewMode,
+    activeLessonTarget,
+    selectedBranchTitle,
+    scopedActiveSources,
+    lessonVerificationSnapshot,
+    verificationContextKey,
+    currentSubjectDisplay,
+    isSpecificMode,
+    customTopic,
+  ]);
+
+  const previewSources = activeVerificationInfo
+    ? activeVerificationInfo.verifiedSources
+    : scopedActiveSources;
+
   const sourceLookupPreview = useMemo(() => {
     const trimmedQuery = userQuestion.trim();
     if (
-      scopedActiveSources.length === 0 ||
+      previewSources.length === 0 ||
       (!activeLessonTarget &&
         !selectedBranchTitle &&
         !trimmedQuery &&
@@ -290,7 +397,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     const isDetailedMode = selectedMode === 'detailed';
     const hasExactLesson = Boolean(activeLessonTarget && !isFullBookReviewMode);
     return extractRelevantSourceExcerpts({
-      activeSources: scopedActiveSources,
+      activeSources: previewSources,
       lessonTitle: activeLessonTarget,
       branchTitle: selectedBranchTitle === 'الكل' ? '' : selectedBranchTitle,
       userQuery: combinedQuery,
@@ -302,7 +409,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       expandFullLesson: isDetailedMode || hasExactLesson,
     });
   }, [
-    scopedActiveSources,
+    previewSources,
     activeLessonTarget,
     selectedBranchTitle,
     selectedMode,
@@ -389,6 +496,9 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setIsLoading(true);
     setResponseText('');
     setResponseSubject(null);
+    setCurrentSecretKeyword('');
+    setSecretKeywordAutoSaved(false);
+    setCopiedSecretKeyword(false);
     setQuizQuestions([]);
     setUserAnswers({});
     setQuizSubmitted(false);
@@ -416,19 +526,48 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               lessonTitle: targetLessonForRequest,
             });
 
-      // Stage 1: Gemini 3.5 Flash-Lite scans 100% of the exact selected Unit + Lesson's active sources
-      // (all sequential book pages in ascending order + only linked YouTube transcripts)
+      // Stage 0: Verify each candidate source directly with Gemini API (cached per source fingerprint + lesson)
+      // so unrelated review files/pages never leak into the explanation prompt or citations.
+      let verifiedSourcesForGeneration = requestScopedSources;
+      if (
+        targetLessonForRequest &&
+        !isFullBookReviewMode &&
+        requestScopedSources.length > 0
+      ) {
+        setGenerationStage('verifying');
+        const verifyResult = await verifySourcesForLessonClient({
+          subject: currentSubjectDisplay,
+          branchTitle: cleanBranchForRequest || undefined,
+          lessonTitle: targetLessonForRequest,
+          specificPart: isSpecificMode ? specificPartText : undefined,
+          sources: requestScopedSources,
+        });
+        if (generationSessionRef.current !== activeGenId) {
+          return;
+        }
+        verifiedSourcesForGeneration = verifyResult.verifiedSources;
+        setLessonVerificationSnapshot({
+          contextKey: verificationContextKey,
+          verifiedSourceIds: verifyResult.verifiedSources.map((s) => s.id),
+          excludedCount: verifyResult.excludedSources.length,
+          excludedTitles: verifyResult.excludedSources.map((e) => e.source.title),
+          fallbackUsed: verifyResult.fallbackUsed,
+        });
+      }
+
+      // Stage 1: Gemini 3.5 Flash-Lite scans 100% of ONLY the verified matching sources
       // and outputs a complete sequential Table of Contents + Verified Fact Outline.
       let researchBrief = '';
       let outlineSections: string[] = [];
-      if (requestScopedSources.length > 0) {
+      if (verifiedSourcesForGeneration.length > 0) {
         setGenerationStage('researching');
         const researchResult = await researchCurriculumSourcesWithGemini({
           subject: currentSubjectDisplay,
           lessonTitle: targetLessonForRequest || undefined,
           branchTitle: cleanBranchForRequest || undefined,
+          specificPart: isSpecificMode ? specificPartText : undefined,
           queryOrExtractedQuestions: combinedQuery || topicDisplay,
-          activeSources: requestScopedSources,
+          activeSources: verifiedSourcesForGeneration,
           mode: selectedMode,
           exactLessonScoped: Boolean(targetLessonForRequest && !isFullBookReviewMode),
         });
@@ -447,7 +586,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         englishTrack: state.englishTrack,
         isEnglish: currentSubject.id === 'english',
         languageSchoolMode,
-        activeSources: requestScopedSources,
+        activeSources: verifiedSourcesForGeneration,
         branchTitle: cleanBranchForRequest || undefined,
         lessonTitle: activeLessonTarget || undefined,
         specificPart: isSpecificMode ? specificPartText : undefined,
@@ -466,8 +605,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         currentSubject.isStrictArabic
       );
       const detailedDefaultInstruction = isStrictArabic
-        ? `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق من الألف للياء بناءً على كامل نصوص المصادر المرفقة بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات فيديوهات وسط الجمل (اجمع الإشارات المقروءة للمصادر فقط في نهاية الأقسام أو في قسم «## المصادر المستخدمة في الشرح» بأسفل الدرس)، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
-        : `ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات يوتيوب وسط الجمل (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ومخطط Mermaid منظم بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة، وقسم الحالات الشاذة والاستثناءات.`;
+        ? `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي جملة واحدة بس سهلة النطق وحلوة وسريعة الحفظ تختصر جوهر الدرس كله وقاعدته الأساسية (عربي مصري خالص 100% بدون أي كلمات إنجليزية أو حروف لاتينية). وبعدها ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق من الألف للياء بناءً على كامل نصوص المصادر المرفقة بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات فيديوهات وسط الجمل (اجمع الإشارات المقروءة للمصادر فقط في نهاية الأقسام أو في قسم «## المصادر المستخدمة في الشرح» بأسفل الدرس)، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
+        : `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي جملة واحدة فقط سهلة النطق وجذابة وسريعة الحفظ تختصر جوهر الدرس كله وقاعدته الأساسية للمراجعة السريعة. وبعدها ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات يوتيوب وسط الجمل (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ورسم توضيحي دقيق عالي التباين يطابق المثال المشروح حرفياً (إذا كان الدرس أو المثال هندسياً أو رياضياً أو مكانياً مثل مثلث أو منصف زاوية أو توازي أو دائرة فارسمه بصيغة \`\`\`svg بوضوح وتباين عالٍ على خلفية \`#0b1528\` مع خطوط مشرقة \`#38bdf8\` و\`#34d399\` و\`#fbbf24\` وكتابة نفس أسماء الرؤوس وأطوال الأضلاع والقياسات من المثال بدلاً من صناديق مخطط انسيابي رأسية داكنة؛ أما للمقارنات أو التسلسل المفاهيمي فاستخدم بطاقات \`\`\`diagram واضحة)، وقسم الحالات الشاذة والاستثناءات.`;
       const promptParts = [
         `المادة: ${currentSubjectDisplay}`,
         cleanBranchForRequest ? `الوحدة / الفرع: ${cleanBranchForRequest}` : '',
@@ -489,7 +628,24 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
       ].filter(Boolean);
 
-      // Stage 2: OpenRouter generates the final pedagogical output grounded in Gemini's verified outline,
+      const verifiedLookupForImages =
+        verifiedSourcesForGeneration.length > 0
+          ? extractRelevantSourceExcerpts({
+              activeSources: verifiedSourcesForGeneration,
+              lessonTitle: targetLessonForRequest || undefined,
+              branchTitle: cleanBranchForRequest || undefined,
+              userQuery: combinedQuery || undefined,
+              maxTotalChars:
+                isDetailedMode || Boolean(targetLessonForRequest && !isFullBookReviewMode)
+                  ? Math.max(DEFAULT_STUDY_SOURCE_MAX_CHARS, DETAILED_LESSON_MIN_SOURCE_CHARS)
+                  : DEFAULT_STUDY_SOURCE_MAX_CHARS,
+              isFullBookReview: isFullBookReviewMode,
+              expandFullLesson:
+                isDetailedMode || Boolean(targetLessonForRequest && !isFullBookReviewMode),
+            })
+          : null;
+
+      // Stage 2: OpenRouter generates the final pedagogical output grounded in ONLY verified sources & outline,
       // automatically triggering Part 2 continuation seamlessly whenever >= 4 sections or uncovered topics remain.
       setGenerationStage('part1');
       const result = await generateStudyContent({
@@ -499,11 +655,11 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         userPrompt: promptParts.join('\n'),
         subjectId: currentSubject.id,
         subjectNameAr: currentSubjectDisplay,
-        activeSources: requestScopedSources,
+        activeSources: verifiedSourcesForGeneration,
         branchTitle: cleanBranchForRequest || undefined,
         lessonTitle: activeLessonTarget || undefined,
         userQuery: combinedQuery || undefined,
-        attachedImages: sourceLookupPreview?.matchedImages,
+        attachedImages: verifiedLookupForImages?.matchedImages,
         researchBrief: researchBrief || undefined,
         outlineSections,
         onProgressStage: (stage) => {
@@ -528,6 +684,25 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       } else {
         setResponseSubject({ id: selectedSubjectId, nameAr: currentSubjectDisplay });
         setResponseText(result.text);
+        if (isDetailedMode) {
+          const extracted = extractSecretKeyword(result.text, {
+            strictArabic: isStrictArabic,
+          });
+          if (extracted) {
+            setCurrentSecretKeyword(extracted);
+            if (onAutoSaveSecretKeyword) {
+              onAutoSaveSecretKeyword({
+                subjectId: selectedSubjectId,
+                subjectNameAr: currentSubjectDisplay,
+                branchTitle: cleanBranchForRequest || 'عام',
+                lessonTitle: topicDisplay,
+                phrase: extracted,
+                isStrictArabic,
+              });
+              setSecretKeywordAutoSaved(true);
+            }
+          }
+        }
       }
     } catch (err) {
       if (generationSessionRef.current === activeGenId) {
@@ -948,27 +1123,30 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         </div>
 
         {/* Live Smart Source Lookup Status */}
-        {sourceLookupPreview && (
+        {(sourceLookupPreview || (activeVerificationInfo && activeVerificationInfo.excludedCount > 0)) && (
           <div className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
             <span
               className={
-                sourceLookupPreview.matchedCount > 0
+                sourceLookupPreview && sourceLookupPreview.matchedCount > 0
                   ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                  : 'text-slate-500 dark:text-slate-400'
+                  : 'text-amber-600 dark:text-amber-400 font-semibold'
               }
             >
-              {sourceLookupPreview.excerptsText.includes(FULL_BOOK_SAMPLING_NOTE) &&
-              sourceLookupPreview.matchedCount > 0
-                ? `البحث الذكي في المصادر: تم تجهيز تغطية متوازنة لجميع فصول الكتاب (${sourceLookupPreview.matchedCount} صفحات/مقتطفات ممثلة حتى 35,000 حرف)`
-                : sourceLookupPreview.matchedCount > 0
-                  ? `البحث الذكي في المصادر: تم استخراج ${sourceLookupPreview.matchedCount} صفحات/مقتطفات ذات صلة بـ "${
+              {!sourceLookupPreview || sourceLookupPreview.matchedCount === 0
+                ? `تم استبعاد ${activeVerificationInfo?.excludedCount || 0} مصدر غير مطابق لدرس "${
+                    activeLessonTarget || selectedBranchTitle || userQuestion.trim()
+                  }" — الشرح يركز على الدرس المحدد فقط`
+                : sourceLookupPreview.excerptsText.includes(FULL_BOOK_SAMPLING_NOTE)
+                  ? `البحث الذكي في المصادر: تم تجهيز تغطية متوازنة لجميع فصول الكتاب (${sourceLookupPreview.matchedCount} صفحات/مقتطفات)`
+                  : `مصادر موثّقة ومطابقة: تم استخراج ${sourceLookupPreview.matchedCount} صفحات/مقتطفات من "${
                       activeLessonTarget || selectedBranchTitle || userQuestion.trim()
-                    }"`
-                  : `لم يُعثر على تطابق مباشر لـ "${
-                      activeLessonTarget || selectedBranchTitle || userQuestion.trim()
-                    }" — تم تجهيز مقتطفات ممثلة من جميع فصول المصادر المفعّلة`}
+                    }"${
+                      activeVerificationInfo && activeVerificationInfo.excludedCount > 0
+                        ? ` (تم استبعاد ${activeVerificationInfo.excludedCount} مصدر غير مرتبط)`
+                        : ''
+                    }`}
             </span>
-            {sourceLookupPreview.matchedSources.length > 0 && (
+            {sourceLookupPreview && sourceLookupPreview.matchedSources.length > 0 && (
               <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                 {sourceLookupPreview.matchedSources
                   .map((m) =>
@@ -1061,11 +1239,13 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   <span>
                     {selectedMode === 'question_bank'
                       ? 'جاري تجهيز بنك الـ 100 سؤال...'
-                      : generationStage === 'researching'
-                        ? 'جاري فحص كامل صفحات الدرس والمصادر...'
-                        : generationStage === 'part2'
-                          ? 'جاري استكمال باقي محاور الدرس...'
-                          : 'جاري تحضير الشرح...'}
+                      : generationStage === 'verifying'
+                        ? 'جاري التحقق من مطابقة المصادر للدرس...'
+                        : generationStage === 'researching'
+                          ? 'جاري فحص كامل صفحات الدرس الموثّقة...'
+                          : generationStage === 'part2'
+                            ? 'جاري استكمال باقي محاور الدرس...'
+                            : 'جاري تحضير الشرح...'}
                   </span>
                 </>
               ) : (
@@ -1098,7 +1278,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       {(responseText || quizQuestions.length > 0) && (
         <section
           aria-label="نتيجة المذاكرة"
-          className="interactive-card p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5"
+          data-reading-surface="true"
+          className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5"
         >
           {/* Output Action Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
@@ -1178,8 +1359,91 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 {savedNotice ? <Check className="w-4 h-4" /> : <BookmarkPlus className="w-4 h-4" />}
                 <span>{savedNotice ? 'تم الحفظ في المكتبة' : 'حفظ في المكتبة'}</span>
               </button>
+
+              {zoomBarHidden && (
+                <button
+                  type="button"
+                  data-testid="zoom-bar-show"
+                  onClick={() => setZoomBarHidden(false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-indigo-500/50 transition-colors whitespace-nowrap"
+                >
+                  <Type className="w-3.5 h-3.5 shrink-0" />
+                  <span>حجم القراءة ({lessonScale}%)</span>
+                </button>
+              )}
             </div>
           </div>
+
+          {/* Deliberate Lesson Reading Scale Toolbar (Zero Hover Zoom) */}
+          {!zoomBarHidden && (
+            <div
+              role="toolbar"
+              aria-label="شريط التحكم في حجم خط الدرس"
+              data-testid="lesson-zoom-toolbar"
+              className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-50/95 dark:bg-slate-950/95 border border-slate-200 dark:border-slate-800 backdrop-blur-sm transition-colors ${
+                zoomBarPinned ? 'sticky top-16 z-20 shadow-md border-indigo-500/40' : ''
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <Type className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                <span className="font-semibold whitespace-nowrap">حجم القراءة</span>
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  {([100, 115, 130] as const).map((scale) => {
+                    const active = lessonScale === scale;
+                    return (
+                      <button
+                        key={scale}
+                        type="button"
+                        aria-pressed={active}
+                        data-testid={`lesson-scale-${scale}`}
+                        onClick={() => setLessonScale(scale)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-semibold transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {scale}%
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="zoom-bar-pin"
+                  aria-pressed={zoomBarPinned}
+                  onClick={() => setZoomBarPinned((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                    zoomBarPinned
+                      ? 'bg-indigo-600/15 border-indigo-500/50 text-indigo-700 dark:text-indigo-300'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-500/40'
+                  }`}
+                >
+                  {zoomBarPinned ? (
+                    <PinOff className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Pin className="w-3 h-3 shrink-0" />
+                  )}
+                  <span>{zoomBarPinned ? 'إلغاء التثبيت' : 'تثبيت الشريط'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="zoom-bar-hide"
+                  onClick={() => {
+                    setZoomBarPinned(false);
+                    setZoomBarHidden(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-600 transition-colors whitespace-nowrap"
+                >
+                  <EyeOff className="w-3 h-3 shrink-0" />
+                  <span>إخفاء</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {ttsNotice && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-600 dark:text-amber-400">
@@ -1189,13 +1453,73 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
           {/* Mode 2: Spoken Script strictly rendered as clean narrative paragraphs */}
           {selectedMode === 'script' && (
-            <div className="space-y-4 text-base leading-8 text-slate-800 dark:text-slate-200">
+            <div
+              data-lesson-scale={lessonScale}
+              className="space-y-4 text-base leading-8 text-slate-800 dark:text-slate-200"
+            >
               {responseText
                 .split(/\n\s*\n/)
                 .filter((p) => p.trim())
                 .map((paragraph, idx) => (
                   <p key={idx}>{paragraph.trim()}</p>
                 ))}
+            </div>
+          )}
+
+          {/* Highlighted "كلمة السر" Card for "بالتفصيل" Mode */}
+          {selectedMode === 'detailed' && currentSecretKeyword && (
+            <div
+              data-testid="secret-keyword-card"
+              dir="rtl"
+              className="p-4 sm:p-5 rounded-2xl bg-amber-500/10 border border-amber-500/40 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+                  <span className="w-8 h-8 rounded-xl bg-amber-500/20 flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4" />
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold">كلمة السر</span>
+                    {secretKeywordAutoSaved && (
+                      <span
+                        data-testid="secret-keyword-autosaved-badge"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+                      >
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>اتحفظت تلقائياً في مكتبة الملخصات</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(currentSecretKeyword);
+                      setCopiedSecretKeyword(true);
+                      window.setTimeout(() => setCopiedSecretKeyword(false), 2000);
+                    } catch {
+                      // Ignore clipboard errors gracefully
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-amber-500/30 text-slate-800 dark:text-slate-100 hover:border-amber-500/60 transition-colors whitespace-nowrap"
+                >
+                  {copiedSecretKeyword ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedSecretKeyword ? 'تم النسخ' : 'نسخ كلمة السر'}</span>
+                </button>
+              </div>
+
+              <p
+                data-lesson-scale={lessonScale}
+                className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-relaxed"
+              >
+                {currentSecretKeyword}
+              </p>
             </div>
           )}
 
@@ -1206,6 +1530,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               sources={state.sources}
               subjectId={responseSubject?.id ?? selectedSubjectId}
               subjectNameAr={responseSubject?.nameAr ?? currentSubjectDisplay}
+              fontScale={lessonScale}
             />
           )}
 
@@ -1265,6 +1590,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   sources={state.sources}
                   subjectId={responseSubject?.id ?? selectedSubjectId}
                   subjectNameAr={responseSubject?.nameAr ?? currentSubjectDisplay}
+                  fontScale={lessonScale}
                 />
               ) : (
                 <div className="space-y-4">

@@ -146,6 +146,59 @@ body.bg-slate-950,
   unicode-bidi: isolate;
 }
 
+.katex .katex-html,
+.katex .mfrac,
+.katex .sqrt {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.diagram-math-inline {
+  display: inline-block;
+  direction: ltr;
+  unicode-bidi: isolate;
+  vertical-align: middle;
+  margin: 0 0.2em;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  color: inherit;
+}
+
+.diagram-math-block {
+  display: block;
+  direction: ltr;
+  unicode-bidi: isolate;
+  margin: 0.45rem auto;
+  padding: 0.4rem 0.65rem;
+  border-radius: 0.5rem;
+  background-color: rgba(15, 23, 42, 0.58);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+  max-width: 100%;
+}
+
+[data-visual-diagram="true"] .katex,
+[data-testid="fallback-diagram-card"] .katex,
+.diagram-math-inline .katex,
+.diagram-math-block .katex {
+  color: #f8fafc;
+  font-size: 1.03em;
+}
+
+[data-visual-diagram="true"] .katex .frac-line,
+[data-testid="fallback-diagram-card"] .katex .frac-line {
+  border-bottom-color: #e0f2fe;
+}
+
+#study-sheet-preview [data-visual-diagram="true"] .katex,
+#study-sheet-preview .diagram-math-inline .katex,
+#study-sheet-preview .diagram-math-block .katex {
+  color: #0f172a !important;
+}
+
 .flashcard-math-content .katex {
   font-size: 1.05em;
   vertical-align: baseline;
@@ -157,6 +210,96 @@ body.bg-slate-950,
   width: fit-content;
   max-width: 100%;
   border-radius: 0.75rem;
+}
+
+/* Stable, zero-hover-shift reading surface for long generated lessons */
+[data-reading-surface="true"] {
+  transform: none !important;
+  will-change: auto !important;
+}
+
+[data-reading-surface="true"]:hover,
+[data-reading-surface="true"][data-card-hovered="true"] {
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+[data-reading-surface="true"]::before,
+[data-reading-surface="true"]::after {
+  display: none !important;
+  opacity: 0 !important;
+}
+
+[data-lesson-scale] {
+  transition: font-size 160ms ease;
+}
+
+[data-lesson-scale] :is(p, li, blockquote, th, td, h1, h2, h3, h4) {
+  line-height: 1.75;
+}
+
+[data-lesson-scale="115"] :is(p, li, blockquote) {
+  font-size: 1.15rem;
+}
+
+[data-lesson-scale="130"] :is(p, li, blockquote) {
+  font-size: 1.3rem;
+}
+
+[data-lesson-scale="115"] :is(th, td) {
+  font-size: 1.01rem;
+}
+
+[data-lesson-scale="130"] :is(th, td) {
+  font-size: 1.14rem;
+}
+
+[data-lesson-scale="115"] h1 {
+  font-size: 1.72rem;
+}
+
+[data-lesson-scale="130"] h1 {
+  font-size: 1.95rem;
+}
+
+[data-lesson-scale="115"] h2 {
+  font-size: 1.44rem;
+}
+
+[data-lesson-scale="130"] h2 {
+  font-size: 1.62rem;
+}
+
+[data-lesson-scale="115"] h3 {
+  font-size: 1.24rem;
+}
+
+[data-lesson-scale="130"] h3 {
+  font-size: 1.4rem;
+}
+
+[data-lesson-scale="115"] .katex {
+  font-size: 1.16em;
+}
+
+[data-lesson-scale="130"] .katex {
+  font-size: 1.3em;
+}
+
+[data-lesson-scale] .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Modal lightbox content scaling */
+.lightbox-content-stage[data-modal-zoom] :is(th, td) {
+  font-size: 0.95em;
+}
+
+.lightbox-content-stage[data-modal-zoom] .katex {
+  font-size: 1.2em;
 }
 
 /* Custom sleek scrollbar */

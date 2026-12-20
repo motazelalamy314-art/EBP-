@@ -336,3 +336,143 @@ test('Gemini research and OpenRouter chat enforce proper equation equals signs (
   assert.ok(sentSystemPrompt.includes('$t_F = (1.8 \\times t_C) + 32$'));
 });
 
+test('verifySourcesForLessonWithGemini verifies matching Angle Bisectors pages, excludes unrelated review source, and falls back gracefully without API key', async () => {
+  const { verifySourcesForLessonWithGemini } = await import('./researchSources.ts');
+
+  const noKeyRes = await verifySourcesForLessonWithGemini({
+    geminiApiKey: '',
+    input: {
+      subject: 'Mathematics',
+      branchTitle: 'Geometry',
+      lessonTitle: 'Angle Bisectors',
+      sources: [
+        { id: 's1', title: 'Book', type: 'pdf', content: 'Angle bisector theorem' },
+      ],
+    },
+  });
+  assert.equal(noKeyRes.ok, true);
+  assert.equal(noKeyRes.fallbackUsed, true);
+  assert.equal(noKeyRes.reason, 'missing_api_key');
+
+  const verifiedRes = await verifySourcesForLessonWithGemini({
+    geminiApiKey: 'test-gemini-key',
+    input: {
+      subject: 'Mathematics',
+      branchTitle: 'Geometry',
+      lessonTitle: 'Angle Bisectors',
+      sources: [
+        {
+          id: 'geo-book',
+          title: 'Geometry Book',
+          type: 'pdf',
+          content: '--- [صفحة 10] ---\nComplex numbers\n--- [صفحة 52] ---\nInterior angle bisector theorem',
+        },
+        {
+          id: 'algebra-review',
+          title: 'Algebra Review',
+          type: 'pdf',
+          content: 'Complex and imaginary numbers, quadratic discriminants, trig conversions.',
+        },
+      ],
+    },
+    generateFn: async ({ userPrompt }) => {
+      assert.ok(userPrompt.includes('Angle Bisectors'));
+      if (userPrompt.includes('Geometry Book')) {
+        return JSON.stringify({
+          containsLesson: true,
+          confidence: 0.96,
+          matchedPages: [52],
+          relevantExcerpt: 'Interior angle bisector theorem',
+          reason: 'يحتوي على شرح منصف الزاوية في صفحة 52.',
+        });
+      }
+      return JSON.stringify({
+        containsLesson: false,
+        confidence: 0.98,
+        matchedPages: [10],
+        relevantExcerpt: 'should be stripped',
+        reason: 'يغطي الأعداد المركبة وحساب المثلثات وليس منصف الزاوية.',
+      });
+    },
+  });
+
+  assert.equal(verifiedRes.ok, true);
+  assert.equal(verifiedRes.fallbackUsed, false);
+  assert.equal(verifiedRes.results.length, 2);
+
+  const geo = verifiedRes.results.find((r) => r.sourceId === 'geo-book');
+  const alg = verifiedRes.results.find((r) => r.sourceId === 'algebra-review');
+  assert.ok(geo);
+  assert.equal(geo!.containsLesson, true);
+  assert.deepEqual(geo!.matchedPages, [52]);
+  assert.ok(alg);
+  assert.equal(alg!.containsLesson, false);
+  // Server must strip matchedPages and relevantExcerpt when containsLesson is false
+  assert.deepEqual(alg!.matchedPages, []);
+  assert.equal(alg!.relevantExcerpt, '');
+});
+
+test('POST /api/ai/verify-sources-lesson endpoint returns verified per-source results and rejects non-POST with 405', async () => {
+  const app = await createApp({
+    includeFrontend: false,
+    geminiApiKey: 'mock-gem-key',
+    openRouterApiKey: '',
+    verifySourcesGenerateFn: async ({ userPrompt }) => {
+      if (userPrompt.includes('Angle Bisector Notes')) {
+        return '```json\n{"containsLesson": true, "confidence": 0.94, "matchedPages": [7], "relevantExcerpt": "AB/AC = BD/DC", "reason": "مطابق لدرس منصف الزاوية."}\n```';
+      }
+      return '{"containsLesson": false, "confidence": 0.99, "matchedPages": [], "relevantExcerpt": "", "reason": "درس مختلف (أعداد مركبة)."}';
+    },
+  });
+
+  const server = app.listen(0);
+  const { port } = server.address() as AddressInfo;
+
+  try {
+    const getResp = await fetch(`http://127.0.0.1:${port}/api/ai/verify-sources-lesson`);
+    assert.equal(getResp.status, 405);
+
+    const postResp = await fetch(`http://127.0.0.1:${port}/api/ai/verify-sources-lesson`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: 'Mathematics',
+        branchTitle: 'Geometry',
+        lessonTitle: 'Angle Bisectors',
+        sources: [
+          {
+            id: 'notes-1',
+            title: 'Angle Bisector Notes',
+            type: 'note',
+            content: '--- [صفحة 7] ---\nAB/AC = BD/DC',
+          },
+          {
+            id: 'notes-2',
+            title: 'Complex Numbers Sheet',
+            type: 'note',
+            content: 'i^2 = -1',
+          },
+        ],
+      }),
+    });
+
+    assert.equal(postResp.status, 200);
+    const json = (await postResp.json()) as {
+      ok: boolean;
+      fallbackUsed: boolean;
+      results: Array<{ sourceId: string; containsLesson: boolean; matchedPages: number[] }>;
+    };
+    assert.equal(json.ok, true);
+    assert.equal(json.fallbackUsed, false);
+    assert.equal(json.results.length, 2);
+    assert.equal(json.results[0].sourceId, 'notes-1');
+    assert.equal(json.results[0].containsLesson, true);
+    assert.deepEqual(json.results[0].matchedPages, [7]);
+    assert.equal(json.results[1].sourceId, 'notes-2');
+    assert.equal(json.results[1].containsLesson, false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+

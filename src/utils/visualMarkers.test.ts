@@ -310,5 +310,105 @@ test('cleanLeakedInlineSourceTags removes raw OCR tags and stray YouTube IDs mid
   assert.ok(cleaned.includes('فيديو الشرح - دقيقة 02:15'));
 });
 
+test('repairJsonLatexEscapes and parseDiagramBlock preserve single- and double-escaped LaTeX inside diagram JSON without turning \\frac into form-feed rac', async () => {
+  const { parseDiagramBlock, repairJsonLatexEscapes } = await import('./visualMarkers.ts');
+
+  const rawDiagramJson = `{
+    "title": "منصف الزاوية الداخلية",
+    "type": "hierarchy",
+    "nodes": [
+      {"id": "1", "parentId": null, "title": "القانون الأساسي", "subtitle": "السطر الأول\\n$\\frac{AB}{AC} = \\frac{BD}{DC}$"},
+      {"id": "2", "parentId": "1", "title": "الجذر والتطبيق", "subtitle": "الضلع: $\\sqrt{x^2 + y^2} \\times \\theta$ و $P = \\rho g h$"}
+    ]
+  }`;
+
+  const repaired = repairJsonLatexEscapes(rawDiagramJson);
+  assert.ok(repaired.includes('\\\\frac{AB}{AC}'));
+  assert.ok(repaired.includes('\\\\sqrt{x^2 + y^2}'));
+  assert.ok(repaired.includes('\\\\times'));
+  assert.ok(repaired.includes('\\\\theta'));
+  assert.ok(repaired.includes('\\\\rho'));
+
+  const parsed = parseDiagramBlock(rawDiagramJson);
+  assert.ok(parsed);
+  assert.equal(parsed!.nodes.length, 2);
+  assert.ok(parsed!.nodes[0].subtitle!.includes('\\frac{AB}{AC} = \\frac{BD}{DC}'));
+  assert.ok(parsed!.nodes[0].subtitle!.includes('\n'));
+  assert.equal(parsed!.nodes[0].subtitle!.includes('\u000c'), false);
+  assert.ok(parsed!.nodes[1].subtitle!.includes('\\sqrt{x^2 + y^2} \\times \\theta'));
+  assert.ok(parsed!.nodes[1].subtitle!.includes('\\rho g h'));
+
+  // Already double-escaped JSON must NOT quadruple-escape backslashes
+  const doubleEscapedJson = '{"title":"T","type":"hierarchy","nodes":[{"id":"1","parentId":null,"title":"R","subtitle":"$\\\\frac{a}{b}$"}]}';
+  const parsedDouble = parseDiagramBlock(doubleEscapedJson);
+  assert.ok(parsedDouble);
+  assert.equal(parsedDouble!.nodes[0].subtitle, '$\\frac{a}{b}$');
+});
+
+test('repairCorruptedLatexCommands and sanitizeLatexEquations recover form-feed, rac{, qrt{, \\\\frac, \\(\\)/\\[\\], and unclosed $', async () => {
+  const { repairCorruptedLatexCommands, sanitizeLatexEquations } = await import('./visualMarkers.ts');
+
+  const corrupted = [
+    'نسبة: \u000crac{AB}{AC} = rac{BD}{DC}',
+    'جذر: qrt{x^2 + 1} و \\\\frac{1}{2} و \u0009imes \u0008eta \u000dho',
+    'أقواس قياسية: \\(x = 5\\) ومعادلة منفصلة: \\[y = \\frac{a}{b}\\]',
+    'دولار غير مغلق: الناتج النهائي $\\frac{3}{4}',
+    'سعر الكتاب $50 فقط.',
+  ].join('\n');
+
+  const repairedTokens = repairCorruptedLatexCommands('نسبة \u000crac{a}{b} و rac{c}{d} و qrt{9}');
+  assert.equal(repairedTokens, 'نسبة \\frac{a}{b} و \\frac{c}{d} و \\sqrt{9}');
+
+  const sanitized = sanitizeLatexEquations(corrupted);
+  assert.ok(sanitized.includes('$\\frac{AB}{AC} = \\frac{BD}{DC}$'));
+  assert.ok(sanitized.includes('$\\sqrt{x^2 + 1}$'));
+  assert.ok(sanitized.includes('$\\frac{1}{2}$'));
+  assert.ok(sanitized.includes('\\times'));
+  assert.ok(sanitized.includes('\\beta'));
+  assert.ok(sanitized.includes('\\rho'));
+  assert.ok(sanitized.includes('$x = 5$'));
+  assert.ok(sanitized.includes('$$\ny = \\frac{a}{b}\n$$'));
+  assert.ok(sanitized.includes('$\\frac{3}{4}$'));
+  assert.ok(sanitized.includes('$50 فقط.'));
+  assert.equal(sanitized.includes('\u000c'), false);
+});
+
+test('splitDiagramTextWithMath renders clean KaTeX HTML for smart diagram formulas without raw $ or rac leaks', async () => {
+  const { splitDiagramTextWithMath } = await import('./visualMarkers.ts');
+  const katexMod = await import('katex');
+  const katex = katexMod.default;
+
+  const segs = splitDiagramTextWithMath('النسبة هي $\u000crac{AB}{AC} = rac{BD}{DC}$ فقط والسعر $50');
+  const mathSeg = segs.find((s) => s.type === 'math');
+  assert.ok(mathSeg);
+  assert.equal(mathSeg!.content, '\\frac{AB}{AC} = \\frac{BD}{DC}');
+  assert.equal(mathSeg!.displayMode, false);
+
+  const html = katex.renderToString(mathSeg!.content, {
+    displayMode: false,
+    throwOnError: false,
+    strict: 'ignore',
+    trust: false,
+  });
+  assert.ok(html.includes('class="katex"'));
+  assert.ok(html.includes('frac-line'));
+  assert.equal(html.includes('$'), false);
+  assert.equal(html.includes('katex-error'), false);
+
+  // Plain currency stays plain text
+  assert.ok(segs.some((s) => s.type === 'text' && s.content.includes('$50')));
+});
+
+test('buildFallbackDiagramSummary preserves LaTeX braces inside math formulas', async () => {
+  const { buildFallbackDiagramSummary } = await import('./geometryDiagram.ts');
+  const summary = buildFallbackDiagramSummary(
+    'A["Rule: $\\frac{AB}{AC} = \\frac{BD}{DC}$"] --> B["Check: $\\sqrt{16} = 4$"]',
+    false
+  );
+  assert.ok(summary.points.some((p) => p.includes('\\frac{AB}{AC} = \\frac{BD}{DC}')));
+  assert.ok(summary.points.some((p) => p.includes('\\sqrt{16} = 4')));
+});
+
+
 
 

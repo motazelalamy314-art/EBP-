@@ -73,6 +73,13 @@ import {
   saveThemeConfigToStorage,
   type ThemeConfig,
 } from './utils/themeManager';
+import {
+  getSecretKeywordStorageKey,
+  loadSecretKeywordEntries,
+  saveSecretKeywordEntries,
+  upsertSecretKeywordEntry,
+  type SecretKeywordEntry,
+} from './utils/secretKeyword';
 
 function loadPersistedState(storageKey: string): AppState {
   if (typeof window === 'undefined') {
@@ -171,6 +178,40 @@ interface AppShellProps {
 function AppShell({ state, setState, storageKey, onLogPomodoroMinutes }: AppShellProps) {
   const auth = useAuth();
   const pomodoro = usePomodoro();
+  const secretKeywordStorageKey = getSecretKeywordStorageKey(storageKey);
+  const [secretKeywords, setSecretKeywords] = useState<SecretKeywordEntry[]>(() =>
+    loadSecretKeywordEntries(secretKeywordStorageKey)
+  );
+  useEffect(() => {
+    setSecretKeywords(loadSecretKeywordEntries(secretKeywordStorageKey));
+  }, [secretKeywordStorageKey]);
+  const handleAutoSaveSecretKeyword = useCallback(
+    (entry: {
+      subjectId: SubjectId;
+      subjectNameAr: string;
+      branchTitle: string;
+      lessonTitle: string;
+      phrase: string;
+      isStrictArabic?: boolean;
+    }) => {
+      setSecretKeywords((prev) => {
+        const { nextEntries } = upsertSecretKeywordEntry(prev, entry);
+        saveSecretKeywordEntries(secretKeywordStorageKey, nextEntries);
+        return nextEntries;
+      });
+    },
+    [secretKeywordStorageKey]
+  );
+  const handleDeleteSecretKeyword = useCallback(
+    (entryId: string) => {
+      setSecretKeywords((prev) => {
+        const nextEntries = prev.filter((item) => item.id !== entryId);
+        saveSecretKeywordEntries(secretKeywordStorageKey, nextEntries);
+        return nextEntries;
+      });
+    },
+    [secretKeywordStorageKey]
+  );
   const [activePage, setActivePage] = useState<PageId>(() => {
     if (typeof window !== 'undefined') {
       const path = window.location.pathname.toLowerCase();
@@ -1017,6 +1058,7 @@ function AppShell({ state, setState, storageKey, onLogPomodoroMinutes }: AppShel
               onClearPrefill={handleClearPrefill}
               onChangeEnglishTrack={handleChangeEnglishTrack}
               onSaveNote={handleSaveNote}
+              onAutoSaveSecretKeyword={handleAutoSaveSecretKeyword}
               onRecordQuizAttempt={handleRecordQuizAttempt}
               studentName={auth.personalizedStudentName}
             />
@@ -1079,6 +1121,8 @@ function AppShell({ state, setState, storageKey, onLogPomodoroMinutes }: AppShel
           {activePage === 'notes' && (
             <NotesLibraryPage
               state={state}
+              secretKeywords={secretKeywords}
+              onDeleteSecretKeyword={handleDeleteSecretKeyword}
               onDeleteNote={handleDeleteNote}
               onExportNote={(noteId) => {
                 setExportPrefillNoteId(noteId);

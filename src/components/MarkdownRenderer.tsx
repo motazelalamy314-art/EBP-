@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
+import katex from 'katex';
 import { toPng } from 'html-to-image';
 import {
   BookOpen,
@@ -36,6 +37,7 @@ import {
   prepareStrictEnglishMermaidCode,
   sanitizeLatexEquations,
   sanitizeSvgMarkup,
+  splitDiagramTextWithMath,
   splitMarkdownWithVisualMarkers,
   stripWebImageDirectives,
   type SourcePageCitation,
@@ -51,6 +53,14 @@ import {
   isStrictArabicSubject,
 } from '../utils/studyLogic';
 import { summarizeSourcePageContent } from '../utils/aiClient';
+import {
+  buildFallbackDiagramSummary,
+  buildGeometryFigureFromContext,
+  enhanceSvgContrastForDarkUi,
+  ensureExplicitSvgPixelSize,
+  shouldUpgradeDiagramToGeometryFigure,
+  type GeometryFigureResult,
+} from '../utils/geometryDiagram';
 
 interface MarkdownRendererProps {
   content: string;
@@ -58,6 +68,7 @@ interface MarkdownRendererProps {
   sources?: SourceItem[];
   subjectId?: SubjectId | 'general';
   subjectNameAr?: string;
+  fontScale?: 100 | 115 | 130;
 }
 
 const SVG_ATTR_TO_REACT_PROP: Record<string, string> = {
@@ -192,7 +203,8 @@ async function svgMarkupToPngDataUrl(
   const scale = 2;
   const exportWidth = Math.max(480, Math.min(2800, Math.round(width * scale)));
   const exportHeight = Math.max(260, Math.min(2200, Math.round(height * scale)));
-  const dataUri = `data:image/svg+xml;base64,${utf8ToBase64(svgString)}`;
+  const sizedSvg = ensureExplicitSvgPixelSize(svgString, width, height);
+  const dataUri = `data:image/svg+xml;base64,${utf8ToBase64(sizedSvg)}`;
 
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
@@ -209,7 +221,7 @@ async function svgMarkupToPngDataUrl(
     throw new Error('تعذر تهيئة Canvas لتحميل الصورة.');
   }
 
-  ctx.fillStyle = '#0f172a';
+  ctx.fillStyle = '#0b1528';
   ctx.fillRect(0, 0, exportWidth, exportHeight);
   ctx.drawImage(img, 0, 0, exportWidth, exportHeight);
 
@@ -226,6 +238,8 @@ const ImageLightboxModal: React.FC<{
   isDarkStage?: boolean;
   sanitizedSvg?: string;
   visualDiagramData?: VisualDiagramData | null;
+  strictArabic?: boolean;
+  customContent?: React.ReactNode;
   onDownloadPng?: () => void;
   onClose: () => void;
 }> = ({
@@ -235,6 +249,8 @@ const ImageLightboxModal: React.FC<{
   isDarkStage = false,
   sanitizedSvg,
   visualDiagramData,
+  strictArabic = false,
+  customContent,
   onDownloadPng,
   onClose,
 }) => {
@@ -331,21 +347,111 @@ const ImageLightboxModal: React.FC<{
             <div
               dir="rtl"
               style={{ width: `${zoomPercent}%`, maxWidth: zoomPercent === 100 ? '100%' : 'none' }}
-              className="rounded-xl border border-slate-700 bg-[#020617] p-4 sm:p-6 transition-[width] duration-150"
+              className="rounded-xl border border-sky-400/40 bg-[#0d1729] p-4 sm:p-6 transition-[width] duration-150"
             >
-              <VisualDiagramCanvas data={visualDiagramData} />
+              <VisualDiagramCanvas data={visualDiagramData} strictArabic={strictArabic} />
             </div>
           ) : sanitizedSvg ? (
             <div
               dir="rtl"
               style={{ width: `${zoomPercent}%`, maxWidth: zoomPercent === 100 ? '100%' : 'none' }}
-              className="rounded-xl border border-slate-700 bg-slate-900 p-3 transition-[width] duration-150"
+              className="rounded-xl border border-sky-400/40 bg-[#0b1528] p-3 sm:p-4 transition-[width] duration-150"
             >
               <SafeSvgCanvas sanitizedSvg={sanitizedSvg} />
+            </div>
+          ) : customContent ? (
+            <div
+              dir="rtl"
+              data-modal-zoom={zoomPercent}
+              style={{ fontSize: `${zoomPercent}%` }}
+              className="lightbox-content-stage w-full rounded-xl border border-slate-700 bg-slate-900 p-4 sm:p-6 overflow-x-auto text-slate-100"
+            >
+              {customContent}
             </div>
           ) : null}
         </div>
       </div>
+    </div>
+  );
+};
+
+const ExpandableTableBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+  const [isExpanded, setIsExpanded] = useState(false);
+
+  return (
+    <div className="my-4 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-950/60">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-100/90 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+          جدول منظم
+        </span>
+        <button
+          type="button"
+          onClick={() => setIsExpanded(true)}
+          data-testid="expand-table-btn"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-indigo-500/60 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors whitespace-nowrap"
+        >
+          <Expand className="w-3 h-3 shrink-0" />
+          <span>تكبير الجدول</span>
+        </button>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm text-right border-collapse">{children}</table>
+      </div>
+
+      {isExpanded && (
+        <ImageLightboxModal
+          title="عرض مكبر للجدول"
+          customContent={
+            <div className="overflow-x-auto">
+              <table className="w-full text-right border-collapse text-slate-100">
+                {children}
+              </table>
+            </div>
+          }
+          onClose={() => setIsExpanded(false)}
+        />
+      )}
+    </div>
+  );
+};
+
+const ExpandableMathBlock: React.FC<{
+  className?: string;
+  children?: React.ReactNode;
+}> = ({ className, children }) => {
+  const [isExpanded, setIsExpanded] = useState(false);
+
+  return (
+    <div className="my-4 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-50/70 dark:bg-slate-950/60">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100/90 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+          معادلة رياضية
+        </span>
+        <button
+          type="button"
+          onClick={() => setIsExpanded(true)}
+          data-testid="expand-math-btn"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-indigo-500/60 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors whitespace-nowrap"
+        >
+          <Expand className="w-3 h-3 shrink-0" />
+          <span>تكبير المعادلة</span>
+        </button>
+      </div>
+      <div className="overflow-x-auto px-3 py-2">
+        <span className={className}>{children}</span>
+      </div>
+
+      {isExpanded && (
+        <ImageLightboxModal
+          title="عرض مكبر للمعادلة"
+          customContent={
+            <div dir="ltr" className="py-4 px-2 flex justify-center overflow-x-auto">
+              <span className={className}>{children}</span>
+            </div>
+          }
+          onClose={() => setIsExpanded(false)}
+        />
+      )}
     </div>
   );
 };
@@ -968,11 +1074,72 @@ const WebImageVisualCard: React.FC<{ directive: WebImageDirective }> = ({ direct
   );
 };
 
+const DiagramMathText: React.FC<{
+  text?: string;
+  strictArabic?: boolean;
+}> = ({ text = '', strictArabic = false }) => {
+  const segments = useMemo(() => {
+    if (!text) return [];
+    if (strictArabic) return [{ type: 'text' as const, content: text }];
+    return splitDiagramTextWithMath(text);
+  }, [text, strictArabic]);
+
+  if (!text) return null;
+  if (strictArabic || (segments.length === 1 && segments[0].type === 'text')) {
+    return <>{segments[0]?.content ?? text}</>;
+  }
+
+  return (
+    <>
+      {segments.map((seg, idx) => {
+        if (seg.type === 'text') {
+          return <React.Fragment key={`dt_${idx}`}>{seg.content}</React.Fragment>;
+        }
+        let html = '';
+        try {
+          html = katex.renderToString(seg.content, {
+            displayMode: Boolean(seg.displayMode),
+            throwOnError: false,
+            strict: 'ignore',
+            trust: false,
+          });
+        } catch {
+          return (
+            <span
+              key={`dm_${idx}`}
+              dir="ltr"
+              className="diagram-math-inline font-mono text-sky-200"
+            >
+              {seg.content}
+            </span>
+          );
+        }
+        return seg.displayMode ? (
+          <div
+            key={`dm_${idx}`}
+            dir="ltr"
+            className="diagram-math-block"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        ) : (
+          <span
+            key={`dm_${idx}`}
+            dir="ltr"
+            className="diagram-math-inline"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        );
+      })}
+    </>
+  );
+};
+
 const DiagramSubNodeCard: React.FC<{
   node: VisualDiagramNode;
   childrenMap: Map<string, VisualDiagramNode[]>;
   visitedIds: Set<string>;
-}> = ({ node, childrenMap, visitedIds }) => {
+  strictArabic?: boolean;
+}> = ({ node, childrenMap, visitedIds, strictArabic = false }) => {
   const children = (childrenMap.get(node.id) || []).filter(
     (c) => !visitedIds.has(c.id)
   );
@@ -980,28 +1147,29 @@ const DiagramSubNodeCard: React.FC<{
   children.forEach((c) => nextVisited.add(c.id));
 
   return (
-    <div className="rounded-lg border border-[#334155] bg-[#0f172a] p-3 text-right shadow-sm">
+    <div className="rounded-lg border border-sky-400/35 bg-[#162440] p-3 text-right shadow-sm">
       {node.badge && (
-        <span className="inline-block mb-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#1e1b4b] text-[#c7d2fe] border border-[#818cf8]/40">
-          {node.badge}
+        <span className="inline-block mb-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-500/25 text-sky-100 border border-sky-400/45">
+          <DiagramMathText text={node.badge} strictArabic={strictArabic} />
         </span>
       )}
       <h5 dir="auto" className="text-xs sm:text-sm font-bold text-white leading-snug">
-        {node.title}
+        <DiagramMathText text={node.title} strictArabic={strictArabic} />
       </h5>
       {node.subtitle && (
-        <p dir="auto" className="mt-1 text-xs text-slate-300 leading-relaxed whitespace-pre-line">
-          {node.subtitle}
-        </p>
+        <div dir="auto" className="mt-1 text-xs text-slate-100/90 leading-relaxed whitespace-pre-line">
+          <DiagramMathText text={node.subtitle} strictArabic={strictArabic} />
+        </div>
       )}
       {children.length > 0 && (
-        <div className="mt-2.5 pt-2.5 border-t border-slate-800/80 pr-3 border-r-2 border-r-[#818cf8]/50 space-y-2">
+        <div className="mt-2.5 pt-2.5 border-t border-sky-400/20 pr-3 border-r-2 border-r-sky-400/60 space-y-2">
           {children.map((child) => (
             <DiagramSubNodeCard
               key={child.id}
               node={child}
               childrenMap={childrenMap}
               visitedIds={nextVisited}
+              strictArabic={strictArabic}
             />
           ))}
         </div>
@@ -1010,7 +1178,10 @@ const DiagramSubNodeCard: React.FC<{
   );
 };
 
-const VisualDiagramCanvas: React.FC<{ data: VisualDiagramData }> = ({ data }) => {
+const VisualDiagramCanvas: React.FC<{
+  data: VisualDiagramData;
+  strictArabic?: boolean;
+}> = ({ data, strictArabic = false }) => {
   const { rootNode, topBranches, childrenMap } = useMemo(() => {
     const map = new Map<string, VisualDiagramNode[]>();
     for (const node of data.nodes) {
@@ -1063,36 +1234,36 @@ const VisualDiagramCanvas: React.FC<{ data: VisualDiagramData }> = ({ data }) =>
 
   return (
     <div dir="rtl" className="w-full font-sans select-text">
-      {/* Prominent Root Header Card */}
-      <div className="max-w-xl mx-auto rounded-2xl border-2 border-[#818cf8] bg-[#1e1b4b] px-5 py-4 text-center shadow-lg">
+      {/* Prominent High-Contrast Root Header Card */}
+      <div className="max-w-xl mx-auto rounded-2xl border-2 border-sky-400/80 bg-gradient-to-l from-[#1e3a5f] to-[#312e81] px-5 py-4 text-center shadow-lg">
         {rootBadge && (
-          <span className="inline-block mb-2 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-[#818cf8]/20 text-indigo-100 border border-[#818cf8]/50">
-            {rootBadge}
+          <span className="inline-block mb-2 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-sky-400/20 text-sky-100 border border-sky-300/50">
+            <DiagramMathText text={rootBadge} strictArabic={strictArabic} />
           </span>
         )}
         <h4 dir="auto" className="text-base sm:text-lg font-extrabold text-white leading-snug">
-          {rootTitle}
+          <DiagramMathText text={rootTitle} strictArabic={strictArabic} />
         </h4>
         {showRootNodeExtraTitle && (
-          <p dir="auto" className="mt-1 text-sm font-bold text-indigo-200 leading-snug">
-            {rootNode?.title}
-          </p>
+          <div dir="auto" className="mt-1 text-sm font-bold text-sky-200 leading-snug">
+            <DiagramMathText text={rootNode?.title} strictArabic={strictArabic} />
+          </div>
         )}
         {rootSubtitle && (
-          <p dir="auto" className="mt-1.5 text-xs sm:text-sm text-indigo-100/90 leading-relaxed whitespace-pre-line">
-            {rootSubtitle}
-          </p>
+          <div dir="auto" className="mt-1.5 text-xs sm:text-sm text-sky-50/95 leading-relaxed whitespace-pre-line">
+            <DiagramMathText text={rootSubtitle} strictArabic={strictArabic} />
+          </div>
         )}
       </div>
 
       {/* Connector Lines & Responsive Branch Grid */}
       {topBranches.length > 0 && (
         <div className="mt-0">
-          <div className="w-0.5 h-5 bg-[#818cf8]/80 mx-auto" aria-hidden="true" />
+          <div className="w-0.5 h-5 bg-sky-400/90 mx-auto" aria-hidden="true" />
 
           {topBranches.length > 1 && (
             <div
-              className={`hidden md:block h-0.5 bg-[#818cf8]/65 mx-auto ${crossbarWidthClass}`}
+              className={`hidden md:block h-0.5 bg-sky-400/80 mx-auto ${crossbarWidthClass}`}
               aria-hidden="true"
             />
           )}
@@ -1111,40 +1282,41 @@ const VisualDiagramCanvas: React.FC<{ data: VisualDiagramData }> = ({ data }) =>
               return (
                 <div key={branch.id} className="flex flex-col">
                   <div
-                    className="w-0.5 h-4 bg-[#818cf8]/75 mx-auto shrink-0"
+                    className="w-0.5 h-4 bg-sky-400/85 mx-auto shrink-0"
                     aria-hidden="true"
                   />
-                  <div className="flex-1 rounded-xl border border-[#334155] bg-[#0f172a] p-4 shadow-md text-right flex flex-col">
+                  <div className="flex-1 rounded-xl border border-sky-400/40 bg-[#13223e] p-4 shadow-md text-right flex flex-col">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                       {branch.badge ? (
-                        <span className="inline-block px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-[#1e1b4b] text-[#c7d2fe] border border-[#818cf8]/40">
-                          {branch.badge}
+                        <span className="inline-block px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-500/30 text-sky-100 border border-sky-400/45">
+                          <DiagramMathText text={branch.badge} strictArabic={strictArabic} />
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#818cf8]">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-300">
                           <GitBranch className="w-3 h-3" />
                         </span>
                       )}
                     </div>
 
                     <h5 dir="auto" className="text-sm sm:text-base font-bold text-white leading-snug">
-                      {branch.title}
+                      <DiagramMathText text={branch.title} strictArabic={strictArabic} />
                     </h5>
 
                     {branch.subtitle && (
-                      <p dir="auto" className="mt-2 text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line">
-                        {branch.subtitle}
-                      </p>
+                      <div dir="auto" className="mt-2 text-xs sm:text-sm text-slate-100/90 leading-relaxed whitespace-pre-line">
+                        <DiagramMathText text={branch.subtitle} strictArabic={strictArabic} />
+                      </div>
                     )}
 
                     {grandchildren.length > 0 && (
-                      <div className="mt-3 pt-3 border-t border-slate-800/90 pr-3 border-r-2 border-r-[#818cf8]/50 space-y-2.5">
+                      <div className="mt-3 pt-3 border-t border-sky-400/20 pr-3 border-r-2 border-r-sky-400/60 space-y-2.5">
                         {grandchildren.map((child) => (
                           <DiagramSubNodeCard
                             key={child.id}
                             node={child}
                             childrenMap={childrenMap}
                             visitedIds={visited}
+                            strictArabic={strictArabic}
                           />
                         ))}
                       </div>
@@ -1160,13 +1332,180 @@ const VisualDiagramCanvas: React.FC<{ data: VisualDiagramData }> = ({ data }) =>
   );
 };
 
-export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
-  const captureRef = useRef<HTMLDivElement | null>(null);
+const GeometryFigureCard: React.FC<{
+  figure: GeometryFigureResult;
+  onShowAlternate?: () => void;
+  alternateLabel?: string;
+}> = ({ figure, onShowAlternate, alternateLabel }) => {
+  const sanitizedSvg = useMemo(() => sanitizeSvgMarkup(figure.svg), [figure.svg]);
   const [downloadError, setDownloadError] = useState<string>('');
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
 
+  const handleDownloadPng = useCallback(async () => {
+    if (!sanitizedSvg) return;
+    setDownloadError('');
+    setIsDownloading(true);
+    try {
+      const { width, height } = parseSvgDimensions(sanitizedSvg);
+      const pngUrl = await svgMarkupToPngDataUrl(sanitizedSvg, width, height);
+      triggerDataUrlDownload(pngUrl, `meridian-figure-${Date.now()}.png`);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'حدث خطأ أثناء تحميل الرسم كصورة PNG.'
+      );
+    } finally {
+      setIsDownloading(false);
+    }
+  }, [sanitizedSvg]);
+
+  return (
+    <div
+      dir="rtl"
+      data-testid="geometry-figure-card"
+      className="my-5 rounded-2xl border border-sky-400/45 bg-[#0d1729] text-slate-100 overflow-hidden shadow-lg"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-gradient-to-l from-[#1e3a5f]/90 to-[#111c33] border-b border-sky-400/25">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="p-1.5 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-400/35 shrink-0">
+            <Sparkles className="w-4 h-4" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-sky-100 truncate">
+              {figure.title}
+            </div>
+            <div className="text-[11px] text-sky-200/80 truncate">
+              رسم توضيحي دقيق عالي التباين — قابل للتكبير والتحميل
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onShowAlternate && (
+            <button
+              type="button"
+              onClick={onShowAlternate}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800/90 text-slate-100 border border-slate-600/80 hover:border-sky-400/60 transition-colors"
+            >
+              <span>{alternateLabel || 'عرض المخطط النصي'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleDownloadPng()}
+            disabled={isDownloading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors"
+          >
+            {isDownloading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>تحميل PNG</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsExpanded(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-100 border border-slate-600/70 hover:bg-slate-700 transition-colors"
+          >
+            <Expand className="w-3.5 h-3.5" />
+            <span>تكبير</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="p-3 sm:p-5 bg-[#0b1528] overflow-x-auto">
+        <div className="min-w-[300px] max-w-3xl mx-auto">
+          <SafeSvgCanvas sanitizedSvg={sanitizedSvg} />
+        </div>
+        {figure.subtitle && (
+          <p
+            dir="auto"
+            className="mt-3 text-center text-xs sm:text-sm font-medium text-sky-100/90 leading-relaxed"
+          >
+            {figure.subtitle}
+          </p>
+        )}
+      </div>
+
+      {downloadError && (
+        <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/30 text-xs text-red-300">
+          {downloadError}
+        </div>
+      )}
+
+      {isExpanded && (
+        <ImageLightboxModal
+          title={figure.title}
+          subtitle={figure.subtitle}
+          sanitizedSvg={sanitizedSvg}
+          onDownloadPng={() => void handleDownloadPng()}
+          onClose={() => setIsExpanded(false)}
+        />
+      )}
+    </div>
+  );
+};
+
+const FallbackDiagramCard: React.FC<{
+  rawCode: string;
+  strictArabic?: boolean;
+}> = ({ rawCode, strictArabic = false }) => {
+  const summary = useMemo(
+    () => buildFallbackDiagramSummary(rawCode, strictArabic),
+    [rawCode, strictArabic]
+  );
+
+  return (
+    <div
+      dir="rtl"
+      data-testid="fallback-diagram-card"
+      className="my-5 rounded-2xl border border-sky-400/40 bg-[#0d1729] text-slate-100 overflow-hidden shadow-md"
+    >
+      <div className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-l from-[#1e3a5f]/85 to-[#111c33] border-b border-sky-400/25">
+        <Sparkles className="w-4 h-4 text-sky-300 shrink-0" />
+        <span className="text-xs font-bold text-sky-100">{summary.title}</span>
+      </div>
+      <div className="p-4 sm:p-5 grid gap-2.5 sm:grid-cols-2">
+        {summary.points.map((point, idx) => (
+          <div
+            key={`${idx}_${point.slice(0, 12)}`}
+            className="flex items-start gap-2.5 rounded-xl border border-sky-400/30 bg-[#14233f] px-3.5 py-2.5"
+          >
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-sky-500/20 text-sky-200 border border-sky-400/40 text-xs font-bold shrink-0">
+              {idx + 1}
+            </span>
+            <div dir="auto" className="text-xs sm:text-sm text-slate-100 leading-relaxed">
+              <DiagramMathText text={point} strictArabic={strictArabic} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export const VisualDiagram: React.FC<{
+  rawCode: string;
+  lessonContextText?: string;
+  strictArabic?: boolean;
+}> = ({ rawCode, lessonContextText = '', strictArabic = false }) => {
+  const captureRef = useRef<HTMLDivElement | null>(null);
+  const [downloadError, setDownloadError] = useState<string>('');
+  const [isDownloading, setIsDownloading] = useState<boolean>(false);
+  const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [preferCards, setPreferCards] = useState<boolean>(false);
+
   const diagramData = useMemo(() => parseDiagramBlock(rawCode), [rawCode]);
+  const geometryFigure = useMemo(() => {
+    if (!shouldUpgradeDiagramToGeometryFigure(rawCode, lessonContextText)) {
+      return null;
+    }
+    return buildGeometryFigureFromContext(lessonContextText, {
+      strictArabic,
+      preferDiagramText: rawCode,
+    });
+  }, [rawCode, lessonContextText, strictArabic]);
 
   const handleDownloadPng = useCallback(async () => {
     const el = captureRef.current;
@@ -1177,7 +1516,7 @@ export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
     try {
       const pngUrl = await toPng(el, {
         pixelRatio: 2,
-        backgroundColor: '#020617',
+        backgroundColor: '#0d1729',
         skipFonts: true,
         cacheBust: true,
       });
@@ -1191,22 +1530,41 @@ export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
     }
   }, []);
 
+  if (geometryFigure && !preferCards) {
+    return (
+      <GeometryFigureCard
+        figure={geometryFigure}
+        onShowAlternate={diagramData ? () => setPreferCards(true) : undefined}
+        alternateLabel="عرض المخطط النصي"
+      />
+    );
+  }
+
   if (!diagramData) {
-    return null;
+    return <FallbackDiagramCard rawCode={rawCode} strictArabic={strictArabic} />;
   }
 
   return (
     <div
       dir="rtl"
-      className="my-4 rounded-2xl border border-[#334155] bg-[#0f172a] text-slate-100 overflow-hidden shadow-md"
+      className="my-4 rounded-2xl border border-sky-400/40 bg-[#0d1729] text-slate-100 overflow-hidden shadow-lg"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-950/90 border-b border-slate-800">
-        <div className="flex items-center gap-2 text-xs font-bold text-indigo-300">
-          <Sparkles className="w-4 h-4 text-[#818cf8] shrink-0" />
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-gradient-to-l from-[#1e3a5f]/85 to-[#111c33] border-b border-sky-400/25">
+        <div className="flex items-center gap-2 text-xs font-bold text-sky-100">
+          <Sparkles className="w-4 h-4 text-sky-300 shrink-0" />
           <span>مخطط توضيحي ذكي</span>
         </div>
 
         <div className="flex items-center gap-2">
+          {geometryFigure && (
+            <button
+              type="button"
+              onClick={() => setPreferCards(false)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/20 text-sky-100 border border-sky-400/40 hover:bg-sky-500/30 transition-colors"
+            >
+              <span>عرض الشكل الهندسي</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleDownloadPng()}
@@ -1218,12 +1576,12 @@ export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
             ) : (
               <Download className="w-3.5 h-3.5" />
             )}
-            <span>تحميل الصورة (PNG)</span>
+            <span>تحميل PNG</span>
           </button>
           <button
             type="button"
             onClick={() => setIsExpanded(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-100 border border-slate-600/70 hover:bg-slate-700 transition-colors"
           >
             <Expand className="w-3.5 h-3.5" />
             <span>تكبير</span>
@@ -1234,9 +1592,9 @@ export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
       <div
         ref={captureRef}
         data-visual-diagram="true"
-        className="p-4 sm:p-6 bg-[#020617]"
+        className="p-4 sm:p-6 bg-[#0d1729]"
       >
-        <VisualDiagramCanvas data={diagramData} />
+        <VisualDiagramCanvas data={diagramData} strictArabic={strictArabic} />
       </div>
 
       {downloadError && (
@@ -1249,6 +1607,7 @@ export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
         <ImageLightboxModal
           title={diagramData.title || 'مخطط توضيحي ذكي'}
           visualDiagramData={diagramData}
+          strictArabic={strictArabic}
           onDownloadPng={() => void handleDownloadPng()}
           onClose={() => setIsExpanded(false)}
         />
@@ -1257,8 +1616,14 @@ export const VisualDiagram: React.FC<{ rawCode: string }> = ({ rawCode }) => {
   );
 };
 
-const SvgDiagramCard: React.FC<{ rawSvg: string }> = ({ rawSvg }) => {
-  const sanitizedSvg = useMemo(() => sanitizeSvgMarkup(rawSvg), [rawSvg]);
+const SvgDiagramCard: React.FC<{
+  rawSvg: string;
+  strictArabic?: boolean;
+}> = ({ rawSvg, strictArabic = false }) => {
+  const sanitizedSvg = useMemo(() => {
+    const clean = sanitizeSvgMarkup(rawSvg);
+    return clean ? enhanceSvgContrastForDarkUi(clean) : '';
+  }, [rawSvg]);
   const [downloadError, setDownloadError] = useState<string>('');
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
@@ -1281,24 +1646,17 @@ const SvgDiagramCard: React.FC<{ rawSvg: string }> = ({ rawSvg }) => {
   }, [sanitizedSvg]);
 
   if (!sanitizedSvg) {
-    return (
-      <pre
-        dir="ltr"
-        className="my-4 p-4 rounded-xl bg-slate-900 text-slate-100 border border-slate-800 overflow-x-auto text-xs font-mono"
-      >
-        <code>{rawSvg}</code>
-      </pre>
-    );
+    return <FallbackDiagramCard rawCode={rawSvg} strictArabic={strictArabic} />;
   }
 
   return (
     <div
       dir="rtl"
-      className="my-4 rounded-2xl border border-slate-700/80 bg-slate-900 text-slate-100 overflow-hidden shadow-md"
+      className="my-4 rounded-2xl border border-sky-400/45 bg-[#0d1729] text-slate-100 overflow-hidden shadow-lg"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-950/90 border-b border-slate-800">
-        <div className="flex items-center gap-2 text-xs font-bold text-indigo-300">
-          <Sparkles className="w-4 h-4 text-indigo-400 shrink-0" />
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-gradient-to-l from-[#1e3a5f]/85 to-[#111c33] border-b border-sky-400/25">
+        <div className="flex items-center gap-2 text-xs font-bold text-sky-100">
+          <Sparkles className="w-4 h-4 text-sky-300 shrink-0" />
           <span>مخطط توضيحي ذكي</span>
         </div>
 
@@ -1314,12 +1672,12 @@ const SvgDiagramCard: React.FC<{ rawSvg: string }> = ({ rawSvg }) => {
             ) : (
               <Download className="w-3.5 h-3.5" />
             )}
-            <span>تحميل الصورة (PNG)</span>
+            <span>تحميل PNG</span>
           </button>
           <button
             type="button"
             onClick={() => setIsExpanded(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-100 border border-slate-600/70 hover:bg-slate-700 transition-colors"
           >
             <Expand className="w-3.5 h-3.5" />
             <span>تكبير</span>
@@ -1327,7 +1685,7 @@ const SvgDiagramCard: React.FC<{ rawSvg: string }> = ({ rawSvg }) => {
         </div>
       </div>
 
-      <div className="p-3 sm:p-4 bg-slate-900 overflow-x-auto">
+      <div className="p-3 sm:p-5 bg-[#0b1528] overflow-x-auto">
         <div className="min-w-[320px] max-w-full mx-auto">
           <SafeSvgCanvas sanitizedSvg={sanitizedSvg} />
         </div>
@@ -1354,9 +1712,24 @@ const SvgDiagramCard: React.FC<{ rawSvg: string }> = ({ rawSvg }) => {
 let mermaidInitialized = false;
 let mermaidRenderCounter = 0;
 
-const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
+const MermaidDiagramCard: React.FC<{
+  rawCode: string;
+  lessonContextText?: string;
+  strictArabic?: boolean;
+}> = ({ rawCode, lessonContextText = '', strictArabic = false }) => {
   const prepared = useMemo(() => prepareStrictEnglishMermaidCode(rawCode), [rawCode]);
+  const geometryFigure = useMemo(() => {
+    if (!shouldUpgradeDiagramToGeometryFigure(rawCode, lessonContextText)) {
+      return null;
+    }
+    return buildGeometryFigureFromContext(lessonContextText, {
+      strictArabic,
+      preferDiagramText: rawCode,
+    });
+  }, [rawCode, lessonContextText, strictArabic]);
+
   const [sanitizedSvg, setSanitizedSvg] = useState<string>('');
+  const [preferFlowchart, setPreferFlowchart] = useState<boolean>(false);
   const [status, setStatus] = useState<'loading' | 'ready' | 'invalid'>(() =>
     prepared.isValidStructure ? 'loading' : 'invalid'
   );
@@ -1365,6 +1738,9 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
   const [downloadError, setDownloadError] = useState<string>('');
 
   useEffect(() => {
+    if (geometryFigure && !preferFlowchart) {
+      return;
+    }
     if (!prepared.isValidStructure || !prepared.code) {
       setSanitizedSvg('');
       setStatus('invalid');
@@ -1382,20 +1758,26 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
           mermaidApi.initialize({
             startOnLoad: false,
             securityLevel: 'strict',
-            theme: 'dark',
+            theme: 'base',
             flowchart: {
               htmlLabels: false,
               curve: 'basis',
+              padding: 16,
             },
             themeVariables: {
               darkMode: true,
-              background: '#0f172a',
-              primaryColor: '#1e293b',
+              background: '#0b1528',
+              primaryColor: '#1e3a5f',
               primaryTextColor: '#f8fafc',
-              primaryBorderColor: '#6366f1',
-              lineColor: '#818cf8',
-              secondaryColor: '#1e1b4b',
-              tertiaryColor: '#0f172a',
+              primaryBorderColor: '#38bdf8',
+              lineColor: '#38bdf8',
+              secondaryColor: '#312e81',
+              secondaryTextColor: '#f8fafc',
+              secondaryBorderColor: '#818cf8',
+              tertiaryColor: '#172554',
+              tertiaryTextColor: '#f8fafc',
+              edgeLabelBackground: '#13223e',
+              textColor: '#f8fafc',
               fontFamily: 'ui-sans-serif, system-ui, sans-serif',
             },
           });
@@ -1418,7 +1800,7 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
         const safeSvg = sanitizeSvgMarkup(rendered?.svg || '');
         if (!cancelled) {
           if (safeSvg) {
-            setSanitizedSvg(safeSvg);
+            setSanitizedSvg(enhanceSvgContrastForDarkUi(safeSvg));
             setStatus('ready');
           } else {
             setSanitizedSvg('');
@@ -1436,7 +1818,7 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
     return () => {
       cancelled = true;
     };
-  }, [prepared]);
+  }, [prepared, geometryFigure, preferFlowchart]);
 
   const handleDownloadPng = useCallback(async () => {
     if (!sanitizedSvg) return;
@@ -1455,41 +1837,62 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
     }
   }, [sanitizedSvg]);
 
+  if (geometryFigure && !preferFlowchart) {
+    return (
+      <GeometryFigureCard
+        figure={geometryFigure}
+        onShowAlternate={
+          prepared.isValidStructure ? () => setPreferFlowchart(true) : undefined
+        }
+        alternateLabel="عرض المخطط النصي"
+      />
+    );
+  }
+
   if (status === 'invalid') {
-    return null;
+    return <FallbackDiagramCard rawCode={rawCode} strictArabic={strictArabic} />;
   }
 
   if (status === 'loading') {
     return (
-      <div className="my-5 rounded-2xl border border-indigo-500/25 bg-slate-950/90 px-4 py-6 flex items-center justify-center gap-2 text-xs text-slate-300">
-        <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+      <div className="my-5 rounded-2xl border border-sky-400/35 bg-[#0d1729] px-4 py-6 flex items-center justify-center gap-2 text-xs text-sky-100">
+        <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
         <span>جاري تجهيز المخطط التوضيحي الذكي...</span>
       </div>
     );
   }
 
   return (
-    <div className="my-5 rounded-2xl border border-indigo-500/35 bg-slate-950 shadow-lg overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-gradient-to-l from-indigo-950/80 to-slate-900 border-b border-slate-800">
+    <div className="my-5 rounded-2xl border border-sky-400/45 bg-[#0d1729] shadow-lg overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-gradient-to-l from-[#1e3a5f]/90 to-[#111c33] border-b border-sky-400/25">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="p-1.5 rounded-lg bg-indigo-500/20 text-indigo-300 shrink-0">
+          <span className="p-1.5 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-400/35 shrink-0">
             <GitBranch className="w-4 h-4" />
           </span>
           <div className="min-w-0">
-            <div className="text-xs font-bold text-indigo-200 truncate">
+            <div className="text-xs font-bold text-sky-100 truncate">
               مخطط توضيحي ذكي
             </div>
-            <div className="text-[11px] text-slate-400 truncate">
-              مخطط علمي موثّق — قابل للتكبير والتحميل
+            <div className="text-[11px] text-sky-200/80 truncate">
+              مخطط علمي موثّق عالي التباين — قابل للتكبير والتحميل
             </div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {geometryFigure && (
+            <button
+              type="button"
+              onClick={() => setPreferFlowchart(false)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/20 text-sky-100 border border-sky-400/40 hover:bg-sky-500/30 transition-colors"
+            >
+              <span>عرض الشكل الهندسي</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={downloading}
             onClick={() => void handleDownloadPng()}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30 border border-emerald-500/30 transition-colors disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/25 text-emerald-200 hover:bg-emerald-600/35 border border-emerald-400/40 transition-colors disabled:opacity-50"
           >
             {downloading ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1501,7 +1904,7 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
           <button
             type="button"
             onClick={() => setIsExpanded(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-100 border border-slate-600/70 hover:bg-slate-700 transition-colors"
           >
             <Expand className="w-3.5 h-3.5" />
             <span>تكبير</span>
@@ -1509,7 +1912,7 @@ const MermaidDiagramCard: React.FC<{ rawCode: string }> = ({ rawCode }) => {
         </div>
       </div>
 
-      <div dir="ltr" className="p-4 bg-slate-900 overflow-x-auto">
+      <div dir="ltr" className="p-4 sm:p-5 bg-[#0b1528] overflow-x-auto">
         <div className="min-w-[300px] max-w-full mx-auto flex justify-center">
           <SafeSvgCanvas sanitizedSvg={sanitizedSvg} />
         </div>
@@ -1552,6 +1955,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   sources = [],
   subjectId,
   subjectNameAr,
+  fontScale = 100,
 }) => {
   const isWebImagesBlocked = useMemo(() => {
     if (subjectId || subjectNameAr) {
@@ -1632,10 +2036,22 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         </blockquote>
       ),
       table: ({ children }: { children?: React.ReactNode }) => (
-        <div className="my-4 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-          <table className="w-full text-sm text-right border-collapse">{children}</table>
-        </div>
+        <ExpandableTableBlock>{children}</ExpandableTableBlock>
       ),
+      span: ({
+        className: spanClass,
+        children,
+        ...props
+      }: React.ComponentPropsWithoutRef<'span'>) => {
+        if (typeof spanClass === 'string' && spanClass.split(/\s+/).includes('katex-display')) {
+          return <ExpandableMathBlock className={spanClass}>{children}</ExpandableMathBlock>;
+        }
+        return (
+          <span className={spanClass} {...props}>
+            {children}
+          </span>
+        );
+      },
       thead: ({ children }: { children?: React.ReactNode }) => (
         <thead className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-slate-100">
           {children}
@@ -1674,7 +2090,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                   ))));
 
           if (isMermaidBlock && rawCode) {
-            return <MermaidDiagramCard rawCode={rawCode} />;
+            return (
+              <MermaidDiagramCard
+                rawCode={rawCode}
+                lessonContextText={content}
+                strictArabic={isStrictArabic}
+              />
+            );
           }
 
           const isDiagramBlock =
@@ -1685,7 +2107,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               /^\s*\{[\s\S]*"nodes"\s*:\s*\[[\s\S]*\}\s*$/.test(rawCode));
 
           if (isDiagramBlock && rawCode) {
-            return <VisualDiagram rawCode={rawCode} />;
+            return (
+              <VisualDiagram
+                rawCode={rawCode}
+                lessonContextText={content}
+                strictArabic={isStrictArabic}
+              />
+            );
           }
 
           const isSvgBlock =
@@ -1694,7 +2122,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               /^\s*<svg\b[\s\S]*<\/svg>\s*$/i.test(rawCode));
 
           if (isSvgBlock && rawCode) {
-            return <SvgDiagramCard rawSvg={rawCode} />;
+            return <SvgDiagramCard rawSvg={rawCode} strictArabic={isStrictArabic} />;
           }
         }
 
@@ -1734,12 +2162,23 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         <strong className="font-bold text-slate-900 dark:text-white">{children}</strong>
       ),
     }),
-    []
+    [content, isStrictArabic]
   );
+
+  const safeFontScale = fontScale === 115 || fontScale === 130 ? fontScale : 100;
+
+  const autoGeometryFigure = useMemo(() => {
+    const raw = content || '';
+    if (!raw.trim()) return null;
+    const hasEmbeddedDiagram = /```(?:svg|diagram|mermaid)\b|<svg\b/i.test(raw);
+    if (hasEmbeddedDiagram) return null;
+    return buildGeometryFigureFromContext(raw, { strictArabic: isStrictArabic });
+  }, [content, isStrictArabic]);
 
   return (
     <div
       dir="rtl"
+      data-lesson-scale={safeFontScale}
       className={`prose prose-sm sm:prose-base dark:prose-invert max-w-none text-slate-800 dark:text-slate-200 leading-relaxed ${className}`}
     >
       {segments.map((seg, idx) =>
@@ -1769,6 +2208,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           </ReactMarkdown>
         )
       )}
+      {autoGeometryFigure && <GeometryFigureCard figure={autoGeometryFigure} />}
     </div>
   );
 };

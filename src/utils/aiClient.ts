@@ -440,7 +440,7 @@ export function buildVisualAndCitationInstructions(params: {
       '### تعليمات المخططات الغنية والتفصيلية (كود ```diagram بصيغة JSON الصالحة):',
       '- استخدم كتلة ```diagram تحتوي على كائن JSON صالح يضم `"title"` و`"nodes"` (ويمكن تحديد `"type": "hierarchy"` أو `"type": "comparison"` وإضافة `"badge"` مختصرة لكل فرع لتقسيم الخط الزمني والأسباب والنتائج والمقارنات والقواعد إلى بطاقات منظمة).',
       allowAsciiOrMermaid && !strictArabic
-        ? '- في المواد العلمية والرياضية والتقنية واللغات، يُسمح أيضاً بإضافة رسم توضيحي ASCII أو ```mermaid منظم يوضح العلاقة بين عناصر الدرس، بشرط كتابة **جميع العناوين بالإنجليزية أو اللاتينية فقط محاطة بعلامات تنصيص مزدوجة وبعقدتين متصلتين على الأقل** مثل: `flowchart TD` ثم `NodeA["Concept A"] --> NodeB["Concept B"]` (ممنوع تماماً وضع حروف عربية داخل كتلة `mermaid` أو إنشاء صندوق وحيد منفرد أو كتابة كود `<svg>` خام).'
+        ? '- في المواد العلمية والرياضية والتقنية واللغات: (أ) عند شرح **شكل هندسي أو فيزيائي أو رياضي** (مثل المثلث، منصف الزاوية الداخلي/الخارجي، التوازي، فيثاغورس، الدائرة، الرسوم البيانية) ارسمه بدقة عالية وتباين واضح بصيغة ```svg (خلفية `#0b1528` وخطوط مشرقة `#38bdf8`, `#34d399`, `#fbbf24`, `#a78bfa` ونصوص `#f8fafc` مع مطابقة تامة لأسماء الرؤوس والأطوال والأرقام من المثال المشروح — ممنوع استخدام مخطط انسيابي رأسي `flowchart TD` لتمثيل الأشكال الهندسية!). (ب) للعمليات المتسلسلة فقط، يُسمح أيضاً بإضافة رسم توضيحي ASCII أو ```mermaid منظم يوضح العلاقة بين عناصر الدرس، بشرط كتابة **جميع العناوين بالإنجليزية أو اللاتينية فقط محاطة بعلامات تنصيص مزدوجة وبعقدتين متصلتين على الأقل** مثل: `flowchart TD` ثم `NodeA["Concept A"] --> NodeB["Concept B"]` (ممنوع تماماً وضع حروف عربية داخل كتلة `mermaid` أو إنشاء صندوق وحيد منفرد).'
         : '- **يُمنع تماماً** استخدام صيغة `mermaid` أو `flowchart` أو `mindmap` أو كتابة كود `<svg>` خام يدوياً.',
       '- التزم بهذا البناء الحرفي في كل مخطط ```diagram بحيث تحتوي عقدة الجذر على `"parentId": null` وتتفرع منها العقد الأبناء عبر `"parentId": "1"`، مع كتابة القاعدة والمثال واضحين داخل `"title"` و`"subtitle"`:',
       ...diagramJsonExample,
@@ -505,6 +505,7 @@ export async function researchCurriculumSourcesWithGemini(params: {
   subject: string;
   lessonTitle?: string;
   branchTitle?: string;
+  specificPart?: string;
   queryOrExtractedQuestions?: string;
   activeSources: SourceItem[];
   mode?: string;
@@ -544,7 +545,9 @@ export async function researchCurriculumSourcesWithGemini(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         subject: params.subject,
+        branchTitle: params.branchTitle || '',
         lessonTitle: params.lessonTitle || '',
+        specificPart: params.specificPart || '',
         queryOrExtractedQuestions: params.queryOrExtractedQuestions || '',
         sourcesText: collected.sourcesText,
         mode: params.mode || '',

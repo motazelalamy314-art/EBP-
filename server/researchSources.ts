@@ -8,10 +8,45 @@ export const RESEARCH_SOURCES_TIMEOUT_MS = 38_000;
 
 export interface ResearchSourcesInput {
   subject?: unknown;
+  branchTitle?: unknown;
   lessonTitle?: unknown;
+  specificPart?: unknown;
   queryOrExtractedQuestions?: unknown;
   sourcesText?: unknown;
   mode?: unknown;
+}
+
+export interface SourceLessonVerifyCandidate {
+  id?: unknown;
+  title?: unknown;
+  type?: unknown;
+  content?: unknown;
+}
+
+export interface VerifySourcesForLessonInput {
+  subject?: unknown;
+  branchTitle?: unknown;
+  lessonTitle?: unknown;
+  specificPart?: unknown;
+  sources?: unknown;
+}
+
+export interface VerifiedSourceLessonEntry {
+  sourceId: string;
+  containsLesson: boolean;
+  confidence: number;
+  matchedPages: number[];
+  relevantExcerpt: string;
+  reason: string;
+}
+
+export interface VerifySourcesForLessonResult {
+  ok: true;
+  results: VerifiedSourceLessonEntry[];
+  fallbackUsed: boolean;
+  model?: string;
+  provider?: string;
+  reason?: string;
 }
 
 export interface ResearchSourcesResult {
@@ -146,7 +181,9 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 
 export function buildCurriculumResearchPrompts(params: {
   subject: string;
+  branchTitle?: string;
   lessonTitle: string;
+  specificPart?: string;
   queryOrExtractedQuestions: string;
   sourcesText: string;
   mode: string;
@@ -155,12 +192,24 @@ export function buildCurriculumResearchPrompts(params: {
   userPrompt: string;
   strictArabic: boolean;
 } {
-  const { subject, lessonTitle, queryOrExtractedQuestions, sourcesText, mode } = params;
+  const {
+    subject,
+    branchTitle = '',
+    lessonTitle,
+    specificPart = '',
+    queryOrExtractedQuestions,
+    sourcesText,
+    mode,
+  } = params;
   const strictArabic = isStrictArabicResearchSubject(subject);
 
   const languageDirective = strictArabic
     ? 'قاعدة اللغة الصارمة: اكتب الملخص الموثّق بالكامل باللغة العربية الواضحة بدون أي كلمات إنجليزية أو حروف لاتينية (ممنوع منعاً باتاً الحروف الأجنبية)، مع الحفاظ على أرقام الصفحات وعناوين الكتب والفيديوهات والتوقيتات الزمنية بصيغة عربية مقروءة (مثل: المعاصر - ص 283، فيديو الشرح - دقيقة 02:15).'
     : 'قاعدة اللغة والمعادلات للمواد العلمية واللغات: اكتب الشرح المنهجي بالعربية الواضحة مع الحفاظ بدقة تامة على المصطلحات العلمية والرياضية والبرمجية بالإنجليزية/اللاتينية، وتحقق من كل معادلة رياضية أو فيزيائية أو كيميائية واكتبها بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ و $T_K = t_C + 273$ — انتبه جيداً لأن القراءة الضوئية (OCR) تحوّل أحياناً علامة (=) إلى (-) أو (—)، فصحح دائماً كل علامة تساوي (=) وجميع العمليات (+, -, \\times, \\div, \\rightarrow) ولا تكتب (-) أبداً مكان (=).';
+
+  const strictLessonScopeLine = lessonTitle
+    ? `7) **نطاق الدرس الصارم (منع خلط الدروس):** استخرج فقط المحتوى التابع مباشرة للدرس المحدد «${lessonTitle}»${branchTitle ? ` ضمن الوحدة/الفرع «${branchTitle}»` : ''}${specificPart ? ` والجزء المحدد «${specificPart}»` : ''}. تجاهل واحذف تماماً أي فصول أو دروس أخرى غير مرتبطة حتى لو ظهرت في نفس ملف المراجعة (مثلاً إذا كان الدرس عن «منصف الزاوية» فلا تدرج أبداً أي معلومات عن الأعداد المركبة أو المعادلات التربيعية أو حساب المثلثات أو أي درس مختلف).`
+    : '';
 
   const systemInstruction = [
     'أنت «محقق وباحث منهجي خبير» (Curriculum Fact-Finder & Verifier) لنظام البكالوريا المصرية والصف الأول الثانوي وفق منهج وزارة التربية والتعليم المصرية.',
@@ -173,17 +222,24 @@ export function buildCurriculumResearchPrompts(params: {
     '4) استخرج في قسم **`## 2. شروحات وتريكات الامتحان من فيديوهات اليوتيوب والمصادر المساعدة`**: كل شرح أو ملاحظة مهمة ذكرها المعلم، وكل تريكة امتحان أو فخ شائع (`تريكات الامتحان`)، وكل مثال محلول ورد في تفريغات فيديوهات اليوتيوب، مع ذكر اسم الفيديو المقروء والتوقيت الزمني النظيف (مثل: `فيديو الشرح - دقيقة 02:15` أو `[04:15]`) بدون نسخ أي معرفات يوتيوب عشوائية مثل `zaqwp-8MPk` أو روابط خام أو وسوم `[مصدر كتاب مصور OCR: ...]`.',
     '5) إذا تضمن الطلب سؤالاً أو أسئلة اختيار من متعدد، أضف قسماً إلزامياً بعنوان **`## 3. التحقق الدقيق من الاختيارات وكشف فخاخ الامتحان`** يقارن **كل اختيار من الاختيارات** صراحةً مع نصوص الكتب المصورة وتفريغات اليوتيوب، ويحدد الترتيب الزمني أو العلمي الأدق والاختيار الصحيح الموثق مع سبب استبعاد باقي الاختيارات.',
     '6) التزم بأعلى درجات الدقة والشمول والنظافة النصية: لا تتوقف في منتصف الدرس أبداً، ولا تنسخ وسوم التصنيف الداخلية الخام (`[مصدر كتاب مصور OCR: ...]` أو `[مصدر فيديو يوتيوب: ...]`) أو معرفات الفيديوهات الخام في الملخص، وتأكد أن **آخر صفحة في الدرس** مغطاة بنفس عمق أول صفحة.',
-  ].join('\n');
+    strictLessonScopeLine,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const userParts = [
     `المادة: ${subject || 'عام'}`,
-    lessonTitle ? `الدرس / الوحدة المستهدفة: ${lessonTitle}` : '',
+    branchTitle ? `الوحدة / الفرع المستهدف: ${branchTitle}` : '',
+    lessonTitle ? `الدرس المستهدف حصرياً: ${lessonTitle}` : '',
+    specificPart ? `الجزء المحدد من الدرس: ${specificPart}` : '',
     mode ? `وضع المذاكرة / الحل المطلوب: ${mode}` : '',
     queryOrExtractedQuestions
       ? `السؤال / الأسئلة أو الطلب المستهدف:\n"""\n${queryOrExtractedQuestions}\n"""`
       : '',
     `المصادر المنهجية النشطة المرفقة (تشمل كامل صفحات الدرس بالترتيب التصاعدي وتفريغات فيديوهات اليوتيوب والملخصات):\n"""\n${sourcesText}\n"""`,
-    'أخرج الآن **`## فهرس المحاور والأقسام الرئيسية للدرس`** ثم **`## ملخص الحقائق المنهجية الموثقة`** مغطياً 100% من الدرس من أول صفحة حتى آخر صفحة بدقة متناهية.',
+    lessonTitle
+      ? `أخرج الآن **\`## فهرس المحاور والأقسام الرئيسية للدرس\`** ثم **\`## ملخص الحقائق المنهجية الموثقة\`** خاصاً حصرياً بدرس «${lessonTitle}» مغطياً 100% منه من أول صفحة حتى آخر صفحة مع تجاهل أي دروس أخرى غير مرتبطة.`
+      : 'أخرج الآن **`## فهرس المحاور والأقسام الرئيسية للدرس`** ثم **`## ملخص الحقائق المنهجية الموثقة`** مغطياً 100% من الدرس من أول صفحة حتى آخر صفحة بدقة متناهية.',
   ].filter(Boolean);
 
   return {
@@ -200,7 +256,9 @@ export async function researchSourcesWithGemini(params: {
   generateFn?: ResearchGeminiGenerateFn;
 }): Promise<ResearchSourcesResult> {
   const subject = normalizeStringField(params.input?.subject, 200);
+  const branchTitle = normalizeStringField(params.input?.branchTitle, 250);
   const lessonTitle = normalizeStringField(params.input?.lessonTitle, 300);
+  const specificPart = normalizeStringField(params.input?.specificPart, 300);
   const queryOrExtractedQuestions = normalizeStringField(
     params.input?.queryOrExtractedQuestions,
     RESEARCH_SOURCES_MAX_QUERY_CHARS
@@ -234,7 +292,9 @@ export async function researchSourcesWithGemini(params: {
 
   const { systemInstruction, userPrompt } = buildCurriculumResearchPrompts({
     subject,
+    branchTitle,
     lessonTitle,
+    specificPart,
     queryOrExtractedQuestions,
     sourcesText,
     mode,
@@ -327,3 +387,280 @@ export async function researchSourcesWithGemini(params: {
     reason: 'empty_response',
   };
 }
+
+export const VERIFY_SOURCE_MAX_CHARS = 48_000;
+export const VERIFY_SOURCE_TIMEOUT_MS = 22_000;
+const VERIFY_MAX_CONCURRENCY = 4;
+
+export function buildSourceLessonVerificationPrompt(params: {
+  subject: string;
+  branchTitle: string;
+  lessonTitle: string;
+  specificPart: string;
+  sourceTitle: string;
+  sourceType: string;
+  sourceContent: string;
+}): { systemInstruction: string; userPrompt: string } {
+  const {
+    subject,
+    branchTitle,
+    lessonTitle,
+    specificPart,
+    sourceTitle,
+    sourceType,
+    sourceContent,
+  } = params;
+
+  const systemInstruction = [
+    'You are a strict curriculum source verifier.',
+    'Your ONLY job is to inspect the provided source content (book pages, OCR text, notes, or YouTube transcript) and decide whether it genuinely teaches or covers the EXACT requested Subject + Unit/Branch + Lesson.',
+    'STRICT RULES:',
+    '1) Never match based on generic words like "math", "review", "unit", "lesson", "مراجعة", "رياضيات", "هندسة", or "جبر".',
+    '2) If a source covers DIFFERENT lessons (for example Complex/Imaginary Numbers, Quadratic Equations/Discriminants, or Trigonometry when the target lesson is Angle Bisectors), return "containsLesson": false, "matchedPages": [], and "relevantExcerpt": "".',
+    '3) If the source contains multiple lessons and SOME pages genuinely teach the target lesson, return "containsLesson": true and list ONLY the exact numeric page numbers from markers like "--- [صفحة X] ---" in "matchedPages", plus a concise excerpt from ONLY that target lesson in "relevantExcerpt".',
+    '4) If the source is a single note/transcript without page markers and genuinely covers the target lesson, return "containsLesson": true, "matchedPages": [], and a concise excerpt of the target lesson.',
+    '5) Respond with STRICT valid JSON ONLY (no markdown fences, no commentary) matching this exact shape:',
+    '{"containsLesson": boolean, "confidence": number, "matchedPages": number[], "relevantExcerpt": string, "reason": string}',
+    'Write "reason" briefly in clear Egyptian Arabic.',
+  ].join('\n');
+
+  const userPrompt = [
+    `Target Subject: ${subject || 'General'}`,
+    branchTitle ? `Target Unit / Branch: ${branchTitle}` : '',
+    `Target Lesson (STRICT): ${lessonTitle}`,
+    specificPart ? `Specific Sub-part: ${specificPart}` : '',
+    `Source Title: ${sourceTitle}`,
+    `Source Type: ${sourceType || 'document'}`,
+    `Source Content:\n"""\n${sourceContent}\n"""`,
+    'Does this source genuinely contain the Target Lesson? Return strict JSON only.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return { systemInstruction, userPrompt };
+}
+
+function parseSourceVerificationJson(
+  rawText: string,
+  sourceId: string
+): VerifiedSourceLessonEntry | null {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return null;
+
+  const unwrapped = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const firstBrace = unwrapped.indexOf('{');
+  const lastBrace = unwrapped.lastIndexOf('}');
+  if (firstBrace === -1 || lastBrace <= firstBrace) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(unwrapped.slice(firstBrace, lastBrace + 1)) as {
+      containsLesson?: unknown;
+      confidence?: unknown;
+      matchedPages?: unknown;
+      relevantExcerpt?: unknown;
+      reason?: unknown;
+    };
+    if (typeof parsed.containsLesson !== 'boolean') {
+      return null;
+    }
+
+    const rawConfidence =
+      typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
+        ? Math.max(0, Math.min(1, parsed.confidence))
+        : parsed.containsLesson
+          ? 0.85
+          : 0.9;
+
+    const matchedPages = Array.isArray(parsed.matchedPages)
+      ? Array.from(
+          new Set(
+            parsed.matchedPages
+              .map((p) => Number(p))
+              .filter((p) => Number.isInteger(p) && p > 0 && p < 10_000)
+          )
+        ).sort((a, b) => a - b)
+      : [];
+
+    return {
+      sourceId,
+      containsLesson: parsed.containsLesson,
+      confidence: rawConfidence,
+      matchedPages: parsed.containsLesson ? matchedPages : [],
+      relevantExcerpt:
+        parsed.containsLesson && typeof parsed.relevantExcerpt === 'string'
+          ? parsed.relevantExcerpt.trim().slice(0, 2000)
+          : '',
+      reason:
+        typeof parsed.reason === 'string' && parsed.reason.trim()
+          ? parsed.reason.trim().slice(0, 260)
+          : parsed.containsLesson
+            ? 'المصدر يحتوي على شرح مرتبط مباشرة بالدرس المحدد.'
+            : 'المصدر يغطي دروساً أخرى غير الدرس المحدد.',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function verifySourcesForLessonWithGemini(params: {
+  geminiApiKey: string | undefined;
+  input: VerifySourcesForLessonInput;
+  timeoutMs?: number;
+  generateFn?: ResearchGeminiGenerateFn;
+}): Promise<VerifySourcesForLessonResult> {
+  const subject = normalizeStringField(params.input?.subject, 200);
+  const branchTitle = normalizeStringField(params.input?.branchTitle, 250);
+  const lessonTitle = normalizeStringField(params.input?.lessonTitle, 300);
+  const specificPart = normalizeStringField(params.input?.specificPart, 300);
+  const rawSources = Array.isArray(params.input?.sources)
+    ? (params.input.sources as SourceLessonVerifyCandidate[])
+    : [];
+
+  if (!lessonTitle || rawSources.length === 0) {
+    return {
+      ok: true,
+      results: [],
+      fallbackUsed: true,
+      reason: !lessonTitle ? 'missing_lesson' : 'no_sources',
+    };
+  }
+
+  const apiKey = (params.geminiApiKey || '').trim();
+  if (!apiKey && !params.generateFn) {
+    return {
+      ok: true,
+      results: [],
+      fallbackUsed: true,
+      reason: 'missing_api_key',
+    };
+  }
+
+  const timeoutMs =
+    typeof params.timeoutMs === 'number' && params.timeoutMs > 0
+      ? params.timeoutMs
+      : VERIFY_SOURCE_TIMEOUT_MS;
+
+  const runWithSdk: ResearchGeminiGenerateFn = async ({
+    model,
+    systemInstruction: sys,
+    userPrompt: promptText,
+    temperature,
+    maxOutputTokens,
+  }) => {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const response = await ai.models.generateContent({
+      model,
+      contents: promptText,
+      config: {
+        systemInstruction: sys,
+        temperature,
+        maxOutputTokens,
+        responseMimeType: 'application/json',
+      },
+    });
+
+    return (response.text || '').trim();
+  };
+
+  const executeGenerate = params.generateFn || runWithSdk;
+  const candidateModels = [
+    RESEARCH_SOURCES_PRIMARY_MODEL,
+    RESEARCH_SOURCES_FALLBACK_MODEL,
+  ];
+
+  const normalizedSources = rawSources
+    .slice(0, 20)
+    .map((s) => ({
+      id: normalizeStringField(s?.id, 200),
+      title: normalizeStringField(s?.title, 300) || 'مصدر دراسي',
+      type: normalizeStringField(s?.type, 80) || 'document',
+      content: normalizeStringField(s?.content, VERIFY_SOURCE_MAX_CHARS),
+    }))
+    .filter((s) => s.id && s.content);
+
+  if (normalizedSources.length === 0) {
+    return {
+      ok: true,
+      results: [],
+      fallbackUsed: true,
+      reason: 'no_sources',
+    };
+  }
+
+  const results: VerifiedSourceLessonEntry[] = [];
+  let activeModelUsed: string | undefined;
+  let hadUpstreamFailure = false;
+
+  const verifyOne = async (src: (typeof normalizedSources)[number]) => {
+    const { systemInstruction, userPrompt } = buildSourceLessonVerificationPrompt({
+      subject,
+      branchTitle,
+      lessonTitle,
+      specificPart,
+      sourceTitle: src.title,
+      sourceType: src.type,
+      sourceContent: src.content,
+    });
+
+    for (let i = 0; i < candidateModels.length; i += 1) {
+      const activeModel = candidateModels[i];
+      try {
+        const rawReply = await withTimeout(
+          executeGenerate({
+            model: activeModel,
+            systemInstruction,
+            userPrompt,
+            temperature: 0.0,
+            maxOutputTokens: 1024,
+          }),
+          timeoutMs
+        );
+        const parsed = parseSourceVerificationJson(rawReply, src.id);
+        if (parsed) {
+          activeModelUsed = activeModel;
+          return parsed;
+        }
+      } catch (err) {
+        const status = getHttpStatusFromError(err);
+        if (status === 404 && i < candidateModels.length - 1) {
+          continue;
+        }
+        hadUpstreamFailure = true;
+        return null;
+      }
+    }
+    hadUpstreamFailure = true;
+    return null;
+  };
+
+  for (let start = 0; start < normalizedSources.length; start += VERIFY_MAX_CONCURRENCY) {
+    const batch = normalizedSources.slice(start, start + VERIFY_MAX_CONCURRENCY);
+    const batchOut = await Promise.all(batch.map((src) => verifyOne(src)));
+    for (const entry of batchOut) {
+      if (entry) results.push(entry);
+    }
+  }
+
+  return {
+    ok: true,
+    results,
+    fallbackUsed: results.length === 0 && hadUpstreamFailure,
+    model: activeModelUsed,
+    provider: results.length > 0 ? 'Google Gemini (Direct)' : undefined,
+    reason: results.length === 0 && hadUpstreamFailure ? 'upstream_error' : undefined,
+  };
+}
+
