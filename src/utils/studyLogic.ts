@@ -1370,6 +1370,83 @@ export function validateStudyRoomInput(params: {
   return { ok: true };
 }
 
+export const ENGLISH_LESSON_MODE_MARKER = 'RESPONSE LANGUAGE: NATURAL ENGLISH';
+
+/**
+ * Determines whether a Study Room explanation (and its "Secret Keyword" memory hook)
+ * should be written in pure, natural English matching an English-taught lesson/curriculum
+ * (e.g., Mathematics lesson "Interior Angle Bisector").
+ *
+ * Strict Arabic-only humanities subjects (Philosophy & Logic, Arabic, History, Religion)
+ * ALWAYS return false.
+ */
+export function shouldRespondInEnglish(params: {
+  subjectNameAr?: string;
+  subjectId?: SubjectId;
+  isStrictArabicFlag?: boolean;
+  languageSchoolMode?: boolean;
+  branchTitle?: string;
+  lessonTitle?: string;
+  specificPart?: string;
+  userQuery?: string;
+  activeSources?: SourceItem[];
+  researchBrief?: string;
+}): boolean {
+  if (
+    isStrictArabicSubject(
+      params.subjectNameAr || '',
+      params.subjectId,
+      params.isStrictArabicFlag
+    )
+  ) {
+    return false;
+  }
+  if (params.subjectId === 'german' || params.subjectId === 'english') {
+    return false;
+  }
+
+  // If the student explicitly wrote an Arabic prompt/question, respect Arabic
+  const userQuery = (params.userQuery || '').trim();
+  if (userQuery && /[\u0600-\u06FF]{2,}/.test(userQuery)) {
+    return false;
+  }
+
+  const lesson = (params.lessonTitle || '').trim();
+  const specific = (params.specificPart || '').trim();
+  const subjectName = (params.subjectNameAr || '').trim();
+
+  const countAlpha = (s: string) => ({
+    latin: (s.match(/[A-Za-z]/g) || []).length,
+    arabic: (s.match(/[\u0600-\u06FF]/g) || []).length,
+  });
+
+  const lessonCounts = countAlpha(lesson || specific);
+  const isEnglishTitle = lessonCounts.latin >= 4 && lessonCounts.arabic === 0;
+
+  if (!isEnglishTitle) {
+    return false;
+  }
+
+  // If source material or research brief contains substantial Arabic prose (bilingual Egyptian book),
+  // keep bilingual Egyptian Arabic mode; otherwise use pure, natural English!
+  const sampleParts: string[] = [];
+  if (params.researchBrief) {
+    sampleParts.push(params.researchBrief.slice(0, 2000));
+  } else if (Array.isArray(params.activeSources) && params.activeSources.length > 0) {
+    for (const s of params.activeSources.slice(0, 3)) {
+      if (s?.content) sampleParts.push(s.content.slice(0, 1500));
+    }
+  }
+  if (sampleParts.length > 0) {
+    const srcCounts = countAlpha(sampleParts.join('\n'));
+    if (srcCounts.arabic > 20 && srcCounts.arabic / (srcCounts.latin + 1) > 0.35) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export function buildModeSystemPrompt(params: {
   modeId: StudyModeId;
   basePersona: string;
@@ -1406,10 +1483,26 @@ export function buildModeSystemPrompt(params: {
   } = params;
 
   const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId, isStrictArabicFlag);
+  const englishLessonMode =
+    !strictArabic &&
+    shouldRespondInEnglish({
+      subjectNameAr,
+      subjectId,
+      isStrictArabicFlag,
+      languageSchoolMode,
+      branchTitle,
+      lessonTitle,
+      specificPart,
+      userQuery,
+      activeSources,
+      researchBrief,
+    });
 
   const effectivePersona = strictArabic
     ? sanitizePersonaForStrictArabic(basePersona)
-    : basePersona;
+    : englishLessonMode
+      ? `You are an expert, encouraging high-school teacher explaining "${subjectNameAr}" in crystal-clear, natural English.`
+      : basePersona;
 
   const trackLine =
     !strictArabic && isEnglish
@@ -1444,11 +1537,15 @@ export function buildModeSystemPrompt(params: {
 
   const stemLanguageLine = strictArabic
     ? `\nتعليمات اللغة الإلزامية الصارمة: ${STRICT_ARABIC_SYSTEM_INSTRUCTION}`
-    : buildNonStrictLanguageRule();
+    : englishLessonMode
+      ? `\n${ENGLISH_LESSON_MODE_MARKER}\nMandatory Language Rule:\n- Write the ENTIRE explanation, headings, tables, examples, diagrams, and Secret Keyword in clear, natural English matching the subject/lesson terminology.\n- Do NOT write the explanation in Egyptian Arabic and do NOT mix translated Arabic labels, headings, or terms into an English lesson.\n- NEVER echo prompt meta-instructions or formatting notes into the student-facing response.`
+      : buildNonStrictLanguageRule();
 
   const exceptionsRuleMarkdown = strictArabic
     ? `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دايماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه كل الحالات الشاذة والقيود والاستثناءات العلمية أو اللغوية أو التاريخية والتريكات الدقيقة اللي بيقع فيها الطلاب في الامتحانات بالعامية المصرية؛ ولو القاعدة مطلقة وضّح بدقة حدود تطبيقها وإمتى مش بتنطبق.`
-    : `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دائماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه جميع الحالات الشاذة، القيود (مثل القسمة على صفر، قيود المجال Domain، أو الجذور السالبة)، الاستثناءات النحوية أو العلمية، والحالات الحدية (Edge Cases) التي يقع فيها الطلاب في الامتحانات؛ وإذا كانت القاعدة مطلقة فوضح بدقة حدود تطبيقها ومتى لا تنطبق.`;
+    : englishLessonMode
+      ? `- **Mandatory Final Section (Edge Cases & Exceptions):** Always end with a clear section titled \`## Edge Cases & Exceptions\` covering every restriction (e.g., division by zero, domain limits, degenerate/parallel cases, boundary conditions) and classic exam traps.`
+      : `- **قسم إلزامي في نهاية الشرح (الحالات الشاذة والاستثناءات):** اختم الشرح دائماً بقسم واضح بعنوان \`## الحالات الشاذة والاستثناءات الخاصة بالقاعدة\` تذكر فيه جميع الحالات الشاذة، القيود (مثل القسمة على صفر، قيود المجال Domain، أو الجذور السالبة)، الاستثناءات النحوية أو العلمية، والحالات الحدية (Edge Cases) التي يقع فيها الطلاب في الامتحانات؛ وإذا كانت القاعدة مطلقة فوضح بدقة حدود تطبيقها ومتى لا تنطبق.`;
 
   const cleanSpecificPart = (specificPart || '').trim();
   const cleanLessonTarget = (lessonTitle || '').trim();
@@ -1462,8 +1559,9 @@ export function buildModeSystemPrompt(params: {
       ? cleanBranchTarget
       : cleanLessonTarget || cleanSpecificPart || cleanBranchTarget;
 
-  let sourcesContext =
-    '\n\nملاحظة: الطالب لم يفعّل مصادر مرفوعة لهذه المادة بعد، فاشرح بناءً على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) مع تذكيره بلطف في جملة قصيرة أنه يمكنه رفع مصادر المادة من قسم "مصادر المنهج" لدقة أعلى.';
+  let sourcesContext = englishLessonMode
+    ? '\n\nNote: No active uploaded sources are attached for this subject yet. Explain thoroughly according to the official curriculum standard and briefly remind the student they can upload sources in Sources Hub for higher accuracy.'
+    : '\n\nملاحظة: الطالب لم يفعّل مصادر مرفوعة لهذه المادة بعد، فاشرح بناءً على المنهج الرسمي المصري للصف الأول الثانوي (نظام البكالوريا) مع تذكيره بلطف في جملة قصيرة أنه يمكنه رفع مصادر المادة من قسم "مصادر المنهج" لدقة أعلى.';
 
   const trimmedResearchBrief = (researchBrief || '').trim();
   if (trimmedResearchBrief) {
@@ -1472,9 +1570,13 @@ export function buildModeSystemPrompt(params: {
       : trimmedResearchBrief;
     const briefDirective = strictArabic
       ? `تم فحص ومراجعة جميع مصادر الطالب النشطة (${activeSources.length} مصدر) من أول صفحة حتى آخر صفحة واستخراج «فهرس المحاور وملخص الحقائق المنهجية الموثقة» التالي. التزم في شرحك وإجاباتك وأمثلتك بتغطية كل محور وكل فقرة واردة في هذا الملخص الموثّق بالترتيب من البداية حتى النهاية بدقة تامة دون تخطي أي قسم متأخر ودون تكرار أي بطاقة صفحة أكثر من مرة، وبأسلوب العامية المصرية الخالصة السلسة والمسترسلة بدون حشو وسوم مصادر خام أو معرفات أجنبية وسط الجمل (ضع المراجع العربية المقروءة فقط في نهاية الأقسام أو في قسم ختامي مختصر بعنوان ## المصادر المستخدمة في الشرح)، وبصفر كلمات إنجليزية أو حروف لاتينية.`
-      : `تم فحص ومراجعة جميع مصادر الطالب النشطة (${activeSources.length} مصدر — تشمل كامل صفحات الدرس بالترتيب التصاعدي وتفريغات فيديوهات اليوتيوب المرتبطة به) واستخراج «فهرس المحاور وملخص الحقائق المنهجية الموثقة» التالي. التزم التزاماً صارماً بتغطية **جميع المحاور الواردة في الفهرس بالترتيب من أول محور حتى آخر محور** دون تخطي أي قسم متأخر، مع: (1) كتابة شرح مصري سلس ومسترسل بدون مقاطعة ومنع حشو وسوم المصادر الخام (مثل [... OCR مصدر كتاب مصور]) أو معرفات اليوتيوب (مثل zaqwp-8MPk) وسط الجمل، ووضع المراجع المقروءة (مثل: المعاصر - ص 283 أو فيديو الشرح - دقيقة 02:15) فقط في نهاية الأقسام أو في قسم ختامي مختصر بعنوان ## المصادر المستخدمة في الشرح؛ (2) الحفاظ على المصطلحات العلمية والرياضية بالإنجليزية وكتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)؛ (3) عدم تكرار أي وسم صفحة [[SOURCE_PAGE:...]] أو [PAGE_IMAGE:...] لنفس الصفحة، وكتابة أي مخطط mermaid بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة مثل NodeA["Concept A"] --> NodeB["Concept B"].`;
+      : englishLessonMode
+        ? `All active verified sources (${activeSources.length}) were examined in full to produce the curriculum fact brief below. Cover every outlined section in order in clear, natural English (zero Arabic mixing), with clean LaTeX equations ($...$ / $$...$$), double-escaped backslashes inside \`\`\`diagram JSON strings, and readable citations only at section ends or under "## Sources Used". Never echo meta-instructions.`
+        : `تم فحص ومراجعة جميع مصادر الطالب النشطة (${activeSources.length} مصدر — تشمل كامل صفحات الدرس بالترتيب التصاعدي وتفريغات فيديوهات اليوتيوب المرتبطة به) واستخراج «فهرس المحاور وملخص الحقائق المنهجية الموثقة» التالي. التزم التزاماً صارماً بتغطية **جميع المحاور الواردة في الفهرس بالترتيب من أول محور حتى آخر محور** دون تخطي أي قسم متأخر، مع: (1) كتابة شرح مصري سلس ومسترسل بدون مقاطعة ومنع حشو وسوم المصادر الخام (مثل [... OCR مصدر كتاب مصور]) أو معرفات اليوتيوب (مثل zaqwp-8MPk) وسط الجمل، ووضع المراجع المقروءة (مثل: المعاصر - ص 283 أو فيديو الشرح - دقيقة 02:15) فقط في نهاية الأقسام أو في قسم ختامي مختصر بعنوان ## المصادر المستخدمة في الشرح؛ (2) الحفاظ على المصطلحات العلمية والرياضية بالإنجليزية وكتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)؛ (3) عدم تكرار أي وسم صفحة [[SOURCE_PAGE:...]] أو [PAGE_IMAGE:...] لنفس الصفحة، وكتابة أي مخطط mermaid بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة مثل NodeA["Concept A"] --> NodeB["Concept B"].`;
 
-    sourcesContext = `\n\n--- ملخص الحقائق المنهجية الموثقة (تم التحقق من جميع مصادر الطالب النشطة) ---\n${briefDirective}\n\n${safeBrief}`;
+    sourcesContext = englishLessonMode
+      ? `\n\n--- Verified Curriculum Fact Brief ---\n${briefDirective}\n\n${safeBrief}`
+      : `\n\n--- ملخص الحقائق المنهجية الموثقة (تم التحقق من جميع مصادر الطالب النشطة) ---\n${briefDirective}\n\n${safeBrief}`;
   } else if (activeSources.length > 0) {
     const isFullBookReviewMode =
       (modeId === 'comprehensive_review' || modeId === 'comprehensive_exam') &&
@@ -1552,7 +1654,7 @@ export function buildModeSystemPrompt(params: {
   const modeRules: Record<StudyModeId, string> = strictArabic
     ? {
         detailed: `وضع الشرح: "بالتفصيل"
-- **قسم «كلمة السر» الإلزامي (في بداية الشرح مباشرة):** ابدأ الإجابة فوراً بعنوان واضح \`## كلمة السر\` وتحته جملة واحدة بس سهلة النطق وحلوة ولزجة في الدماغ ومبتكرة (زي مثل شعبي لطيف أو اختصار ذهني سريع الحفظ) تختصر جوهر الدرس كله وقاعدته الأساسية عشان الطالب يفتكره في ثانية واحدة وقت المراجعة والامتحان. **ممنوع منعاً باتاً وجود أي كلمة إنجليزية أو حرف لاتيني أو رمز أجنبي داخل «كلمة السر» — عربي مصري خالص 100%.**
+- **قسم «كلمة السر» الإلزامي (في بداية الشرح مباشرة):** ابدأ الإجابة فوراً بعنوان واضح \`## كلمة السر\` وتحته **هوك حفظ قصير وإيقاعي وجذاب وسهل النطق (من 5 إلى 12 كلمة فقط)** يعلَق في الدماغ فوراً ويفكّر الطالب بفكرة الدرس كلها في ثانية واحدة (زي مثل لطيف أو قافية خفيفة). **ممنوع تماماً** كتابة تعريف مدرسي جاف أو جملة طويلة منسوخة من الكتاب، وممنوع تماماً تسريب أي ملاحظات تنسيق أو تعليمات. **ممنوع منعاً باتاً وجود أي كلمة إنجليزية أو حرف لاتيني أو رمز أجنبي داخل «كلمة السر» — عربي مصري خالص 100%.**
 - ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بالعامية المصرية البسيطة والواضحة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية)، واستشهد مباشرة بكل جزء في المصادر والمقالات والصور المرفقة من غير أي اختصار أو حذف لأي جزئية.
 - التزم بالبنية التعليمية العميقة الإلزامية التالية لكل عنصر ومحور فرعي في الدرس:
   1) **الشرح الفيزيائي / العلمي والمنهجي العميق:** كيف تحدث الظاهرة أو الفكرة أو الحدث ولماذا (الآلية الكاملة والأسباب والنتائج خطوة بخطوة، وليس مجرد تعريف سطري).
@@ -1607,9 +1709,20 @@ ${exceptionsRuleMarkdown}`,
 - اكتب الامتحان الشامل كاملاً ونموذج الإجابة بالعامية المصرية الواضحة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).`,
       }
     : {
-        detailed: `وضع الشرح: "بالتفصيل"
-- **قسم «كلمة السر» الإلزامي (في بداية الشرح مباشرة):** ابدأ الإجابة فوراً بعنوان واضح \`## كلمة السر\` وتحته جملة واحدة فقط سهلة النطق وجذابة ومبتكرة وسريعة الحفظ (Mnemonic / Catchphrase) تختصر جوهر الدرس كله وقاعدته الأساسية عشان الطالب يراجعه ويفتكره فوراً في الامتحان.
-- ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء من أول صفحة حتى آخر صفحة بدون تخطي أي قسم متأخر، بالعامية المصرية الواضحة مع الحفاظ دائماً على جميع المصطلحات العلمية والرياضية والتقنية بالإنجليزية/اللاتينية (مثل: Humidity, Atmospheric Pressure, Condensation) والمعادلات بصيغة LaTeX ($ ... $ أو $$ ... $$) السليمة (مثل \\frac{AB}{AC} و \\sqrt{x}، ومضاعفة الشرطة المائلة \\\\frac داخل JSON المخططات \`\`\`diagram) مع الحفاظ الصارم على علامات التساوي (=) وجميع العمليات (+, -, \\times, \\div, \\rightarrow) بدون تحريف، وعدم تكرار بطاقة أي صفحة مصدر أكثر من مرة واحدة.
+        detailed: englishLessonMode
+          ? `Study Mode: "Detailed Explanation" (Natural English)
+- **Mandatory "Secret Keyword" Hook (first line of the response):** Start immediately with \`## Secret Keyword\` followed by ONE **short, punchy, rhythmic, catchy, super easy-to-pronounce memory hook (strictly 5–12 words)** in natural English that triggers instant recall of the entire lesson (style example: *"Split the angle, match the sides, slice the base!"*). **NEVER** write a dry textbook definition, a long theorem paraphrase, or meta-commentary.
+- **No Shallow Summaries:** Explain every concept, theorem, proof intuition, and worked example deeply and clearly from first page to last page in **pure, natural English** matching the lesson terminology—NEVER write in Egyptian Arabic or mix translated Arabic labels/headings, and NEVER echo formatting notes or prompt instructions (like "in short and using LaTeX equations:").
+- Follow this deep 5-part structure for every major concept:
+  1) **Core Concept & Intuition:** Explain why the rule works step by step, not just a one-line definition.
+  2) **Formulas, Ratios & Relationships:** Present exact formulas in clean LaTeX (\`$...$\` or \`$$...$$\`), keeping accurate \`=\` signs and operators (e.g., \`\\frac{AB}{AC} = \\frac{BD}{DC}\`, \`\\sqrt{x}\`). Inside \`\`\`diagram JSON strings, always double-escape backslashes (\`\\\\frac\`, \`\\\\sqrt\`, \`\\\\times\`, \`\\\\theta\`).
+  3) **Organized Comparison Table:** Use a crisp Markdown table comparing related cases or formulas.
+  4) **Worked Examples & Exam Reasoning ("Why / What If"):** Solve concrete examples step by step and highlight common mistakes.
+  5) **High-Contrast Visual Figure:** For geometry/spatial math or physics examples (triangles, angle bisectors, parallel lines, circles, vectors), emit a high-contrast \`\`\`svg figure on background \`#0b1528\` with bright strokes (\`#38bdf8\`, \`#34d399\`, \`#fbbf24\`, \`#a78bfa\`) and white labels (\`#f8fafc\`) matching exact vertex labels and side lengths from the example instead of dark stacked flowchart boxes; for concept hierarchies/comparisons, use a clean \`\`\`diagram JSON card in English.
+${exceptionsRuleMarkdown}`
+          : `وضع الشرح: "بالتفصيل"
+- **قسم «كلمة السر» الإلزامي (في بداية الشرح مباشرة):** ابدأ الإجابة فوراً بعنوان واضح \`## كلمة السر\` وتحته **هوك حفظ قصير وإيقاعي وجذاب وسهل النطق (من 5 إلى 12 كلمة فقط)** يعلَق في الدماغ فوراً ويفكّر الطالب بفكرة الدرس كلها في ثانية واحدة. **ممنوع تماماً** كتابة تعريف مدرسي جاف أو إعادة صياغة طويلة للقانون، وممنوع تسريب أي ملاحظات تنسيق أو تعليمات.
+- ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء من أول صفحة حتى آخر صفحة بدون تخطي أي قسم متأخر، بالعامية المصرية الواضحة مع الحفاظ دائماً على جميع المصطلحات العلمية والرياضية والتقنية بالإنجليزية/اللاتينية (مثل: Humidity, Atmospheric Pressure, Condensation) والمعادلات بصيغة LaTeX ($ ... $ أو $$ ... $$) السليمة (مثل \\frac{AB}{AC} و \\sqrt{x}، ومضاعفة الشرطة المائلة \\\\frac داخل JSON المخططات \`\`\`diagram) مع الحفاظ الصارم على علامات التساوي (=) وجميع العمليات (+, -, \\times, \\div, \\rightarrow) بدون تحريف، وعدم تكرار بطاقة أي صفحة مصدر أكثر من مرة واحدة، وممنوع تماماً تسريب أي ملاحظات أو تعليمات برومبت (مثل "يعني باختصار شديد وبصيغة رياضية دقيقة باستخدام معادلات LaTeX:") داخل الشرح.
 - التزم بالبنية التعليمية العميقة الإلزامية التالية لكل عنصر أو محور فرعي في الدرس:
   1) **الشرح الفيزيائي / العلمي العميق:** كيف تحدث الظاهرة ولماذا (الآلية العلمية خطوة بخطوة، وليس مجرد تعريف سطري).
   2) **العوامل المؤثرة والعلاقات الطردية والعكسية:** شرح كل عامل بالتفصيل مع القوانين والوحدات بصيغة LaTeX ($ ... $) السليمة.
@@ -1661,14 +1774,20 @@ ${exceptionsRuleMarkdown}`,
 - استخدم المصطلحات الإنجليزية المعتمدة لطلاب مدارس اللغات، ووزّع الأسئلة على كافة دروس الوحدة وفق الأوزان النسبية والمستويات المعرفية الرسمية مع جدول الدرجات وقسم ختامي بعنوان \`## نموذج الإجابة الرسمي وتوزيع الدرجات\`.`,
       };
 
-  const studentNameNote = buildStudentNamePersonalizationRule(studentName, strictArabic);
+  const studentNameNote = buildStudentNamePersonalizationRule(
+    studentName,
+    strictArabic,
+    englishLessonMode
+  );
   const studentNameBlock = studentNameNote ? `\n\n${studentNameNote}` : '';
 
   const strictLessonScopeBlock =
     cleanLessonTarget && !isLessonLockedForMode(modeId)
       ? strictArabic
         ? `\n\n### نطاق الدرس الصارم (التزام إلزامي):\n- اشرح حصرياً درس «${cleanLessonTarget}»${cleanBranchTarget ? ` ضمن فرع «${cleanBranchTarget}»` : ''}${cleanSpecificPart ? ` وبالتحديد جزء «${cleanSpecificPart}»` : ''}.\n- ممنوع منعاً باتاً التطرق لأي دروس أخرى أو موضوعات جانبية غير مطلوبة حتى لو ظهرت في ملفات مراجعة عامة أو كانت ضمن نفس المادة.`
-        : `\n\n### نطاق الدرس الصارم (Strict Lesson Scope — التزام إلزامي):\n- اشرح **فقط وحصرياً** الدرس المحدد: «${cleanLessonTarget}»${cleanBranchTarget ? ` ضمن الوحدة/الفرع «${cleanBranchTarget}»` : ''}${cleanSpecificPart ? ` والجزء المحدد «${cleanSpecificPart}»` : ''}.\n- ممنوع منعاً باتاً إنشاء أي أقسام أو قوانين أو أمثلة أو ملخصات عن دروس أخرى غير مطلوبة حتى لو وردت في ملفات مراجعة شاملة أو ضمن نفس المنهج (مثلاً إذا كان الدرس عن Angle Bisectors، ممنوع تماماً ذكر Complex / Imaginary Numbers أو Quadratic Equations / Discriminants أو Trigonometry conversions).`
+        : englishLessonMode
+          ? `\n\n### Strict Lesson Scope (Mandatory):\n- Teach **ONLY** the selected lesson: "${cleanLessonTarget}"${cleanBranchTarget ? ` under "${cleanBranchTarget}"` : ''}${cleanSpecificPart ? ` focusing specifically on "${cleanSpecificPart}"` : ''}.\n- NEVER add sections, formulas, examples, or summaries from unrelated lessons even if they appear in broad review files (e.g., for Angle Bisectors, never include Complex/Imaginary Numbers, Quadratic Discriminants, or Trigonometry conversions).`
+          : `\n\n### نطاق الدرس الصارم (Strict Lesson Scope — التزام إلزامي):\n- اشرح **فقط وحصرياً** الدرس المحدد: «${cleanLessonTarget}»${cleanBranchTarget ? ` ضمن الوحدة/الفرع «${cleanBranchTarget}»` : ''}${cleanSpecificPart ? ` والجزء المحدد «${cleanSpecificPart}»` : ''}.\n- ممنوع منعاً باتاً إنشاء أي أقسام أو قوانين أو أمثلة أو ملخصات عن دروس أخرى غير مطلوبة حتى لو وردت في ملفات مراجعة شاملة أو ضمن نفس المنهج (مثلاً إذا كان الدرس عن Angle Bisectors، ممنوع تماماً ذكر Complex / Imaginary Numbers أو Quadratic Equations / Discriminants أو Trigonometry conversions).`
       : '';
 
   const finalStrictReminder = strictArabic
@@ -1676,7 +1795,7 @@ ${exceptionsRuleMarkdown}`,
     : '';
 
   return `${effectivePersona}
-المادة الحالية: ${subjectNameAr}${trackLine}${stemLanguageLine}${studentNameBlock}${strictLessonScopeBlock}
+${englishLessonMode ? `Subject: ${subjectNameAr}` : `المادة الحالية: ${subjectNameAr}`}${trackLine}${stemLanguageLine}${studentNameBlock}${strictLessonScopeBlock}
 
 ${modeRules[modeId]}${sourcesContext}${finalStrictReminder}`;
 }

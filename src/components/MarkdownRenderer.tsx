@@ -27,6 +27,7 @@ import {
 } from '../utils/pdfExtractor';
 import {
   cleanLeakedInlineSourceTags,
+  cleanLeakedPromptInstructions,
   deduplicatePageImageTags,
   extractReferencedSourceIdsFromMarkdown,
   isWebImageForbiddenSubject,
@@ -1985,7 +1986,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     const cleanInput = isWebImagesBlocked
       ? stripWebImageDirectives(content || '')
       : content || '';
-    const cleanedInlineTags = cleanLeakedInlineSourceTags(cleanInput);
+    const cleanedInlineTags = cleanLeakedPromptInstructions(
+      cleanLeakedInlineSourceTags(cleanInput)
+    );
     const dedupedPages = deduplicatePageImageTags(cleanedInlineTags);
     const sanitizedEquations = isStrictArabic
       ? dedupedPages

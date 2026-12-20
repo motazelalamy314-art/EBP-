@@ -2117,6 +2117,119 @@ test('detectUncoveredOutlineSections and buildPart2ContinuationPrompt trigger se
   assert.ok(strictPart2.includes('الحالات الشاذة والاستثناءات'));
 });
 
+test('shouldRespondInEnglish and buildModeSystemPrompt switch English-titled STEM lessons to pure natural English while preserving strict Arabic-only and bilingual Egyptian modes', async () => {
+  const {
+    ENGLISH_LESSON_MODE_MARKER,
+    shouldRespondInEnglish,
+  } = await import('./studyLogic.ts');
+  const { buildStudentNamePersonalizationRule } = await import('./authLogic.ts');
+
+  // English Math lesson with no sources or English sources -> English mode
+  assert.equal(
+    shouldRespondInEnglish({
+      subjectId: 'math',
+      subjectNameAr: 'Mathematics',
+      branchTitle: 'Unit 3: Similarity',
+      lessonTitle: 'Interior Angle Bisector',
+      activeSources: [],
+    }),
+    true
+  );
+
+  // Strict Arabic-only subjects -> ALWAYS false even with English lesson text
+  for (const strictSub of [
+    { id: 'philosophy' as const, name: 'الفلسفة والمنطق' },
+    { id: 'arabic' as const, name: 'اللغة العربية' },
+    { id: 'history' as const, name: 'التاريخ' },
+    { id: 'religion' as const, name: 'التربية الدينية' },
+  ]) {
+    assert.equal(
+      shouldRespondInEnglish({
+        subjectId: strictSub.id,
+        subjectNameAr: strictSub.name,
+        lessonTitle: 'Interior Angle Bisector',
+        activeSources: [],
+      }),
+      false
+    );
+  }
+
+  // Explicit Arabic user query -> stays Arabic/bilingual
+  assert.equal(
+    shouldRespondInEnglish({
+      subjectId: 'math',
+      subjectNameAr: 'Mathematics',
+      lessonTitle: 'Interior Angle Bisector',
+      userQuery: 'اشرحلي منصف الزاوية الداخلية بالمصري',
+      activeSources: [],
+    }),
+    false
+  );
+
+  // Predominantly Arabic source content -> stays bilingual Egyptian mode
+  const arabicMixedContent = 'شرح مفصل للضغط الجوي Atmospheric Pressure وقياسه بالبارومتر. '.repeat(20);
+  assert.equal(
+    shouldRespondInEnglish({
+      subjectId: 'science',
+      subjectNameAr: 'Integrated Science',
+      lessonTitle: 'Lesson 3: Atmospheric Pressure & Humidity',
+      activeSources: [
+        {
+          id: 'src_mixed',
+          subjectId: 'science',
+          title: 'Mixed OCR',
+          type: 'ministry_book',
+          content: arabicMixedContent,
+          charCount: arabicMixedContent.length,
+          active: true,
+          createdAt: '2026-12-20T00:00:00Z',
+        },
+      ],
+    }),
+    false
+  );
+
+  // buildModeSystemPrompt in detailed mode for English Math -> pure English + catchy 5-12 word hook
+  const engMathPrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'Mathematics',
+    subjectId: 'math',
+    languageSchoolMode: true,
+    branchTitle: 'Unit 3: Geometry',
+    lessonTitle: 'Interior Angle Bisector',
+    activeSources: [],
+    studentName: 'Omar Khaled',
+  });
+  assert.ok(engMathPrompt.includes(ENGLISH_LESSON_MODE_MARKER));
+  assert.ok(engMathPrompt.includes('## Secret Keyword'));
+  assert.match(engMathPrompt, /5[–-]12 words/);
+  assert.ok(engMathPrompt.includes('Omar'));
+  assert.equal(engMathPrompt.includes('السبب الرياضي'), false);
+  assert.equal(engMathPrompt.includes('منصف الزاوية'), false);
+  assert.equal(engMathPrompt.includes('رأس الزاوية'), false);
+
+  // English personalization rule leaves guest mode empty and uses English for signed-in student
+  assert.equal(buildStudentNamePersonalizationRule('', false, true), '');
+  const engPersonal = buildStudentNamePersonalizationRule('Omar Khaled', false, true);
+  assert.ok(engPersonal.includes('Omar'));
+  assert.equal(/[\u0600-\u06FF]/.test(engPersonal), false);
+
+  // Strict Arabic-only detailed prompt enforces upgraded 5-12 word hook rule with ZERO Latin letters
+  const strictHistoryDetailed = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'التاريخ',
+    subjectId: 'history',
+    lessonTitle: 'عصر الدولة القديمة',
+    activeSources: [],
+  });
+  assert.ok(strictHistoryDetailed.includes('## كلمة السر'));
+  assert.match(strictHistoryDetailed, /5 إلى 12 كلمة/);
+  assert.equal(/[A-Za-z]/.test(strictHistoryDetailed), false);
+});
+
+
 
 
 

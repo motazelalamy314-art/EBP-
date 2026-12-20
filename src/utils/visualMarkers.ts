@@ -2001,6 +2001,83 @@ export function cleanLeakedInlineSourceTags(markdown: string): string {
   return result.replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/**
+ * Strips leaked prompt meta-instructions and formatting notes (such as
+ * "يعني باختصار شديد وبصيغة رياضية دقيقة باستخدام معادلات LaTeX:") from student-facing
+ * explanations outside fenced code blocks while leaving actual math and content untouched.
+ */
+export function cleanLeakedPromptInstructions(markdown: string): string {
+  const text = markdown || '';
+  if (!text) return '';
+
+  const codeRanges = findCodeFenceRanges(text);
+
+  const cleanChunk = (chunk: string): string => {
+    let out = chunk;
+
+    // 1) Arabic leaked formatting/meta instructions (often echoed verbatim from system rules)
+    out = out.replace(
+      /[ \t]*(?:يعني\s+)?باختصار\s+شديد\s+وبصيغة\s+رياضية\s+دقيقة\s+باستخدام\s+معادلات\s+LaTeX\s*[:：]?/gi,
+      ''
+    );
+    out = out.replace(
+      /[ \t]*بصيغة\s+رياضية\s+دقيقة\s+باستخدام\s+معادلات\s+LaTeX\s*[:：]?/gi,
+      ''
+    );
+    out = out.replace(
+      /[ \t]*\(?\s*باستخدام\s+معادلات\s+LaTeX(?:\s+(?:السليمة|الدقيقة|الواضحة|الصحيحة))?\s*\)?\s*[:：]?/gi,
+      ''
+    );
+    out = out.replace(
+      /^[ \t]*(?:ملاحظة\s+للمنصة|تعليمات\s+النظام|وفقاً\s+للتعليمات|حسب\s+تعليمات\s+البرومبت)\s*[:：][^\n]*$/gim,
+      ''
+    );
+    out = out.replace(
+      /^[ \t]*ممنوع\s+التلخيص\s+السطحي[^\n]*$/gim,
+      ''
+    );
+
+    // 2) English leaked formatting/meta instructions
+    out = out.replace(
+      /[ \t]*(?:Note:\s*)?(?:in\s+short\s+and\s+)?(?:in\s+)?(?:an?\s+)?(?:exact|accurate|proper|clean)\s+math(?:ematical)?\s+format\s+using\s+LaTeX(?:\s+equations?|\s+notation)?\s*[:：]?/gi,
+      ''
+    );
+    out = out.replace(
+      /^[ \t]*RESPONSE\s+LANGUAGE\s*:\s*NATURAL\s+ENGLISH[^\n]*$/gim,
+      ''
+    );
+
+    // 3) Clean leftover empty punctuation/parentheses and extra inline spaces
+    out = out
+      .replace(/\(\s*[-–—|،,:]*\s*\)/g, '')
+      .replace(/^[ \t]*[:：][ \t]*$/gm, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/[ \t]+([،؛:.؟!])/g, '$1')
+      .replace(/[ \t]+\n/g, '\n');
+
+    return out;
+  };
+
+  if (codeRanges.length === 0) {
+    return cleanChunk(text).replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  let result = '';
+  let cursor = 0;
+  for (const range of codeRanges) {
+    if (range.start > cursor) {
+      result += cleanChunk(text.slice(cursor, range.start));
+    }
+    result += text.slice(range.start, range.end);
+    cursor = range.end;
+  }
+  if (cursor < text.length) {
+    result += cleanChunk(text.slice(cursor));
+  }
+
+  return result.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export interface PreparedMermaidResult {
   code: string;
   isValidStructure: boolean;

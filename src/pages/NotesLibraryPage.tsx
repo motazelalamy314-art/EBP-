@@ -262,10 +262,16 @@ export const NotesLibraryPage: React.FC<NotesLibraryPageProps> = ({
                       {new Date(entry.updatedAt || entry.createdAt).toLocaleDateString('ar-EG')}
                     </span>
                   </div>
-                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  <div
+                    dir="auto"
+                    className="text-xs font-semibold text-slate-600 dark:text-slate-300"
+                  >
                     {entry.lessonTitle}
                   </div>
-                  <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-relaxed">
+                  <p
+                    dir="auto"
+                    className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-relaxed"
+                  >
                     {entry.phrase}
                   </p>
                 </div>

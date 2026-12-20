@@ -106,6 +106,49 @@ test('buildModeSystemPrompt for "بالتفصيل" requires "كلمة السر" 
     activeSources: [],
     lessonTitle: 'Atmospheric Pressure',
   });
-  assert.match(stemPrompt, /## كلمة السر/);
+  assert.match(stemPrompt, /## Secret Keyword/);
   assert.doesNotMatch(stemPrompt, /ملاحظة تواصل شخصي دافئ/);
 });
+
+test('extractSecretKeyword supports English Secret Keyword / Memory Hook headings and strips leaked formatting notes', () => {
+  const englishHeadingDoc = `
+## Secret Keyword
+> **Split the angle, split the base—match the sides, win the race!**
+
+## 1. Deep Conceptual Explanation
+Here is the rest of the English geometry lesson...
+`;
+  assert.equal(
+    extractSecretKeyword(englishHeadingDoc),
+    'Split the angle, split the base—match the sides, win the race!'
+  );
+
+  const memoryHookDoc = `
+## Memory Hook
+Bisector splits opposite side just like the two adjacent sides!
+`;
+  assert.equal(
+    extractSecretKeyword(memoryHookDoc),
+    'Bisector splits opposite side just like the two adjacent sides!'
+  );
+
+  const inlineEnglishDoc = `Welcome!
+**Secret Keyword:** Same ratio splits the base, every side stays in its place.
+---
+More content...`;
+  assert.equal(
+    extractSecretKeyword(inlineEnglishDoc),
+    'Same ratio splits the base, every side stays in its place.'
+  );
+
+  const leakedArabicNote = `
+## كلمة السر
+يعني باختصار شديد وبصيغة رياضية دقيقة باستخدام معادلات LaTeX:
+المنصف يقسم القاعدة بنفس نسبة الضلعين!
+`;
+  assert.equal(
+    extractSecretKeyword(leakedArabicNote),
+    'المنصف يقسم القاعدة بنفس نسبة الضلعين!'
+  );
+});
+

@@ -77,6 +77,12 @@ export const CLEAN_CITATION_AND_EQUATION_RULE =
 export const CLEAN_CITATION_STRICT_ARABIC_RULE =
   'قاعدة نظافة الاستشهاد بالمصادر: ممنوع منعاً باتاً حشو وسوم المصادر الداخلية الخام أو أي معرفات أو روابط أجنبية وسط جمل الشرح؛ اكتب الشرح بالعامية المصرية السلسة والمسترسلة بدون مقاطعة، وضع المراجع العربية المقروءة النظيفة (مثل: كتاب الوزارة - صفحة 26 أو فيديو الشرح - دقيقة 04:15) فقط في نهاية الأقسام أو في قسم ختامي مختصر بعنوان ## المصادر المستخدمة في الشرح بأسفل الدرس.';
 
+export const ENGLISH_CLEAN_CITATION_AND_EQUATION_RULE =
+  'Citation & Equation Hygiene (Mandatory): (1) Never inject raw internal OCR tags, video IDs, or URLs inside prose; place clean readable citations (e.g., Textbook - p. 52) only at section ends or under a short "## Sources Used" footer. (2) Write every formula in clean LaTeX ($...$ or $$...$$) with accurate equals signs (=) and operators (e.g., $\\frac{AB}{AC} = \\frac{BD}{DC}$, $\\sqrt{x}$); inside ```diagram JSON strings always double-escape backslashes (\\\\frac, \\\\sqrt, \\\\times, \\\\theta, \\\\text). (3) Never echo formatting notes or prompt instructions into the student-facing response. (4) Keep the ENTIRE explanation and Secret Keyword in clear, natural English with zero Egyptian Arabic mixing.';
+
+export const ENGLISH_VISUAL_DIAGRAM_RULE =
+  'When explaining a core concept (outside exam/quiz/Q&A/script modes), include 1-2 high-contrast visuals: for geometric/spatial math or physics examples (triangles, angle bisectors, parallel lines, circles, vectors), emit a ```svg figure matching exact vertex labels and measurements on a dark #0b1528 background with bright strokes (#38bdf8, #34d399, #fbbf24, #a78bfa) and white labels (#f8fafc); for concept hierarchies or comparisons, emit a ```diagram JSON block with English text and double-escaped LaTeX backslashes (\\\\frac, \\\\sqrt, \\\\times).';
+
 export const VISUAL_DIAGRAM_SYSTEM_RULE =
   'عند شرح أي درس أو مفهوم تعليمي جوهري في جميع المواد أو في محادثة المعلم (باستثناء أوضاع الامتحانات والاختبارات وبنك الأسئلة وأسئلة وأجوبة والاسكريبت)، يجب أن يتضمن الشرح 1–2 مخطط تفصيلي على الأقل بصيغة ```diagram بداخلها كائن JSON صالح بهذا البناء الحرفي: {"title": "عنوان المخطط", "type": "hierarchy", "nodes": [{"id": "1", "parentId": null, "title": "الفكرة الرئيسية", "subtitle": "شرح مختصر"}, {"id": "2", "parentId": "1", "title": "الفرع الأول", "subtitle": "القاعدة والمثال"}, {"id": "3", "parentId": "1", "title": "الفرع الثاني", "subtitle": "القاعدة والمثال"}]} (ويمكن استخدام "type": "comparison" عند المقارنات). يُمنع تماماً استخدام صيغة mermaid بعناوين عربية أو flowchart غير موثق أو mindmap أو كتابة كود <svg> خام؛ وعند استخدام كتلة ```mermaid في المواد العلمية واللغات يجب استخدام عناوين إنجليزية/لاتينية فقط محاطة بعلامات تنصيص مزدوجة وبعقدتين متصلتين على الأقل مثل: NodeA["Concept A"] --> NodeB["Concept B"]. في المعادلات الرياضية والعلمية بصيغة LaTeX ($ ... $ أو $$ ... $$)، حافظ بدقة صارمة على علامات التساوي (=) مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ وجميع العمليات (+, -, \\times, \\div, \\rightarrow) بدون استبدال (=) بعلامة (-)، وعند تضمين معادلات LaTeX داخل نصوص JSON في ```diagram يجب دائماً مضاعفة كل شرطة مائلة عكسية (مثل \\\\frac{AB}{AC} و \\\\sqrt{x} و \\\\times و \\\\theta و \\\\text{...}) مع إغلاق علامتي $...$ بإحكام حتى لا يتلف \\frac إلى rac{ أبداً، ولا تكرر أبداً وسم الصفحة [[SOURCE_PAGE:...]] أو [PAGE_IMAGE:...] لنفس رقم الصفحة أكثر من مرة واحدة، وممنوع حشو وسوم المصادر الخام أو معرفات اليوتيوب وسط جمل الشرح (اكتب مراجع مقروءة فقط في نهاية الأقسام أو في قسم ## المصادر المستخدمة في الشرح). في المواد غير الإنسانية (العلوم المتكاملة، الرياضيات، الفيزياء، الكيمياء، الأحياء، البرمجة، الإنجليزية، الألمانية) يجب الحفاظ على المصطلحات العلمية والرياضية والرموز والأكواد (مثل Atmospheric Pressure, Solar Radiation, for loop, Array, API, async/await) ومفردات وجمل اللغة الأجنبية مقترنة بالعامية المصرية سواء داخل النص أو داخل بطاقات ```diagram. أما في مواد اللغة العربية والفلسفة والمنطق والتربية الدينية فيُمنع منعاً باتاً استخدام [[WEB_IMAGE: ...]] أو أي كلمات أجنبية، بينما في التاريخ والعلوم المتكاملة والجغرافيا تُستخدم [[WEB_IMAGE: English Wikipedia Entity | وصف بالعربية]] للكيانات الواقعية فقط (مثل [[WEB_IMAGE: Muhammad Ali of Egypt | محمد علي باشا]] و[[WEB_IMAGE: Battle of Ain Jalut | معركة عين جالوت]] و[[WEB_IMAGE: Rosetta Stone | حجر رشيد]] و[[WEB_IMAGE: Suez Canal | قناة السويس]] و[[WEB_IMAGE: Caridea | الجمبري]]) ويُمنع استخدامها للمفاهيم المجردة.';
 
@@ -391,6 +397,22 @@ export function applyEgyptianArabicSystemRule(
     });
   }
 
+  const isEnglishLessonSystem = messages.some(
+    (m) =>
+      m.role === 'system' &&
+      typeof m.content === 'string' &&
+      m.content.includes('RESPONSE LANGUAGE: NATURAL ENGLISH')
+  );
+  if (isEnglishLessonSystem) {
+    return messages.map((msg) => {
+      if (msg.role !== 'system' || typeof msg.content !== 'string') {
+        return msg;
+      }
+      const cleaned = msg.content.split(EGYPTIAN_ARABIC_SYSTEM_RULE).join('').trim();
+      return cleaned === msg.content ? msg : { ...msg, content: cleaned };
+    });
+  }
+
   return messages.map((msg) => {
     if (msg.role !== 'system' || typeof msg.content !== 'string') {
       return msg;
@@ -521,6 +543,14 @@ export function buildOpenRouterPayload(params: {
       isExamOrQuizOrQaSystemPrompt(m.content)
   );
   const strictArabicActive = hasStrictArabicSystemDirective(normalizedMessages);
+  const isEnglishLessonPrompt =
+    !strictArabicActive &&
+    normalizedMessages.some(
+      (m) =>
+        m.role === 'system' &&
+        typeof m.content === 'string' &&
+        m.content.includes('RESPONSE LANGUAGE: NATURAL ENGLISH')
+    );
 
   const isSnapSolveSystemPrompt = normalizedMessages.some(
     (m) =>
@@ -562,8 +592,9 @@ export function buildOpenRouterPayload(params: {
       nextContent = `${nextContent}\n\n${ARABIC_NAHW_ACCURACY_SYSTEM_RULE}`;
     }
     const alreadyHasCleanCitationRule =
-      nextContent.includes('المصادر المستخدمة في الشرح') &&
-      nextContent.includes('بدون مقاطعة');
+      (nextContent.includes('المصادر المستخدمة في الشرح') &&
+        nextContent.includes('بدون مقاطعة')) ||
+      nextContent.includes('Citation & Equation Hygiene');
     if (
       hasExplicitSystem &&
       !params.jsonMode &&
@@ -574,7 +605,9 @@ export function buildOpenRouterPayload(params: {
       nextContent = `${nextContent}\n\n${
         strictArabicActive
           ? CLEAN_CITATION_STRICT_ARABIC_RULE
-          : CLEAN_CITATION_AND_EQUATION_RULE
+          : isEnglishLessonPrompt
+            ? ENGLISH_CLEAN_CITATION_AND_EQUATION_RULE
+            : CLEAN_CITATION_AND_EQUATION_RULE
       }`;
     }
     if (
@@ -588,7 +621,9 @@ export function buildOpenRouterPayload(params: {
       nextContent = `${nextContent}\n\n${
         strictArabicActive
           ? VISUAL_DIAGRAM_STRICT_ARABIC_RULE
-          : VISUAL_DIAGRAM_SYSTEM_RULE
+          : isEnglishLessonPrompt
+            ? ENGLISH_VISUAL_DIAGRAM_RULE
+            : VISUAL_DIAGRAM_SYSTEM_RULE
       }`;
     }
     return nextContent === m.content ? m : { ...m, content: nextContent };

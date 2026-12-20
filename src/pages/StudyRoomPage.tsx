@@ -39,6 +39,7 @@ import {
   isLessonLockedForMode,
   isLessonRequiredForMode,
   isStrictArabicSubject,
+  shouldRespondInEnglish,
   validateStudyRoomInput,
 } from '../utils/studyLogic';
 import {
@@ -604,29 +605,66 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         currentSubject.id,
         currentSubject.isStrictArabic
       );
+      const isEnglishLesson =
+        !isStrictArabic &&
+        shouldRespondInEnglish({
+          subjectNameAr: currentSubjectDisplay,
+          subjectId: currentSubject.id,
+          isStrictArabicFlag: currentSubject.isStrictArabic,
+          languageSchoolMode,
+          branchTitle: cleanBranchForRequest || undefined,
+          lessonTitle: activeLessonTarget || undefined,
+          specificPart: isSpecificMode ? specificPartText : undefined,
+          userQuery: userQuestion.trim() || undefined,
+          activeSources: verifiedSourcesForGeneration,
+          researchBrief: researchBrief || undefined,
+        });
       const detailedDefaultInstruction = isStrictArabic
-        ? `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي جملة واحدة بس سهلة النطق وحلوة وسريعة الحفظ تختصر جوهر الدرس كله وقاعدته الأساسية (عربي مصري خالص 100% بدون أي كلمات إنجليزية أو حروف لاتينية). وبعدها ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق من الألف للياء بناءً على كامل نصوص المصادر المرفقة بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات فيديوهات وسط الجمل (اجمع الإشارات المقروءة للمصادر فقط في نهاية الأقسام أو في قسم «## المصادر المستخدمة في الشرح» بأسفل الدرس)، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
-        : `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي جملة واحدة فقط سهلة النطق وجذابة وسريعة الحفظ تختصر جوهر الدرس كله وقاعدته الأساسية للمراجعة السريعة. وبعدها ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد أو تخطي آخر الدرس! اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات يوتيوب وسط الجمل (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ورسم توضيحي دقيق عالي التباين يطابق المثال المشروح حرفياً (إذا كان الدرس أو المثال هندسياً أو رياضياً أو مكانياً مثل مثلث أو منصف زاوية أو توازي أو دائرة فارسمه بصيغة \`\`\`svg بوضوح وتباين عالٍ على خلفية \`#0b1528\` مع خطوط مشرقة \`#38bdf8\` و\`#34d399\` و\`#fbbf24\` وكتابة نفس أسماء الرؤوس وأطوال الأضلاع والقياسات من المثال بدلاً من صناديق مخطط انسيابي رأسية داكنة؛ أما للمقارنات أو التسلسل المفاهيمي فاستخدم بطاقات \`\`\`diagram واضحة)، وقسم الحالات الشاذة والاستثناءات.`;
-      const promptParts = [
-        `المادة: ${currentSubjectDisplay}`,
-        cleanBranchForRequest ? `الوحدة / الفرع: ${cleanBranchForRequest}` : '',
-        effectiveLessonTitle ? `الدرس: ${effectiveLessonTitle}` : '',
-        specificPartText ? `الجزء المراد شرحه: ${specificPartText}` : '',
-        `الوضع المطلوب: ${currentModeMeta.label}`,
-        isSpecificMode
-          ? `اشرح حصرياً وبشكل مركز الجزء التالي فقط من المصادر المرفقة: "${specificPartText}"${
-              userQuestion.trim() ? `\nتوجيه إضافي من الطالب:\n${userQuestion.trim()}` : ''
-            }`
-          : userQuestion.trim()
-            ? isDetailedMode
-              ? `${detailedDefaultInstruction}\nطلب / توجيه إضافي من الطالب:\n${userQuestion.trim()}`
-              : `طلب / سؤال الطالب:\n${userQuestion.trim()}`
-            : isExamMode
-              ? `أنشئ "${currentModeMeta.label}" على "${topicDisplay}" وفقاً لمواصفات الورقة الامتحانية والنماذج الاسترشادية الرسمية للوزارة.`
-              : isDetailedMode
-                ? detailedDefaultInstruction
-                : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
-      ].filter(Boolean);
+        ? `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي هوك حفظ قصير وإيقاعي وجذاب وسهل النطق (من 5 إلى 12 كلمة فقط) يعلَق في الدماغ فوراً ويفكّر الطالب بفكرة الدرس كلها في ثانية واحدة — ممنوع كتابة تعريف مدرسي جاف أو جملة طويلة (عربي مصري خالص 100% بدون أي كلمات إنجليزية أو حروف لاتينية). وبعدها اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل العميق الكامل من الألف للياء بناءً على كامل نصوص المصادر المرفقة بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات فيديوهات أو أي ملاحظات تنسيق/برومبت (اجمع الإشارات المقروءة للمصادر فقط في نهاية الأقسام أو في قسم «## المصادر المستخدمة في الشرح» بأسفل الدرس)، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
+        : isEnglishLesson
+          ? `Start immediately with \`## Secret Keyword\` followed by ONE short, punchy, rhythmic, catchy, easy-to-pronounce memory hook (strictly 5–12 words in natural English—NOT a dry textbook definition or long sentence; style example: "Split the angle, match the sides, slice the base!"). Then explain every section and concept of "${topicDisplay}" deeply and thoroughly in pure, natural English matching the lesson terminology (do NOT write in Egyptian Arabic or mix Arabic labels like "السبب الرياضي", "منصف الزاوية", or "رأس الزاوية", and NEVER echo formatting notes or prompt instructions). Use clean LaTeX equations ($...$ or $$...$$) with accurate = signs (double-escape \\\\frac, \\\\sqrt, \\\\times inside \`\`\`diagram JSON), crisp Markdown comparison tables, step-by-step worked examples and "Why / What If" exam questions, a high-contrast \`\`\`svg figure (#0b1528 background, bright #38bdf8/#34d399/#fbbf24 strokes, white #f8fafc labels) matching exact vertex labels and values when geometric, and end with \`## Edge Cases & Exceptions\`.`
+          : `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي هوك حفظ قصير وإيقاعي وجذاب وسهل النطق (من 5 إلى 12 كلمة فقط) يعلَق في الدماغ فوراً ويفكّر الطالب بفكرة الدرس كلها في ثانية واحدة — ممنوع كتابة تعريف مدرسي جاف أو إعادة صياغة طويلة للقانون. وبعدها اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل العميق الكامل كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات يوتيوب أو تسريب أي ملاحظات تنسيق/برومبت (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ورسم توضيحي دقيق عالي التباين يطابق المثال المشروح حرفياً (إذا كان الدرس أو المثال هندسياً أو رياضياً أو مكانياً مثل مثلث أو منصف زاوية أو توازي أو دائرة فارسمه بصيغة \`\`\`svg بوضوح وتباين عالٍ على خلفية \`#0b1528\` مع خطوط مشرقة \`#38bdf8\` و\`#34d399\` و\`#fbbf24\` وكتابة نفس أسماء الرؤوس وأطوال الأضلاع والقياسات من المثال بدلاً من صناديق مخطط انسيابي رأسية داكنة؛ أما للمقارنات أو التسلسل المفاهيمي فاستخدم بطاقات \`\`\`diagram واضحة بمضاعفة الشرطة المائلة \\\\frac داخل JSON)، وقسم الحالات الشاذة والاستثناءات.`;
+      const promptParts = isEnglishLesson
+        ? [
+            `Subject: ${currentSubjectDisplay}`,
+            cleanBranchForRequest ? `Unit / Branch: ${cleanBranchForRequest}` : '',
+            effectiveLessonTitle ? `Lesson: ${effectiveLessonTitle}` : '',
+            specificPartText ? `Specific Sub-part: ${specificPartText}` : '',
+            `Mode: Detailed Explanation`,
+            isSpecificMode
+              ? `Explain ONLY this specific part from the verified sources: "${specificPartText}"${
+                  userQuestion.trim() ? `\nExtra note from student:\n${userQuestion.trim()}` : ''
+                }`
+              : userQuestion.trim()
+                ? isDetailedMode
+                  ? `${detailedDefaultInstruction}\nAdditional student request:\n${userQuestion.trim()}`
+                  : `Student question:\n${userQuestion.trim()}`
+                : isExamMode
+                  ? `Create an official "${currentModeMeta.label}" on "${topicDisplay}".`
+                  : isDetailedMode
+                    ? detailedDefaultInstruction
+                    : `Explain "${topicDisplay}" clearly in natural English.`,
+          ].filter(Boolean)
+        : [
+            `المادة: ${currentSubjectDisplay}`,
+            cleanBranchForRequest ? `الوحدة / الفرع: ${cleanBranchForRequest}` : '',
+            effectiveLessonTitle ? `الدرس: ${effectiveLessonTitle}` : '',
+            specificPartText ? `الجزء المراد شرحه: ${specificPartText}` : '',
+            `الوضع المطلوب: ${currentModeMeta.label}`,
+            isSpecificMode
+              ? `اشرح حصرياً وبشكل مركز الجزء التالي فقط من المصادر المرفقة: "${specificPartText}"${
+                  userQuestion.trim() ? `\nتوجيه إضافي من الطالب:\n${userQuestion.trim()}` : ''
+                }`
+              : userQuestion.trim()
+                ? isDetailedMode
+                  ? `${detailedDefaultInstruction}\nطلب / توجيه إضافي من الطالب:\n${userQuestion.trim()}`
+                  : `طلب / سؤال الطالب:\n${userQuestion.trim()}`
+                : isExamMode
+                  ? `أنشئ "${currentModeMeta.label}" على "${topicDisplay}" وفقاً لمواصفات الورقة الامتحانية والنماذج الاسترشادية الرسمية للوزارة.`
+                  : isDetailedMode
+                    ? detailedDefaultInstruction
+                    : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
+          ].filter(Boolean);
 
       const verifiedLookupForImages =
         verifiedSourcesForGeneration.length > 0
@@ -1515,6 +1553,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               </div>
 
               <p
+                dir="auto"
                 data-lesson-scale={lessonScale}
                 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-relaxed"
               >

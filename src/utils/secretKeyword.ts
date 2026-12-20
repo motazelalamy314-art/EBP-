@@ -63,9 +63,9 @@ export function extractSecretKeyword(
 
   let candidate = '';
 
-  // 1) Heading form: ## كلمة السر (optional emoji/brackets/colon) followed by content until next section
+  // 1) Heading form: ## كلمة السر OR ## Secret Keyword / Memory Hook
   const headingMatch = text.match(
-    /(?:^|\n)[ \t]*(?:#{1,4}[ \t]+)?(?:[\p{Emoji_Presentation}\u200d\ufe0f🔑💡✨⭐]*[ \t]*)(?:\*\*)?كلمة\s+السر(?:\s+للدرس|\s+الذهبية)?(?:\*\*)?[ \t]*[:：\-–—]?[ \t]*\n+([\s\S]*?)(?=\n[ \t]*(?:#{1,4}[ \t]+|---|\*\*\*|___)|$)/u
+    /(?:^|\n)[ \t]*(?:#{1,4}[ \t]+)?(?:[\p{Emoji_Presentation}\u200d\ufe0f🔑💡✨⭐]*[ \t]*)(?:\*\*)?(?:كلمة\s+السر(?:\s+للدرس|\s+الذهبية)?|Secret\s+(?:Keyword|Key|Phrase|Hook)|Memory\s+Hook|Catchy\s+Hook)(?:\*\*)?[ \t]*[:：\-–—]?[ \t]*\n+([\s\S]*?)(?=\n[ \t]*(?:#{1,4}[ \t]+|---|\*\*\*|___)|$)/iu
   );
 
   if (headingMatch && headingMatch[1]) {
@@ -87,10 +87,10 @@ export function extractSecretKeyword(
     }
   }
 
-  // 2) Inline form: **كلمة السر:** sentence  OR  > كلمة السر: sentence
+  // 2) Inline form: **كلمة السر:** sentence OR **Secret Keyword:** hook
   if (!candidate) {
     const inlineMatch = text.match(
-      /(?:^|\n)[ \t]*(?:>[ \t]*)?(?:#{1,4}[ \t]+)?(?:[\p{Emoji_Presentation}\u200d\ufe0f🔑💡✨⭐]*[ \t]*)(?:\*\*)?كلمة\s+السر(?:\s+للدرس|\s+الذهبية)?(?:\*\*)?[ \t]*[:：\-–—][ \t]*([^\n]+)/u
+      /(?:^|\n)[ \t]*(?:>[ \t]*)?(?:#{1,4}[ \t]+)?(?:[\p{Emoji_Presentation}\u200d\ufe0f🔑💡✨⭐]*[ \t]*)(?:\*\*)?(?:كلمة\s+السر(?:\s+للدرس|\s+الذهبية)?|Secret\s+(?:Keyword|Key|Phrase|Hook)|Memory\s+Hook|Catchy\s+Hook)(?:\*\*)?[ \t]*[:：\-–—][ \t]*([^\n]+)/iu
     );
     if (inlineMatch && inlineMatch[1]) {
       candidate = inlineMatch[1];
@@ -98,6 +98,11 @@ export function extractSecretKeyword(
   }
 
   if (!candidate) return null;
+
+  candidate = candidate
+    .replace(/(?:يعني\s+)?باختصار\s+شديد\s+وبصيغة\s+رياضية\s+دقيقة\s+باستخدام\s+معادلات\s+LaTeX\s*[:：]?/gi, '')
+    .replace(/بصيغة\s+رياضية\s+دقيقة\s+باستخدام\s+معادلات\s+LaTeX\s*[:：]?/gi, '')
+    .trim();
 
   let phrase = cleanExtractedPhrase(candidate);
   if (!phrase) return null;

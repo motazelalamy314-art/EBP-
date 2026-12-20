@@ -897,7 +897,8 @@ export function extractFirstNameForGreeting(fullName: string): string {
  */
 export function buildStudentNamePersonalizationRule(
   studentName: string | undefined,
-  strictArabic = false
+  strictArabic = false,
+  englishMode = false
 ): string {
   const first = extractFirstNameForGreeting(studentName || '');
   if (!first) return '';
@@ -908,6 +909,10 @@ export function buildStudentNamePersonalizationRule(
       .trim();
     if (!arabicOnlyName) return '';
     return `ملاحظة تواصل شخصي دافئ: اسم الطالب هو «${arabicOnlyName}». نادِ الطالب باسمه بلطف وبشكل طبيعي من حين لآخر فقط (مثلاً في بداية الشرح أو عند التشجيع أو توضيح نقطة مهمة)، وممنوع تكرار اسمه في كل جملة أو فقرة. التزم التزاماً مطلقاً بالعامية المصرية الخالصة بدون أي كلمات إنجليزية أو حروف لاتينية.`;
+  }
+
+  if (englishMode) {
+    return `Personalization note: The student's first name is "${first}". Use it warmly and sparingly (e.g., in the greeting, an encouraging tip, or a key takeaway) without repeating it in every sentence.`;
   }
 
   return `ملاحظة تواصل شخصي دافئ: اسم الطالب هو «${first}». نادِ الطالب باسمه بلطف وبشكل طبيعي من حين لآخر فقط (مثلاً في الترحيب أو التشجيع أو عند توضيح فكرة مهمة)، وممنوع تماماً تكرار اسمه في كل جملة حتى يبدو الحوار طبيعياً وودوداً.`;

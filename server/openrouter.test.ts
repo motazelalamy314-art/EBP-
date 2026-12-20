@@ -4,6 +4,8 @@ import {
   ARABIC_NAHW_ACCURACY_SYSTEM_RULE,
   CONTROL_WEBSITE_TOOL_DEFINITION,
   EGYPTIAN_ARABIC_SYSTEM_RULE,
+  ENGLISH_CLEAN_CITATION_AND_EQUATION_RULE,
+  ENGLISH_VISUAL_DIAGRAM_RULE,
   MERMAID_DIAGRAM_SYSTEM_RULE,
   MERMAID_STRICT_ARABIC_DIAGRAM_RULE,
   OPENROUTER_ARABIC_PRIORITY_MODELS,
@@ -1206,5 +1208,24 @@ test('detailed ("بالتفصيل") mode auto-sets max_tokens: 8192, prioritizes
   assert.equal(capturedOrMaxTokens, 8192);
   assert.equal(llamaRes.model, 'meta-llama/llama-3.3-70b-instruct:free');
 });
+
+test('buildOpenRouterPayload injects English citation/equation and diagram rules instead of Egyptian Arabic overrides when RESPONSE LANGUAGE: NATURAL ENGLISH is set', () => {
+  const payload = buildOpenRouterPayload({
+    messages: [
+      {
+        role: 'system',
+        content: 'RESPONSE LANGUAGE: NATURAL ENGLISH ONLY.\nExplain Interior Angle Bisector in clear, natural English.',
+      },
+      { role: 'user', content: 'Explain Interior Angle Bisector thoroughly.' },
+    ],
+  });
+
+  const sysText = String(payload.messages[0].content);
+  assert.ok(sysText.includes(ENGLISH_CLEAN_CITATION_AND_EQUATION_RULE));
+  assert.ok(sysText.includes(ENGLISH_VISUAL_DIAGRAM_RULE));
+  assert.equal(sysText.includes(EGYPTIAN_ARABIC_SYSTEM_RULE), false);
+  assert.equal(sysText.includes(VISUAL_DIAGRAM_SYSTEM_RULE), false);
+});
+
 
 

@@ -409,6 +409,33 @@ test('buildFallbackDiagramSummary preserves LaTeX braces inside math formulas', 
   assert.ok(summary.points.some((p) => p.includes('\\sqrt{16} = 4')));
 });
 
+test('cleanLeakedPromptInstructions strips echoed Arabic and English formatting meta-notes outside code fences without damaging math or lesson prose', async () => {
+  const { cleanLeakedPromptInstructions } = await import('./visualMarkers.ts');
+
+  const dirty = [
+    '## 1. Interior Angle Bisector Theorem',
+    'يعني باختصار شديد وبصيغة رياضية دقيقة باستخدام معادلات LaTeX:',
+    'Given triangle $ABC$ with bisector $AD$, we have $\\frac{AB}{AC} = \\frac{BD}{DC}$.',
+    'ملاحظة للمنصة: التزم بالصيغة المطلوبة فقط.',
+    'ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد!',
+    'RESPONSE LANGUAGE: NATURAL ENGLISH ONLY.',
+    '```markdown',
+    'يعني باختصار شديد وبصيغة رياضية دقيقة باستخدام معادلات LaTeX: (example inside code)',
+    '```',
+  ].join('\n');
+
+  const cleaned = cleanLeakedPromptInstructions(dirty);
+  const [outsideFence] = cleaned.split('```markdown');
+  assert.equal(outsideFence.includes('يعني باختصار شديد وبصيغة رياضية دقيقة'), false);
+  assert.equal(outsideFence.includes('ملاحظة للمنصة:'), false);
+  assert.equal(outsideFence.includes('ممنوع التلخيص السطحي'), false);
+  assert.equal(outsideFence.includes('RESPONSE LANGUAGE: NATURAL ENGLISH'), false);
+  assert.ok(outsideFence.includes('$\\frac{AB}{AC} = \\frac{BD}{DC}$'));
+  assert.ok(outsideFence.includes('## 1. Interior Angle Bisector Theorem'));
+  assert.ok(cleaned.includes('(example inside code)'));
+});
+
+
 
 
 
