@@ -1380,6 +1380,19 @@ export const ENGLISH_LESSON_MODE_MARKER = 'RESPONSE LANGUAGE: NATURAL ENGLISH';
  * Strict Arabic-only humanities subjects (Philosophy & Logic, Arabic, History, Religion)
  * ALWAYS return false.
  */
+function stripInternalSourceWrappers(raw: string): string {
+  return (raw || '')
+    .replace(/---\s*\[?\s*(?:صفحة|page)\s*[\d٠-٩]+\s*\]?\s*---/gi, ' ')
+    .replace(/\[\s*مصدر[^\]]{0,200}\]/gi, ' ')
+    .replace(/\[\s*SOURCE_PAGE:[^\]]*\]/gi, ' ')
+    .replace(/\[\s*PAGE_IMAGE:[^\]]*\]/gi, ' ')
+    .replace(/\[\s*WEB_IMAGE:[^\]]*\]/gi, ' ')
+    .replace(/المصدر\s*:\s*[^\n]+/g, ' ')
+    .replace(/صفحة\s*[\d٠-٩]+/g, ' ')
+    .replace(/مصدر\s+(?:كتاب\s+مصور|فيديو\s+يوتيوب|ملف\/ملخص)/g, ' ')
+    .trim();
+}
+
 export function shouldRespondInEnglish(params: {
   subjectNameAr?: string;
   subjectId?: SubjectId;
@@ -1413,7 +1426,6 @@ export function shouldRespondInEnglish(params: {
 
   const lesson = (params.lessonTitle || '').trim();
   const specific = (params.specificPart || '').trim();
-  const subjectName = (params.subjectNameAr || '').trim();
 
   const countAlpha = (s: string) => ({
     latin: (s.match(/[A-Za-z]/g) || []).length,
@@ -1427,19 +1439,21 @@ export function shouldRespondInEnglish(params: {
     return false;
   }
 
-  // If source material or research brief contains substantial Arabic prose (bilingual Egyptian book),
-  // keep bilingual Egyptian Arabic mode; otherwise use pure, natural English!
+  // Strip internal Arabic OCR/source wrappers before measuring source language so English
+  // lessons with wrapped PDFs or filenames stay in pure, natural English.
   const sampleParts: string[] = [];
   if (params.researchBrief) {
-    sampleParts.push(params.researchBrief.slice(0, 2000));
+    sampleParts.push(stripInternalSourceWrappers(params.researchBrief.slice(0, 2500)));
   } else if (Array.isArray(params.activeSources) && params.activeSources.length > 0) {
     for (const s of params.activeSources.slice(0, 3)) {
-      if (s?.content) sampleParts.push(s.content.slice(0, 1500));
+      if (s?.content) {
+        sampleParts.push(stripInternalSourceWrappers(s.content.slice(0, 2000)));
+      }
     }
   }
   if (sampleParts.length > 0) {
     const srcCounts = countAlpha(sampleParts.join('\n'));
-    if (srcCounts.arabic > 20 && srcCounts.arabic / (srcCounts.latin + 1) > 0.35) {
+    if (srcCounts.arabic > 60 && srcCounts.arabic > srcCounts.latin * 0.6) {
       return false;
     }
   }
@@ -1614,16 +1628,22 @@ export function buildModeSystemPrompt(params: {
       lookup.matchedImages.length > 0
         ? strictArabic
           ? `\nمرفق كمان مع الطلب ده ${lookup.matchedImages.length} صور حقيقية من صفحات المصادر؛ افحص كل صورة مرفقة كويس واستشهد بالمكتوب جواها أو اشرحه مباشرة بالعامية المصرية بدون أي كلام إنجليزي أو حروف أجنبية.`
-          : `\nمرفق أيضاً ${lookup.matchedImages.length} صورة من صفحات المصادر المرفوعة؛ افحص الصور المرفقة بدقة واستشهد مباشرة بالنصوص والرسومات والمعادلات الموجودة فيها داخل شرحك.`
+          : englishLessonMode
+            ? `\n${lookup.matchedImages.length} image(s) from the uploaded source pages are also attached; inspect them carefully and reference their exact labels, diagrams, and equations in natural English.`
+            : `\nمرفق أيضاً ${lookup.matchedImages.length} صورة من صفحات المصادر المرفوعة؛ افحص الصور المرفقة بدقة واستشهد مباشرة بالنصوص والرسومات والمعادلات الموجودة فيها داخل شرحك.`
         : '';
 
     const levelDirective = strictArabic
       ? `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعي مستوى كل مصدر عند الشرح وصياغة الأسئلة.${imageGroundingNote}`
-      : `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعِ مستوى كل مصدر (O-Level = مستوى عادي أساسي، A-Level = مستوى رفيع متقدم وموسّع) عند تقديم الشرح وصياغة الأسئلة.${imageGroundingNote}`;
+      : englishLessonMode
+        ? `Attached reference source level(s): [${levelSummaryList}] — align depth and rigor accordingly (O-Level = core curriculum, A-Level = advanced extended).${imageGroundingNote}`
+        : `تصنيف مستوى المصادر المرجعية المرفقة: [${levelSummaryList}] — راعِ مستوى كل مصدر (O-Level = مستوى عادي أساسي، A-Level = مستوى رفيع متقدم وموسّع) عند تقديم الشرح وصياغة الأسئلة.${imageGroundingNote}`;
 
     const fullBookReinforcement =
       isFullBookReviewMode || lookup.excerptsText.includes(FULL_BOOK_SAMPLING_NOTE)
-        ? `\n${FULL_BOOK_SAMPLING_NOTE}\n`
+        ? englishLessonMode
+          ? `\nEnsure balanced coverage across all verified source excerpts from start to finish.\n`
+          : `\n${FULL_BOOK_SAMPLING_NOTE}\n`
         : '';
 
     const targetedDirective = effectiveTarget
@@ -1633,22 +1653,34 @@ export function buildModeSystemPrompt(params: {
               ? ` تحت فرع "${cleanBranchTarget}"`
               : ''
           } جوا مقتطفات المصادر والمقالات المستخرجة والصور المرفقة، واقتبس منها واستشهد بيها مباشرة في شرحك وأسئلتك بالعامية المصرية من غير ما تخرج عن محتوى المصدر.\n`
-        : `\nLocate the exact section covering the lesson '${effectiveTarget}'${
-            cleanBranchTarget && cleanBranchTarget !== effectiveTarget
-              ? ` under branch '${cleanBranchTarget}'`
-              : ''
-          } within the provided source excerpts (including OCR, PDFs, YouTube notes, scraped web articles, and attached images), and directly quote or ground your explanation/questions in them.\n${levelDirective}${fullBookReinforcement}\nحدد بدقة الجزء الخاص بـ "${effectiveTarget}"${
-            cleanBranchTarget && cleanBranchTarget !== effectiveTarget
-              ? ` تحت فرع "${cleanBranchTarget}"`
-              : ''
-          } داخل مقتطفات المصادر والمقالات والصور المرفقة التالية، واقتبس منها واستند إليها مباشرة دون الخروج عن المنهج.\n`
-      : `\n${levelDirective}${fullBookReinforcement}\nاعتمد على النصوص والمقالات والصور المرفقة التالية كمصدر أساسي ورئيسي واقتبس منها مباشرة في شرحك:\n`;
+        : englishLessonMode
+          ? `\n${levelDirective}${fullBookReinforcement}\nLocate ONLY the exact section covering "${effectiveTarget}"${
+              cleanBranchTarget && cleanBranchTarget !== effectiveTarget
+                ? ` under "${cleanBranchTarget}"`
+                : ''
+            } within the provided source excerpts and attached images, and ground your English explanation strictly in it without pulling in unrelated lessons.\n`
+          : `\nLocate the exact section covering the lesson '${effectiveTarget}'${
+              cleanBranchTarget && cleanBranchTarget !== effectiveTarget
+                ? ` under branch '${cleanBranchTarget}'`
+                : ''
+            } within the provided source excerpts (including OCR, PDFs, YouTube notes, scraped web articles, and attached images), and directly quote or ground your explanation/questions in them.\n${levelDirective}${fullBookReinforcement}\nحدد بدقة الجزء الخاص بـ "${effectiveTarget}"${
+              cleanBranchTarget && cleanBranchTarget !== effectiveTarget
+                ? ` تحت فرع "${cleanBranchTarget}"`
+                : ''
+            } داخل مقتطفات المصادر والمقالات والصور المرفقة التالية، واقتبس منها واستند إليها مباشرة دون الخروج عن المنهج.\n`
+      : englishLessonMode
+        ? `\n${levelDirective}${fullBookReinforcement}\nUse the attached excerpts and images below as your primary ground truth and cite them cleanly at section ends:\n`
+        : `\n${levelDirective}${fullBookReinforcement}\nاعتمد على النصوص والمقالات والصور المرفقة التالية كمصدر أساسي ورئيسي واقتبس منها مباشرة في شرحك:\n`;
 
-    sourcesContext = `\n\n--- المصادر النشطة والموثوقة للمادة (${activeSources.length} مصدر) ---${targetedDirective}${lookup.excerptsText}`;
+    sourcesContext = englishLessonMode
+      ? `\n\n--- Active Verified Sources (${activeSources.length}) ---${targetedDirective}${lookup.excerptsText}`
+      : `\n\n--- المصادر النشطة والموثوقة للمادة (${activeSources.length} مصدر) ---${targetedDirective}${lookup.excerptsText}`;
   }
 
   const specificFocusDirective = cleanSpecificPart
-    ? `\n- **الجزء المراد شرحه حصرياً (التزام صارم):** "${cleanSpecificPart}"\n- اشرح هذا الجزء المحدد فقط ("${cleanSpecificPart}") بالاعتماد الكامل على مقتطفات المصدر والصور المرفقة، وممنوع منعاً باتاً شرح أي قواعد أخرى أو مفاهيم خارجية حتى لو كانت قريبة أو شديدة الصلة بهذا الجزء.`
+    ? englishLessonMode
+      ? `\n- **Exclusive Sub-Part Focus (Strict):** "${cleanSpecificPart}"\n- Explain ONLY this specific part ("${cleanSpecificPart}") grounded in the provided sources and images. Do NOT teach other rules or side topics even if closely related.`
+      : `\n- **الجزء المراد شرحه حصرياً (التزام صارم):** "${cleanSpecificPart}"\n- اشرح هذا الجزء المحدد فقط ("${cleanSpecificPart}") بالاعتماد الكامل على مقتطفات المصدر والصور المرفقة، وممنوع منعاً باتاً شرح أي قواعد أخرى أو مفاهيم خارجية حتى لو كانت قريبة أو شديدة الصلة بهذا الجزء.`
     : '';
 
   const modeRules: Record<StudyModeId, string> = strictArabic
@@ -1712,7 +1744,7 @@ ${exceptionsRuleMarkdown}`,
         detailed: englishLessonMode
           ? `Study Mode: "Detailed Explanation" (Natural English)
 - **Mandatory "Secret Keyword" Hook (first line of the response):** Start immediately with \`## Secret Keyword\` followed by ONE **short, punchy, rhythmic, catchy, super easy-to-pronounce memory hook (strictly 5–12 words)** in natural English that triggers instant recall of the entire lesson (style example: *"Split the angle, match the sides, slice the base!"*). **NEVER** write a dry textbook definition, a long theorem paraphrase, or meta-commentary.
-- **No Shallow Summaries:** Explain every concept, theorem, proof intuition, and worked example deeply and clearly from first page to last page in **pure, natural English** matching the lesson terminology—NEVER write in Egyptian Arabic or mix translated Arabic labels/headings, and NEVER echo formatting notes or prompt instructions (like "in short and using LaTeX equations:").
+- **No Shallow Summaries & Pure English Terminology:** Explain every concept, heading, intro, theorem, proof intuition, and worked example deeply and clearly from start to finish in **pure, natural English** using standard English subject terms (e.g., for math: \`angle bisector\`, \`side\`, \`vertex\`, \`segment\`, \`ratio\`, \`triangle\`, \`proportional\`). NEVER write in Egyptian Arabic, NEVER use Egyptian filler phrases, NEVER substitute translated Arabic labels/headings, and NEVER echo formatting notes or prompt instructions (like "in short and using LaTeX equations:").
 - Follow this deep 5-part structure for every major concept:
   1) **Core Concept & Intuition:** Explain why the rule works step by step, not just a one-line definition.
   2) **Formulas, Ratios & Relationships:** Present exact formulas in clean LaTeX (\`$...$\` or \`$$...$$\`), keeping accurate \`=\` signs and operators (e.g., \`\\frac{AB}{AC} = \\frac{BD}{DC}\`, \`\\sqrt{x}\`). Inside \`\`\`diagram JSON strings, always double-escape backslashes (\`\\\\frac\`, \`\\\\sqrt\`, \`\\\\times\`, \`\\\\theta\`).
@@ -1937,7 +1969,9 @@ export function detectUncoveredOutlineSections(params: {
     requireExceptionsClosing &&
     cleanOutline.length >= 4 &&
     !normBody.includes(normalizeSearchText('الحالات الشاذة')) &&
-    !normBody.includes(normalizeSearchText('الاستثناءات'))
+    !normBody.includes(normalizeSearchText('الاستثناءات')) &&
+    !normBody.includes('edge cases') &&
+    !normBody.includes('exceptions')
   ) {
     return {
       needsPart2: true,
@@ -1964,6 +1998,7 @@ export function buildPart2ContinuationPrompt(params: {
   allOutlineSections: string[];
   strictArabic: boolean;
   modeId: StudyModeId;
+  englishMode?: boolean;
 }): string {
   const {
     lessonTitle = '',
@@ -1971,6 +2006,7 @@ export function buildPart2ContinuationPrompt(params: {
     allOutlineSections,
     strictArabic,
     modeId,
+    englishMode = false,
   } = params;
 
   const targetSections =
@@ -1986,7 +2022,21 @@ export function buildPart2ContinuationPrompt(params: {
     ? strictArabic
       ? sanitizeStrictArabicOutput(lessonTitle) || lessonTitle
       : lessonTitle
-    : 'الدرس المختار';
+    : englishMode
+      ? 'the selected lesson'
+      : 'الدرس المختار';
+
+  if (englishMode && !strictArabic) {
+    return [
+      `You are now in **Part 2 (Seamless Automatic Continuation)** of "${lessonLabel}".`,
+      'Do NOT repeat any paragraph, intro greeting, heading, table, or page tag already written in Part 1.',
+      'Continue immediately in pure, natural English with zero Arabic mixing, covering every remaining section thoroughly:',
+      numberedList || 'Finish all remaining sections of the lesson thoroughly.',
+      modeId === 'script'
+        ? 'Keep continuous flowing paragraphs only (no headings, bullets, or tables) and close with the edge cases and exceptions.'
+        : 'Keep standard English terminology, accurate LaTeX formulas (`$...$` / `$$...$$`, double-escaped `\\\\frac` inside ```diagram JSON), high-contrast ```svg figures when geometric, and close with `## Edge Cases & Exceptions`.',
+    ].join('\n\n');
+  }
 
   if (strictArabic) {
     return [

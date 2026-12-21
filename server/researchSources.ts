@@ -74,6 +74,57 @@ export function isStrictArabicResearchSubject(subject: string): boolean {
   return STRICT_ARABIC_SUBJECT_REGEX.test((subject || '').trim());
 }
 
+function stripSourceWrapperTags(raw: string): string {
+  return (raw || '')
+    .replace(/---\s*\[?\s*(?:صفحة|page)\s*[\d٠-٩]+\s*\]?\s*---/gi, ' ')
+    .replace(/\[\s*مصدر[^\]]{0,200}\]/gi, ' ')
+    .replace(/\[\s*SOURCE_PAGE:[^\]]*\]/gi, ' ')
+    .replace(/المصدر\s*:\s*[^\n]+/g, ' ')
+    .replace(/صفحة\s*[\d٠-٩]+/g, ' ')
+    .trim();
+}
+
+export function shouldResearchInEnglish(params: {
+  subject: string;
+  lessonTitle?: string;
+  specificPart?: string;
+  queryOrExtractedQuestions?: string;
+  sourcesText?: string;
+}): boolean {
+  const {
+    subject,
+    lessonTitle = '',
+    specificPart = '',
+    queryOrExtractedQuestions = '',
+    sourcesText = '',
+  } = params;
+  if (isStrictArabicResearchSubject(subject)) return false;
+  if (/german|ألماني|الماني|اللغة الإنجليزية|english\s+track/i.test(subject)) return false;
+  // If the student explicitly asked in Arabic, keep Arabic/bilingual research output
+  if (queryOrExtractedQuestions.trim() && /[\u0600-\u06FF]{2,}/.test(queryOrExtractedQuestions)) {
+    return false;
+  }
+
+  const target = (lessonTitle || specificPart || '').trim();
+  const countAlpha = (s: string) => ({
+    latin: (s.match(/[A-Za-z]/g) || []).length,
+    arabic: (s.match(/[\u0600-\u06FF]/g) || []).length,
+  });
+  const targetCounts = countAlpha(target);
+  if (!(targetCounts.latin >= 4 && targetCounts.arabic === 0)) {
+    return false;
+  }
+
+  const strippedSources = stripSourceWrapperTags((sourcesText || '').slice(0, 4000));
+  if (strippedSources) {
+    const srcCounts = countAlpha(strippedSources);
+    if (srcCounts.arabic > 60 && srcCounts.arabic > srcCounts.latin * 0.6) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Parses the sequential numbered Table of Contents / major section outline produced by
  * Stage 1 Gemini research so Stage 2 can verify 100% end-to-end coverage and automatically
@@ -94,11 +145,12 @@ export function extractOutlineSectionsFromBrief(researchBrief: string): string[]
       .replace(/^__(.+?)__$/, '$1')
       .replace(/`+/g, '')
       .replace(/\s*\(صفح(?:ة|ات)[^)]*\)\s*$/i, '')
+      .replace(/\s*\(p{1,2}\.?\s*[\d,\s–-]+\)\s*$/i, '')
       .trim();
     if (!title || title.length < 3 || title.length > 180) return;
     // Skip meta section headings of the research brief itself
     if (
-      /^(?:فهرس\s+المحاور|ملخص\s+الحقائق|الحقائق\s+المنهجية|شروحات\s+وتريكات|التحقق\s+الدقيق)/i.test(
+      /^(?:فهرس\s+المحاور|ملخص\s+الحقائق|الحقائق\s+المنهجية|شروحات\s+وتريكات|التحقق\s+الدقيق|lesson\s+outline|verified\s+curriculum\s+facts|exam\s+tips|multiple-choice\s+verification)/i.test(
         title
       )
     ) {
@@ -110,9 +162,9 @@ export function extractOutlineSectionsFromBrief(researchBrief: string): string[]
     sections.push(title);
   };
 
-  // Primary: extract numbered items under `## فهرس المحاور والأقسام الرئيسية للدرس` (or similar TOC header)
+  // Primary: extract numbered items under `## فهرس المحاور والأقسام الرئيسية للدرس` (or English equivalent)
   const tocHeaderMatch = clean.match(
-    /(?:^|\n)#{1,3}\s*[^\n]*(?:فهرس\s+المحاور|الأقسام\s+الرئيسية|Table\s+of\s+Contents)[^\n]*\n([\s\S]*?)(?=\n#{1,2}\s|$)/i
+    /(?:^|\n)#{1,3}\s*[^\n]*(?:فهرس\s+المحاور|الأقسام\s+الرئيسية|Table\s+of\s+Contents|Lesson\s+Outline)[^\n]*\n([\s\S]*?)(?=\n#{1,2}\s|$)/i
   );
   if (tocHeaderMatch?.[1]) {
     const tocLines = tocHeaderMatch[1].split('\n');
@@ -202,6 +254,54 @@ export function buildCurriculumResearchPrompts(params: {
     mode,
   } = params;
   const strictArabic = isStrictArabicResearchSubject(subject);
+  const englishMode =
+    !strictArabic &&
+    shouldResearchInEnglish({
+      subject,
+      lessonTitle,
+      specificPart,
+      queryOrExtractedQuestions,
+      sourcesText,
+    });
+
+  if (englishMode) {
+    const englishSystemInstruction = [
+      'You are an expert curriculum fact-finder and verifier.',
+      'Your job is to examine ALL attached lesson pages and transcripts from start to finish and produce a complete, accurate **sequential Table of Contents + Verified Curriculum Fact Brief** in **clear, natural English**.',
+      'Language Rule (Strict): Write EVERYTHING in clear, natural English using standard English subject terminology (e.g., angle bisector, side, vertex, segment, ratio, triangle). Do NOT translate headings or terms into Arabic or mix Arabic filler phrases.',
+      'Equation & Hygiene Rules:',
+      '1) Check every source page and transcript in ascending order from first page to last page without skipping late sections.',
+      '2) Start immediately with **`## Lesson Outline`** listing every main section in exact order (`1.`, `2.`, `3.`, ...) with clean page references (e.g., `(p. 12)`).',
+      '3) Follow with **`## 1. Verified Curriculum Facts`** covering definitions, theorems, formulas, worked examples, edge cases, and exam traps using accurate LaTeX (`$...$` with correct `=` signs, never `-` for `=`).',
+      '4) Follow with **`## 2. Exam Tips & Tricks`** extracting key notes and traps from videos/summaries using clean readable citations (e.g., `Video - 02:15`). Never copy raw internal OCR tags, video IDs, or URLs.',
+      lessonTitle
+        ? `5) **Strict Lesson Scope:** Extract ONLY content directly belonging to "${lessonTitle}"${branchTitle ? ` under "${branchTitle}"` : ''}${specificPart ? ` focusing on "${specificPart}"` : ''}. Exclude unrelated chapters or lessons even if present in broad review files.`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const englishUserParts = [
+      `Subject: ${subject || 'General'}`,
+      branchTitle ? `Unit / Branch: ${branchTitle}` : '',
+      lessonTitle ? `Target Lesson (Strict): ${lessonTitle}` : '',
+      specificPart ? `Specific Sub-part: ${specificPart}` : '',
+      mode ? `Study Mode: ${mode}` : '',
+      queryOrExtractedQuestions
+        ? `Target Request / Question:\n"""\n${queryOrExtractedQuestions}\n"""`
+        : '',
+      `Verified Active Source Content:\n"""\n${sourcesText}\n"""`,
+      lessonTitle
+        ? `Produce **\`## Lesson Outline\`** followed by **\`## 1. Verified Curriculum Facts\`** strictly for "${lessonTitle}" in pure, natural English.`
+        : 'Produce **`## Lesson Outline`** followed by **`## 1. Verified Curriculum Facts`** covering 100% of the lesson in pure, natural English.',
+    ].filter(Boolean);
+
+    return {
+      systemInstruction: englishSystemInstruction,
+      userPrompt: englishUserParts.join('\n\n'),
+      strictArabic: false,
+    };
+  }
 
   const languageDirective = strictArabic
     ? 'قاعدة اللغة الصارمة: اكتب الملخص الموثّق بالكامل باللغة العربية الواضحة بدون أي كلمات إنجليزية أو حروف لاتينية (ممنوع منعاً باتاً الحروف الأجنبية)، مع الحفاظ على أرقام الصفحات وعناوين الكتب والفيديوهات والتوقيتات الزمنية بصيغة عربية مقروءة (مثل: المعاصر - ص 283، فيديو الشرح - دقيقة 02:15).'

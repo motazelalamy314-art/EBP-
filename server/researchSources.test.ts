@@ -475,4 +475,61 @@ test('POST /api/ai/verify-sources-lesson endpoint returns verified per-source re
   }
 });
 
+test('shouldResearchInEnglish keeps English math lessons in pure English while preserving strict Arabic-only subjects', async () => {
+  const {
+    buildCurriculumResearchPrompts,
+    extractOutlineSectionsFromBrief,
+    shouldResearchInEnglish,
+  } = await import('./researchSources.ts');
+
+  assert.equal(
+    shouldResearchInEnglish({
+      subject: 'Mathematics',
+      lessonTitle: 'Angle Bisectors (interior)',
+      sourcesText: '--- [صفحة 52] ---\nInterior angle bisector theorem: AB/AC = BD/DC',
+    }),
+    true
+  );
+
+  assert.equal(
+    shouldResearchInEnglish({
+      subject: 'التاريخ',
+      lessonTitle: 'Angle Bisectors (interior)',
+      sourcesText: 'Interior angle bisector',
+    }),
+    false
+  );
+
+  const engPrompts = buildCurriculumResearchPrompts({
+    subject: 'Mathematics',
+    branchTitle: 'Geometry',
+    lessonTitle: 'Angle Bisectors (interior)',
+    queryOrExtractedQuestions: 'Explain Interior Angle Bisector in detail',
+    sourcesText: '[مصدر كتاب مصور OCR: Geometry - صفحة 52]\nInterior angle bisector divides opposite side in ratio of adjacent sides.',
+    mode: 'detailed',
+  });
+  assert.equal(engPrompts.strictArabic, false);
+  assert.ok(engPrompts.systemInstruction.includes('## Lesson Outline'));
+  assert.ok(engPrompts.systemInstruction.includes('angle bisector'));
+  assert.equal(engPrompts.systemInstruction.includes('منصف الزاوية'), false);
+  assert.equal(engPrompts.systemInstruction.includes('المعاصر'), false);
+
+  const outline = extractOutlineSectionsFromBrief(
+    [
+      '## Lesson Outline',
+      '1. Interior Angle Bisector Definition (p. 52)',
+      '2. Side Ratio Formula (p. 53)',
+      '3. Worked Examples (p. 54)',
+      '4. Edge Cases & Exceptions (p. 55)',
+      '',
+      '## 1. Verified Curriculum Facts',
+      '- Ratio equals adjacent sides.',
+    ].join('\n')
+  );
+  assert.equal(outline.length, 4);
+  assert.equal(outline[0], 'Interior Angle Bisector Definition');
+  assert.equal(outline[3], 'Edge Cases & Exceptions');
+});
+
+
 

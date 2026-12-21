@@ -10,6 +10,7 @@ import type {
 import type { OcrImagePayload } from './pdfExtractor';
 import {
   EGYPTIAN_ARABIC_SYSTEM_RULE,
+  ENGLISH_LESSON_MODE_MARKER,
   OFFICIAL_SUBJECTS,
   OPENROUTER_BACKEND_MODELS,
   STORAGE_KEY,
@@ -222,13 +223,25 @@ const WEBSITE_CONTROL_SYSTEM_RULE =
 const WEBSITE_CONTROL_STRICT_ARABIC_RULE =
   'ملاحظة للنظام: لو الطالب طلب يفتح قسم جوا المنصة أو أداة مذاكرة أو يضيف مهمة مذاكرة، نفّذ الطلب وأكّدله ده بالعامية المصرية البسيطة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).';
 
+export function isEnglishLessonPrompt(text: string): boolean {
+  if (!text || typeof text !== 'string') return false;
+  return text.includes(ENGLISH_LESSON_MODE_MARKER);
+}
+
 function enforceEgyptianDialectSystemPrompt(
   systemInstruction: string,
   includeWebsiteControlGuide = false
 ): string {
   let clean = (systemInstruction || '').trim();
   const strictArabic = isStrictArabicPrompt(clean);
+  const englishLesson = !strictArabic && isEnglishLessonPrompt(clean);
   const isJsonFlashcards = clean.includes('أنت مولد بطاقات تعليمية');
+
+  if (englishLesson) {
+    // Strip any Egyptian Arabic override or Arabic framing before calling OpenRouter/Gemini
+    clean = clean.split(EGYPTIAN_ARABIC_SYSTEM_RULE).join('').replace(/\n{3,}/g, '\n\n').trim();
+    return clean;
+  }
 
   if (isJsonFlashcards) {
     if (strictArabic) {
@@ -310,6 +323,7 @@ export function buildVisualAndCitationInstructions(params: {
   includeWebImages?: boolean;
   isTeacherChat?: boolean;
   allowAsciiOrMermaid?: boolean;
+  englishMode?: boolean;
 }): string {
   const {
     activeSources = [],
@@ -320,10 +334,70 @@ export function buildVisualAndCitationInstructions(params: {
     includeWebImages = true,
     isTeacherChat = false,
     allowAsciiOrMermaid = false,
+    englishMode = false,
   } = params;
   const sections: string[] = [];
   const webImageForbidden = isWebImageForbiddenSubject(subjectNameAr, subjectId);
   const allowWebImages = includeWebImages && !webImageForbidden;
+
+  if (englishMode && !strictArabic) {
+    const englishPdfCatalog = activeSources
+      .filter((src) => src && src.active !== false)
+      .map((src) => {
+        const detectedPages = extractPdfPageNumbersFromContent(src.content, src.images);
+        const hasPages =
+          Boolean(src.hasPdfBlob) ||
+          (typeof src.pageCount === 'number' && src.pageCount > 0) ||
+          detectedPages.length > 0;
+        if (!hasPages) return null;
+        const pageSummary =
+          detectedPages.length > 0
+            ? detectedPages.slice(0, 18).join(', ') + (detectedPages.length > 18 ? '...' : '')
+            : src.pageCount
+              ? `1 to ${src.pageCount}`
+              : 'available';
+        return `- sourceId: "${src.id}" | Title: "${src.title}" | Pages: ${pageSummary}`;
+      })
+      .filter((item): item is string => Boolean(item));
+
+    if (englishPdfCatalog.length > 0) {
+      sections.push(
+        [
+          '### Citation & Source Page Cards (English):',
+          'Available indexed source pages:',
+          ...englishPdfCatalog,
+          'Whenever you directly rely on a provided page, you may emit `[[SOURCE_PAGE: sourceId | pageNumber | Short English description]]` ONCE per page (never duplicate a page number).',
+        ].join('\n')
+      );
+    }
+
+    if (includeDiagrams) {
+      sections.push(
+        [
+          '### Visual Figures & Smart Diagram Cards (English Only — High Contrast):',
+          '- **Geometry, spatial math, or physics examples** (triangles, angle bisectors, parallel lines, circles, vectors): emit a high-contrast ```svg figure on `#0b1528` background with bright strokes (`#38bdf8`, `#34d399`, `#fbbf24`, `#a78bfa`) and crisp white labels (`#f8fafc`) using the exact vertex labels and values from the example. Do NOT emit dark stacked flowchart boxes for geometric figures.',
+          '- **Concept hierarchies or comparisons:** emit 1–2 ```diagram JSON blocks with **English text only** and double-escaped LaTeX backslashes (`\\\\frac`, `\\\\sqrt`, `\\\\times`, `\\\\theta`):',
+          '```diagram',
+          '{',
+          '  "title": "Core Concept Overview",',
+          '  "type": "hierarchy",',
+          '  "nodes": [',
+          '    { "id": "1", "parentId": null, "title": "Main Rule", "subtitle": "Formula: $\\\\frac{AB}{AC} = \\\\frac{BD}{DC}$" },',
+          '    { "id": "2", "parentId": "1", "title": "Key Ratio", "subtitle": "Match adjacent sides to opposite segments", "badge": "Rule" },',
+          '    { "id": "3", "parentId": "1", "title": "Exam Check", "subtitle": "Verify lengths are positive and vertices match", "badge": "Tip" }',
+          '  ]',
+          '}',
+          '```',
+        ].join('\n')
+      );
+    }
+
+    sections.push(
+      '### Citation & Equation Hygiene:\n- Write EVERY heading, explanation, diagram label, and Secret Keyword in clear, natural English with zero Egyptian Arabic mixing.\n- Place clean readable citations only at section ends or under `## Sources Used`.\n- Keep accurate LaTeX formulas (`$...$` / `$$...$$`, double-escaped inside ```diagram JSON).'
+    );
+
+    return sections.join('\n\n');
+  }
 
   const pdfSourcesCatalog = activeSources
     .filter((src) => src && src.active !== false)
@@ -1411,6 +1485,7 @@ export async function generateStudyContent(params: {
   const strictArabic =
     isStrictArabicSubject(subjectNameAr, subjectId) ||
     isStrictArabicPrompt(systemInstruction);
+  const englishLesson = !strictArabic && isEnglishLessonPrompt(systemInstruction);
 
   const matchedImages =
     modeId === 'question_bank'
@@ -1429,13 +1504,15 @@ export async function generateStudyContent(params: {
     .filter((d): d is string => Boolean(d));
 
   const webImageForbidden = isWebImageForbiddenSubject(subjectNameAr, subjectId);
-  const arabicSubjectActive = isArabicSubjectContext(
-    subjectNameAr,
-    subjectId,
-    branchTitle,
-    lessonTitle,
-    userQuery
-  );
+  const arabicSubjectActive =
+    !englishLesson &&
+    isArabicSubjectContext(
+      subjectNameAr,
+      subjectId,
+      branchTitle,
+      lessonTitle,
+      userQuery
+    );
   const isDetailedMode = modeId === 'detailed';
   const isLongCoverageMode =
     isDetailedMode ||
@@ -1451,9 +1528,10 @@ export async function generateStudyContent(params: {
         subjectId,
         subjectNameAr,
         includeDiagrams: true,
-        includeWebImages: !webImageForbidden,
+        includeWebImages: !webImageForbidden && !englishLesson,
         isTeacherChat: false,
         allowAsciiOrMermaid: !strictArabic,
+        englishMode: englishLesson,
       })
     : modeId === 'qa'
       ? buildVisualAndCitationInstructions({
@@ -1464,6 +1542,7 @@ export async function generateStudyContent(params: {
           includeDiagrams: false,
           includeWebImages: false,
           isTeacherChat: false,
+          englishMode: englishLesson,
         })
       : '';
   const systemParts = [systemInstruction.trim()];
@@ -1703,6 +1782,7 @@ export async function generateStudyContent(params: {
             allOutlineSections: outlineSections,
             strictArabic,
             modeId,
+            englishMode: englishLesson,
           });
           const part2Res = await callBackendOpenRouterWithTools({
             model: backendModel,

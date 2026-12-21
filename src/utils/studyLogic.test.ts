@@ -2229,6 +2229,141 @@ test('shouldRespondInEnglish and buildModeSystemPrompt switch English-titled STE
   assert.equal(/[A-Za-z]/.test(strictHistoryDetailed), false);
 });
 
+test('English math lesson with Arabic OCR wrappers stays pure English across buildModeSystemPrompt, buildVisualAndCitationInstructions, detectUncoveredOutlineSections, and buildPart2ContinuationPrompt', async () => {
+  const {
+    shouldRespondInEnglish,
+    buildModeSystemPrompt,
+    detectUncoveredOutlineSections,
+    buildPart2ContinuationPrompt,
+    ENGLISH_LESSON_MODE_MARKER,
+  } = await import('./studyLogic.ts');
+  const {
+    buildVisualAndCitationInstructions,
+    isEnglishLessonPrompt,
+  } = await import('./aiClient.ts');
+
+  const wrappedEnglishSource: SourceItem = {
+    id: 'src_geo_en',
+    subjectId: 'math',
+    title: 'Geometry Book',
+    type: 'ministry_book',
+    content:
+      '--- [صفحة 52] ---\n[مصدر كتاب مصور OCR: المعاصر - صفحة 52]\nInterior Angle Bisector Theorem: in triangle ABC, the angle bisector AD divides the opposite side BC into segments BD and DC proportional to the adjacent sides AB and AC.',
+    charCount: 220,
+    active: true,
+    createdAt: '2026-12-20T00:00:00Z',
+  };
+
+  assert.equal(
+    shouldRespondInEnglish({
+      subjectId: 'math',
+      subjectNameAr: 'Mathematics',
+      branchTitle: 'Unit 3: Similarity',
+      lessonTitle: 'Angle Bisectors (interior)',
+      activeSources: [wrappedEnglishSource],
+    }),
+    true
+  );
+
+  const engPromptWithSources = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'Mathematics',
+    subjectId: 'math',
+    languageSchoolMode: true,
+    branchTitle: 'Unit 3: Similarity',
+    lessonTitle: 'Angle Bisectors (interior)',
+    specificPart: 'Interior Angle Bisector',
+    activeSources: [wrappedEnglishSource],
+  });
+  assert.ok(isEnglishLessonPrompt(engPromptWithSources));
+  assert.ok(engPromptWithSources.includes(ENGLISH_LESSON_MODE_MARKER));
+  assert.ok(engPromptWithSources.includes('Active Verified Sources'));
+  assert.ok(engPromptWithSources.includes('angle bisector'));
+  assert.equal(engPromptWithSources.includes('المصادر النشطة والموثوقة للمادة'), false);
+  assert.equal(engPromptWithSources.includes('الجزء المراد شرحه حصرياً'), false);
+  assert.equal(engPromptWithSources.includes('بالعامية المصرية'), false);
+
+  const engSpecificPrompt = buildModeSystemPrompt({
+    modeId: 'specific',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'Mathematics',
+    subjectId: 'math',
+    languageSchoolMode: true,
+    branchTitle: 'Unit 3: Similarity',
+    lessonTitle: 'Angle Bisectors (interior)',
+    specificPart: 'Interior Angle Bisector',
+    activeSources: [wrappedEnglishSource],
+  });
+  assert.ok(engSpecificPrompt.includes('Exclusive Sub-Part Focus'));
+
+  const engVisuals = buildVisualAndCitationInstructions({
+    activeSources: [wrappedEnglishSource],
+    strictArabic: false,
+    subjectId: 'math',
+    subjectNameAr: 'Mathematics',
+    includeDiagrams: true,
+    includeWebImages: false,
+    englishMode: true,
+  });
+  assert.ok(engVisuals.includes('Visual Figures & Smart Diagram Cards'));
+  assert.equal(engVisuals.includes('تعليمات المخططات الغنية'), false);
+  assert.equal(engVisuals.includes('عنوان المخطط'), false);
+
+  const engCoverage = detectUncoveredOutlineSections({
+    generatedText: [
+      '## Definition of Interior Angle Bisector',
+      '## Side Ratio Formula',
+      '## Worked Examples',
+      '## Edge Cases & Exceptions',
+    ].join('\n'),
+    outlineSections: [
+      'Definition of Interior Angle Bisector',
+      'Side Ratio Formula',
+      'Worked Examples',
+      'Proof Intuition',
+    ],
+    finishReason: 'stop',
+    truncated: false,
+    requireExceptionsClosing: true,
+  });
+  assert.equal(engCoverage.needsPart2, true);
+  assert.deepEqual(engCoverage.uncoveredSections, ['Proof Intuition']);
+
+  const engCompleteCoverage = detectUncoveredOutlineSections({
+    generatedText: [
+      '## Definition of Interior Angle Bisector',
+      '## Side Ratio Formula',
+      '## Worked Examples',
+      '## Proof Intuition',
+      '## Edge Cases & Exceptions',
+    ].join('\n'),
+    outlineSections: [
+      'Definition of Interior Angle Bisector',
+      'Side Ratio Formula',
+      'Worked Examples',
+      'Proof Intuition',
+    ],
+    finishReason: 'stop',
+    truncated: false,
+    requireExceptionsClosing: true,
+  });
+  assert.equal(engCompleteCoverage.needsPart2, false);
+
+  const engPart2 = buildPart2ContinuationPrompt({
+    lessonTitle: 'Angle Bisectors (interior)',
+    uncoveredSections: ['Proof Intuition'],
+    allOutlineSections: ['Definition', 'Formula', 'Examples', 'Proof Intuition'],
+    strictArabic: false,
+    modeId: 'detailed',
+    englishMode: true,
+  });
+  assert.ok(engPart2.includes('Part 2 (Seamless Automatic Continuation)'));
+  assert.ok(engPart2.includes('## Edge Cases & Exceptions'));
+  assert.equal(/[\u0600-\u06FF]/.test(engPart2), false);
+});
+
+
 
 
 

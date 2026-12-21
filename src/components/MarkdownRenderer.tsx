@@ -1982,6 +1982,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     [subjectNameAr, subjectId]
   );
 
+  const isEnglishContent = useMemo(() => {
+    if (isStrictArabic) return false;
+    const raw = (content || '').slice(0, 3000);
+    const latinCount = (raw.match(/[A-Za-z]/g) || []).length;
+    const arabicCount = (raw.match(/[\u0600-\u06FF]/g) || []).length;
+    return latinCount >= 40 && arabicCount <= latinCount * 0.2;
+  }, [content, isStrictArabic]);
+
   const segments = useMemo(() => {
     const cleanInput = isWebImagesBlocked
       ? stripWebImageDirectives(content || '')
@@ -2180,9 +2188,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
 
   return (
     <div
-      dir="rtl"
+      dir={isEnglishContent ? 'ltr' : 'rtl'}
       data-lesson-scale={safeFontScale}
-      className={`prose prose-sm sm:prose-base dark:prose-invert max-w-none text-slate-800 dark:text-slate-200 leading-relaxed ${className}`}
+      className={`prose prose-sm sm:prose-base dark:prose-invert max-w-none text-slate-800 dark:text-slate-200 leading-relaxed ${isEnglishContent ? 'text-left' : 'text-right'} ${className}`}
     >
       {segments.map((seg, idx) =>
         seg.type === 'source_page' ? (

@@ -622,7 +622,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       const detailedDefaultInstruction = isStrictArabic
         ? `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي هوك حفظ قصير وإيقاعي وجذاب وسهل النطق (من 5 إلى 12 كلمة فقط) يعلَق في الدماغ فوراً ويفكّر الطالب بفكرة الدرس كلها في ثانية واحدة — ممنوع كتابة تعريف مدرسي جاف أو جملة طويلة (عربي مصري خالص 100% بدون أي كلمات إنجليزية أو حروف لاتينية). وبعدها اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل العميق الكامل من الألف للياء بناءً على كامل نصوص المصادر المرفقة بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات فيديوهات أو أي ملاحظات تنسيق/برومبت (اجمع الإشارات المقروءة للمصادر فقط في نهاية الأقسام أو في قسم «## المصادر المستخدمة في الشرح» بأسفل الدرس)، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
         : isEnglishLesson
-          ? `Start immediately with \`## Secret Keyword\` followed by ONE short, punchy, rhythmic, catchy, easy-to-pronounce memory hook (strictly 5–12 words in natural English—NOT a dry textbook definition or long sentence; style example: "Split the angle, match the sides, slice the base!"). Then explain every section and concept of "${topicDisplay}" deeply and thoroughly in pure, natural English matching the lesson terminology (do NOT write in Egyptian Arabic or mix Arabic labels like "السبب الرياضي", "منصف الزاوية", or "رأس الزاوية", and NEVER echo formatting notes or prompt instructions). Use clean LaTeX equations ($...$ or $$...$$) with accurate = signs (double-escape \\\\frac, \\\\sqrt, \\\\times inside \`\`\`diagram JSON), crisp Markdown comparison tables, step-by-step worked examples and "Why / What If" exam questions, a high-contrast \`\`\`svg figure (#0b1528 background, bright #38bdf8/#34d399/#fbbf24 strokes, white #f8fafc labels) matching exact vertex labels and values when geometric, and end with \`## Edge Cases & Exceptions\`.`
+          ? `Start immediately with \`## Secret Keyword\` followed by ONE short, punchy, rhythmic, catchy, easy-to-pronounce memory hook (strictly 5–12 words in natural English—NOT a dry textbook definition or long sentence; style example: "Split the angle, match the sides, slice the base!"). Then explain every section, heading, intro, worked example, and concept of "${topicDisplay}" deeply and thoroughly in pure, natural English using standard English subject terminology (e.g., angle bisector, side, vertex, segment, ratio). Do NOT write in Egyptian Arabic, do NOT use Egyptian filler phrases or translated Arabic headings, and NEVER echo formatting notes or prompt instructions. Use clean LaTeX equations ($...$ or $$...$$) with accurate = signs (double-escape \\\\frac, \\\\sqrt, \\\\times inside \`\`\`diagram JSON), crisp Markdown comparison tables, step-by-step worked examples and "Why / What If" exam questions, a high-contrast \`\`\`svg figure (#0b1528 background, bright #38bdf8/#34d399/#fbbf24 strokes, white #f8fafc labels) matching exact vertex labels and values when geometric, and end with \`## Edge Cases & Exceptions\`.`
           : `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي هوك حفظ قصير وإيقاعي وجذاب وسهل النطق (من 5 إلى 12 كلمة فقط) يعلَق في الدماغ فوراً ويفكّر الطالب بفكرة الدرس كلها في ثانية واحدة — ممنوع كتابة تعريف مدرسي جاف أو إعادة صياغة طويلة للقانون. وبعدها اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل العميق الكامل كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بأسلوب مصري سلس ومسترسل بدون حشو وسوم مصادر خام أو معرفات يوتيوب أو تسريب أي ملاحظات تنسيق/برومبت (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح الفيزيائي/العلمي العميق لكل عنصر فرعي، والعوامل المؤثرة والعلاقات الطردية والعكسية مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ورسم توضيحي دقيق عالي التباين يطابق المثال المشروح حرفياً (إذا كان الدرس أو المثال هندسياً أو رياضياً أو مكانياً مثل مثلث أو منصف زاوية أو توازي أو دائرة فارسمه بصيغة \`\`\`svg بوضوح وتباين عالٍ على خلفية \`#0b1528\` مع خطوط مشرقة \`#38bdf8\` و\`#34d399\` و\`#fbbf24\` وكتابة نفس أسماء الرؤوس وأطوال الأضلاع والقياسات من المثال بدلاً من صناديق مخطط انسيابي رأسية داكنة؛ أما للمقارنات أو التسلسل المفاهيمي فاستخدم بطاقات \`\`\`diagram واضحة بمضاعفة الشرطة المائلة \\\\frac داخل JSON)، وقسم الحالات الشاذة والاستثناءات.`;
       const promptParts = isEnglishLesson
         ? [
@@ -789,18 +789,35 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setTtsNotice('');
     const utterance = new SpeechSynthesisUtterance(responseText);
     const voices = window.speechSynthesis.getVoices();
-    const arabicVoice =
-      voices.find((v) => v.lang.toLowerCase().startsWith('ar-eg')) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('ar'));
-    if (arabicVoice) {
-      utterance.voice = arabicVoice;
+    const respLatin = (responseText.slice(0, 2000).match(/[A-Za-z]/g) || []).length;
+    const respArabic = (responseText.slice(0, 2000).match(/[\u0600-\u06FF]/g) || []).length;
+    const isEnglishResponse = respLatin >= 40 && respArabic <= respLatin * 0.2;
+    if (isEnglishResponse) {
+      const englishVoice =
+        voices.find((v) => v.lang.toLowerCase().startsWith('en-us')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+      if (englishVoice) {
+        utterance.voice = englishVoice;
+      }
+      utterance.lang = 'en-US';
+    } else {
+      const arabicVoice =
+        voices.find((v) => v.lang.toLowerCase().startsWith('ar-eg')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('ar'));
+      if (arabicVoice) {
+        utterance.voice = arabicVoice;
+      }
+      utterance.lang = 'ar-EG';
     }
-    utterance.lang = 'ar-EG';
     utterance.rate = 0.98;
     utterance.onend = () => setIsSpeaking(false);
     utterance.onerror = () => {
       setIsSpeaking(false);
-      setTtsNotice('تعذر تشغيل الصوت العربي على هذا الجهاز.');
+      setTtsNotice(
+        isEnglishResponse
+          ? 'Unable to start English speech synthesis on this device.'
+          : 'تعذر تشغيل الصوت العربي على هذا الجهاز.'
+      );
     };
 
     setIsSpeaking(true);
@@ -1504,63 +1521,82 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             </div>
           )}
 
-          {/* Highlighted "كلمة السر" Card for "بالتفصيل" Mode */}
-          {selectedMode === 'detailed' && currentSecretKeyword && (
-            <div
-              data-testid="secret-keyword-card"
-              dir="rtl"
-              className="p-4 sm:p-5 rounded-2xl bg-amber-500/10 border border-amber-500/40 space-y-2.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
-                  <span className="w-8 h-8 rounded-xl bg-amber-500/20 flex items-center justify-center shrink-0">
-                    <KeyRound className="w-4 h-4" />
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold">كلمة السر</span>
-                    {secretKeywordAutoSaved && (
-                      <span
-                        data-testid="secret-keyword-autosaved-badge"
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
-                      >
-                        <CheckCircle2 className="w-3 h-3 shrink-0" />
-                        <span>اتحفظت تلقائياً في مكتبة الملخصات</span>
+          {/* Highlighted "كلمة السر" / "Secret Keyword" Card for "بالتفصيل" Mode */}
+          {selectedMode === 'detailed' && currentSecretKeyword && (() => {
+            const kwLatin = (currentSecretKeyword.match(/[A-Za-z]/g) || []).length;
+            const kwArabic = (currentSecretKeyword.match(/[\u0600-\u06FF]/g) || []).length;
+            const isEnglishKeyword = kwLatin >= 4 && kwArabic === 0;
+            return (
+              <div
+                data-testid="secret-keyword-card"
+                dir={isEnglishKeyword ? 'ltr' : 'rtl'}
+                className="p-4 sm:p-5 rounded-2xl bg-amber-500/10 border border-amber-500/40 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+                    <span className="w-8 h-8 rounded-xl bg-amber-500/20 flex items-center justify-center shrink-0">
+                      <KeyRound className="w-4 h-4" />
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold">
+                        {isEnglishKeyword ? 'Secret Keyword' : 'كلمة السر'}
                       </span>
-                    )}
+                      {secretKeywordAutoSaved && (
+                        <span
+                          data-testid="secret-keyword-autosaved-badge"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+                        >
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>
+                            {isEnglishKeyword
+                              ? 'Auto-saved to Notes Library'
+                              : 'اتحفظت تلقائياً في مكتبة الملخصات'}
+                          </span>
+                        </span>
+                      )}
+                    </div>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(currentSecretKeyword);
+                        setCopiedSecretKeyword(true);
+                        window.setTimeout(() => setCopiedSecretKeyword(false), 2000);
+                      } catch {
+                        // Ignore clipboard errors gracefully
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-amber-500/30 text-slate-800 dark:text-slate-100 hover:border-amber-500/60 transition-colors whitespace-nowrap"
+                  >
+                    {copiedSecretKeyword ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {isEnglishKeyword
+                        ? copiedSecretKeyword
+                          ? 'Copied'
+                          : 'Copy Hook'
+                        : copiedSecretKeyword
+                          ? 'تم النسخ'
+                          : 'نسخ كلمة السر'}
+                    </span>
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(currentSecretKeyword);
-                      setCopiedSecretKeyword(true);
-                      window.setTimeout(() => setCopiedSecretKeyword(false), 2000);
-                    } catch {
-                      // Ignore clipboard errors gracefully
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-amber-500/30 text-slate-800 dark:text-slate-100 hover:border-amber-500/60 transition-colors whitespace-nowrap"
+                <p
+                  dir="auto"
+                  data-lesson-scale={lessonScale}
+                  className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-relaxed"
                 >
-                  {copiedSecretKeyword ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-500" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  <span>{copiedSecretKeyword ? 'تم النسخ' : 'نسخ كلمة السر'}</span>
-                </button>
+                  {currentSecretKeyword}
+                </p>
               </div>
-
-              <p
-                dir="auto"
-                data-lesson-scale={lessonScale}
-                className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-relaxed"
-              >
-                {currentSecretKeyword}
-              </p>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Modes 1, 3, 4, 5, 6, 8, 9: Rich Markdown + KaTeX */}
           {selectedMode !== 'script' && selectedMode !== 'question_bank' && (
