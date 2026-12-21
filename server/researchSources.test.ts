@@ -475,7 +475,7 @@ test('POST /api/ai/verify-sources-lesson endpoint returns verified per-source re
   }
 });
 
-test('shouldResearchInEnglish keeps English math lessons in pure English while preserving strict Arabic-only subjects', async () => {
+test('shouldResearchInEnglish keeps Math research briefs in Arabic with English technical terms while preserving strict Arabic-only subjects', async () => {
   const {
     buildCurriculumResearchPrompts,
     extractOutlineSectionsFromBrief,
@@ -488,7 +488,7 @@ test('shouldResearchInEnglish keeps English math lessons in pure English while p
       lessonTitle: 'Angle Bisectors (interior)',
       sourcesText: '--- [صفحة 52] ---\nInterior angle bisector theorem: AB/AC = BD/DC',
     }),
-    true
+    false
   );
 
   assert.equal(
@@ -500,7 +500,7 @@ test('shouldResearchInEnglish keeps English math lessons in pure English while p
     false
   );
 
-  const engPrompts = buildCurriculumResearchPrompts({
+  const mathPrompts = buildCurriculumResearchPrompts({
     subject: 'Mathematics',
     branchTitle: 'Geometry',
     lessonTitle: 'Angle Bisectors (interior)',
@@ -508,11 +508,11 @@ test('shouldResearchInEnglish keeps English math lessons in pure English while p
     sourcesText: '[مصدر كتاب مصور OCR: Geometry - صفحة 52]\nInterior angle bisector divides opposite side in ratio of adjacent sides.',
     mode: 'detailed',
   });
-  assert.equal(engPrompts.strictArabic, false);
-  assert.ok(engPrompts.systemInstruction.includes('## Lesson Outline'));
-  assert.ok(engPrompts.systemInstruction.includes('angle bisector'));
-  assert.equal(engPrompts.systemInstruction.includes('منصف الزاوية'), false);
-  assert.equal(engPrompts.systemInstruction.includes('المعاصر'), false);
+  assert.equal(mathPrompts.strictArabic, false);
+  assert.ok(mathPrompts.systemInstruction.includes('فهرس المحاور والأقسام الرئيسية للدرس'));
+  assert.ok(mathPrompts.systemInstruction.includes('angle bisector'));
+  assert.ok(mathPrompts.systemInstruction.includes('vertex'));
+  assert.ok(mathPrompts.systemInstruction.includes('ratio'));
 
   const outline = extractOutlineSectionsFromBrief(
     [

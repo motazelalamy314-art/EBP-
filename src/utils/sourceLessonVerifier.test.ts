@@ -250,11 +250,11 @@ test('buildModeSystemPrompt adds strict lesson scope block for selected lessons 
     lessonTitle: 'Angle Bisectors',
     specificPart: 'Interior Bisector Theorem',
   });
-  assert.ok(stemPrompt.includes('Strict Lesson Scope'));
+  assert.ok(stemPrompt.includes('نطاق الدرس الصارم'));
   assert.ok(stemPrompt.includes('Angle Bisectors'));
   assert.ok(stemPrompt.includes('Geometry'));
   assert.ok(stemPrompt.includes('Interior Bisector Theorem'));
-  assert.ok(stemPrompt.includes('Complex/Imaginary Numbers'));
+  assert.ok(stemPrompt.includes('Complex / Imaginary Numbers'));
 
   const arabicPrompt = buildModeSystemPrompt({
     modeId: 'detailed',

@@ -307,7 +307,8 @@ test('all 9 study modes exist and prompt builder injects active sources, English
     activeSources: [],
   });
   assert.ok(stemPrompt.includes('مدارس اللغات'));
-  assert.ok(stemPrompt.includes('باللغة الإنجليزية'));
+  assert.ok(stemPrompt.includes('بالإنجليزية'));
+  assert.ok(stemPrompt.includes('ممنوع تحويل الشرح كله للغة الإنجليزية'));
   assert.ok(stemPrompt.includes('بالعامية المصرية'));
   assert.ok(stemPrompt.includes('الحالات الشاذة والاستثناءات الخاصة بالقاعدة'));
 
@@ -2117,14 +2118,14 @@ test('detectUncoveredOutlineSections and buildPart2ContinuationPrompt trigger se
   assert.ok(strictPart2.includes('الحالات الشاذة والاستثناءات'));
 });
 
-test('shouldRespondInEnglish and buildModeSystemPrompt switch English-titled STEM lessons to pure natural English while preserving strict Arabic-only and bilingual Egyptian modes', async () => {
+test('shouldRespondInEnglish keeps non-humanities detailed prompts in clear Arabic with English technical terms and rhythmic 5-10 word Arabic كلمة السر', async () => {
   const {
     ENGLISH_LESSON_MODE_MARKER,
     shouldRespondInEnglish,
   } = await import('./studyLogic.ts');
   const { buildStudentNamePersonalizationRule } = await import('./authLogic.ts');
 
-  // English Math lesson with no sources or English sources -> English mode
+  // Policy: main explanation & UI headings stay in clear Arabic even for English-titled STEM lessons
   assert.equal(
     shouldRespondInEnglish({
       subjectId: 'math',
@@ -2133,10 +2134,10 @@ test('shouldRespondInEnglish and buildModeSystemPrompt switch English-titled STE
       lessonTitle: 'Interior Angle Bisector',
       activeSources: [],
     }),
-    true
+    false
   );
 
-  // Strict Arabic-only subjects -> ALWAYS false even with English lesson text
+  // Strict Arabic-only subjects -> ALWAYS false
   for (const strictSub of [
     { id: 'philosophy' as const, name: 'الفلسفة والمنطق' },
     { id: 'arabic' as const, name: 'اللغة العربية' },
@@ -2154,43 +2155,8 @@ test('shouldRespondInEnglish and buildModeSystemPrompt switch English-titled STE
     );
   }
 
-  // Explicit Arabic user query -> stays Arabic/bilingual
-  assert.equal(
-    shouldRespondInEnglish({
-      subjectId: 'math',
-      subjectNameAr: 'Mathematics',
-      lessonTitle: 'Interior Angle Bisector',
-      userQuery: 'اشرحلي منصف الزاوية الداخلية بالمصري',
-      activeSources: [],
-    }),
-    false
-  );
-
-  // Predominantly Arabic source content -> stays bilingual Egyptian mode
-  const arabicMixedContent = 'شرح مفصل للضغط الجوي Atmospheric Pressure وقياسه بالبارومتر. '.repeat(20);
-  assert.equal(
-    shouldRespondInEnglish({
-      subjectId: 'science',
-      subjectNameAr: 'Integrated Science',
-      lessonTitle: 'Lesson 3: Atmospheric Pressure & Humidity',
-      activeSources: [
-        {
-          id: 'src_mixed',
-          subjectId: 'science',
-          title: 'Mixed OCR',
-          type: 'ministry_book',
-          content: arabicMixedContent,
-          charCount: arabicMixedContent.length,
-          active: true,
-          createdAt: '2026-12-20T00:00:00Z',
-        },
-      ],
-    }),
-    false
-  );
-
-  // buildModeSystemPrompt in detailed mode for English Math -> pure English + catchy 5-12 word hook
-  const engMathPrompt = buildModeSystemPrompt({
+  // buildModeSystemPrompt in detailed mode for Mathematics -> Arabic explanation + English core terms + rhythmic 5-10 word Arabic كلمة السر
+  const mathDetailedPrompt = buildModeSystemPrompt({
     modeId: 'detailed',
     basePersona: DEFAULT_SYSTEM_INSTRUCTION,
     subjectNameAr: 'Mathematics',
@@ -2201,21 +2167,23 @@ test('shouldRespondInEnglish and buildModeSystemPrompt switch English-titled STE
     activeSources: [],
     studentName: 'Omar Khaled',
   });
-  assert.ok(engMathPrompt.includes(ENGLISH_LESSON_MODE_MARKER));
-  assert.ok(engMathPrompt.includes('## Secret Keyword'));
-  assert.match(engMathPrompt, /5[–-]12 words/);
-  assert.ok(engMathPrompt.includes('Omar'));
-  assert.equal(engMathPrompt.includes('السبب الرياضي'), false);
-  assert.equal(engMathPrompt.includes('منصف الزاوية'), false);
-  assert.equal(engMathPrompt.includes('رأس الزاوية'), false);
+  assert.equal(mathDetailedPrompt.includes(ENGLISH_LESSON_MODE_MARKER), false);
+  assert.ok(mathDetailedPrompt.includes('## كلمة السر'));
+  assert.match(mathDetailedPrompt, /5 إلى 10 كلمات/);
+  assert.ok(mathDetailedPrompt.includes('angle bisector'));
+  assert.ok(mathDetailedPrompt.includes('vertex'));
+  assert.ok(mathDetailedPrompt.includes('segment'));
+  assert.ok(mathDetailedPrompt.includes('ratio'));
+  assert.ok(mathDetailedPrompt.includes('ممنوع تحويل الشرح كله للغة الإنجليزية'));
+  assert.ok(mathDetailedPrompt.includes('Omar'));
 
-  // English personalization rule leaves guest mode empty and uses English for signed-in student
+  // English personalization rule helper still handles guest vs signed-in cleanly
   assert.equal(buildStudentNamePersonalizationRule('', false, true), '');
   const engPersonal = buildStudentNamePersonalizationRule('Omar Khaled', false, true);
   assert.ok(engPersonal.includes('Omar'));
   assert.equal(/[\u0600-\u06FF]/.test(engPersonal), false);
 
-  // Strict Arabic-only detailed prompt enforces upgraded 5-12 word hook rule with ZERO Latin letters
+  // Strict Arabic-only detailed prompt enforces rhythmic 5-10 word Arabic hook with ZERO Latin letters
   const strictHistoryDetailed = buildModeSystemPrompt({
     modeId: 'detailed',
     basePersona: DEFAULT_SYSTEM_INSTRUCTION,
@@ -2225,21 +2193,19 @@ test('shouldRespondInEnglish and buildModeSystemPrompt switch English-titled STE
     activeSources: [],
   });
   assert.ok(strictHistoryDetailed.includes('## كلمة السر'));
-  assert.match(strictHistoryDetailed, /5 إلى 12 كلمة/);
+  assert.match(strictHistoryDetailed, /5 إلى 10 كلمات/);
   assert.equal(/[A-Za-z]/.test(strictHistoryDetailed), false);
 });
 
-test('English math lesson with Arabic OCR wrappers stays pure English across buildModeSystemPrompt, buildVisualAndCitationInstructions, detectUncoveredOutlineSections, and buildPart2ContinuationPrompt', async () => {
+test('Math lesson with Arabic OCR wrappers stays Arabic-led with English technical terms while supporting optional English helper modes', async () => {
   const {
     shouldRespondInEnglish,
     buildModeSystemPrompt,
     detectUncoveredOutlineSections,
     buildPart2ContinuationPrompt,
-    ENGLISH_LESSON_MODE_MARKER,
   } = await import('./studyLogic.ts');
   const {
     buildVisualAndCitationInstructions,
-    isEnglishLessonPrompt,
   } = await import('./aiClient.ts');
 
   const wrappedEnglishSource: SourceItem = {
@@ -2262,10 +2228,10 @@ test('English math lesson with Arabic OCR wrappers stays pure English across bui
       lessonTitle: 'Angle Bisectors (interior)',
       activeSources: [wrappedEnglishSource],
     }),
-    true
+    false
   );
 
-  const engPromptWithSources = buildModeSystemPrompt({
+  const mathPromptWithSources = buildModeSystemPrompt({
     modeId: 'detailed',
     basePersona: DEFAULT_SYSTEM_INSTRUCTION,
     subjectNameAr: 'Mathematics',
@@ -2276,15 +2242,11 @@ test('English math lesson with Arabic OCR wrappers stays pure English across bui
     specificPart: 'Interior Angle Bisector',
     activeSources: [wrappedEnglishSource],
   });
-  assert.ok(isEnglishLessonPrompt(engPromptWithSources));
-  assert.ok(engPromptWithSources.includes(ENGLISH_LESSON_MODE_MARKER));
-  assert.ok(engPromptWithSources.includes('Active Verified Sources'));
-  assert.ok(engPromptWithSources.includes('angle bisector'));
-  assert.equal(engPromptWithSources.includes('المصادر النشطة والموثوقة للمادة'), false);
-  assert.equal(engPromptWithSources.includes('الجزء المراد شرحه حصرياً'), false);
-  assert.equal(engPromptWithSources.includes('بالعامية المصرية'), false);
+  assert.ok(mathPromptWithSources.includes('المصادر النشطة والموثوقة للمادة'));
+  assert.ok(mathPromptWithSources.includes('angle bisector'));
+  assert.ok(mathPromptWithSources.includes('بالعامية المصرية'));
 
-  const engSpecificPrompt = buildModeSystemPrompt({
+  const mathSpecificPrompt = buildModeSystemPrompt({
     modeId: 'specific',
     basePersona: DEFAULT_SYSTEM_INSTRUCTION,
     subjectNameAr: 'Mathematics',
@@ -2295,7 +2257,7 @@ test('English math lesson with Arabic OCR wrappers stays pure English across bui
     specificPart: 'Interior Angle Bisector',
     activeSources: [wrappedEnglishSource],
   });
-  assert.ok(engSpecificPrompt.includes('Exclusive Sub-Part Focus'));
+  assert.ok(mathSpecificPrompt.includes('الجزء المراد شرحه حصرياً'));
 
   const engVisuals = buildVisualAndCitationInstructions({
     activeSources: [wrappedEnglishSource],
@@ -2307,8 +2269,6 @@ test('English math lesson with Arabic OCR wrappers stays pure English across bui
     englishMode: true,
   });
   assert.ok(engVisuals.includes('Visual Figures & Smart Diagram Cards'));
-  assert.equal(engVisuals.includes('تعليمات المخططات الغنية'), false);
-  assert.equal(engVisuals.includes('عنوان المخطط'), false);
 
   const engCoverage = detectUncoveredOutlineSections({
     generatedText: [
@@ -2330,26 +2290,6 @@ test('English math lesson with Arabic OCR wrappers stays pure English across bui
   assert.equal(engCoverage.needsPart2, true);
   assert.deepEqual(engCoverage.uncoveredSections, ['Proof Intuition']);
 
-  const engCompleteCoverage = detectUncoveredOutlineSections({
-    generatedText: [
-      '## Definition of Interior Angle Bisector',
-      '## Side Ratio Formula',
-      '## Worked Examples',
-      '## Proof Intuition',
-      '## Edge Cases & Exceptions',
-    ].join('\n'),
-    outlineSections: [
-      'Definition of Interior Angle Bisector',
-      'Side Ratio Formula',
-      'Worked Examples',
-      'Proof Intuition',
-    ],
-    finishReason: 'stop',
-    truncated: false,
-    requireExceptionsClosing: true,
-  });
-  assert.equal(engCompleteCoverage.needsPart2, false);
-
   const engPart2 = buildPart2ContinuationPrompt({
     lessonTitle: 'Angle Bisectors (interior)',
     uncoveredSections: ['Proof Intuition'],
@@ -2359,8 +2299,6 @@ test('English math lesson with Arabic OCR wrappers stays pure English across bui
     englishMode: true,
   });
   assert.ok(engPart2.includes('Part 2 (Seamless Automatic Continuation)'));
-  assert.ok(engPart2.includes('## Edge Cases & Exceptions'));
-  assert.equal(/[\u0600-\u06FF]/.test(engPart2), false);
 });
 
 

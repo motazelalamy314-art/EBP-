@@ -1393,7 +1393,7 @@ function stripInternalSourceWrappers(raw: string): string {
     .trim();
 }
 
-export function shouldRespondInEnglish(params: {
+export function shouldRespondInEnglish(_params: {
   subjectNameAr?: string;
   subjectId?: SubjectId;
   isStrictArabicFlag?: boolean;
@@ -1405,60 +1405,10 @@ export function shouldRespondInEnglish(params: {
   activeSources?: SourceItem[];
   researchBrief?: string;
 }): boolean {
-  if (
-    isStrictArabicSubject(
-      params.subjectNameAr || '',
-      params.subjectId,
-      params.isStrictArabicFlag
-    )
-  ) {
-    return false;
-  }
-  if (params.subjectId === 'german' || params.subjectId === 'english') {
-    return false;
-  }
-
-  // If the student explicitly wrote an Arabic prompt/question, respect Arabic
-  const userQuery = (params.userQuery || '').trim();
-  if (userQuery && /[\u0600-\u06FF]{2,}/.test(userQuery)) {
-    return false;
-  }
-
-  const lesson = (params.lessonTitle || '').trim();
-  const specific = (params.specificPart || '').trim();
-
-  const countAlpha = (s: string) => ({
-    latin: (s.match(/[A-Za-z]/g) || []).length,
-    arabic: (s.match(/[\u0600-\u06FF]/g) || []).length,
-  });
-
-  const lessonCounts = countAlpha(lesson || specific);
-  const isEnglishTitle = lessonCounts.latin >= 4 && lessonCounts.arabic === 0;
-
-  if (!isEnglishTitle) {
-    return false;
-  }
-
-  // Strip internal Arabic OCR/source wrappers before measuring source language so English
-  // lessons with wrapped PDFs or filenames stay in pure, natural English.
-  const sampleParts: string[] = [];
-  if (params.researchBrief) {
-    sampleParts.push(stripInternalSourceWrappers(params.researchBrief.slice(0, 2500)));
-  } else if (Array.isArray(params.activeSources) && params.activeSources.length > 0) {
-    for (const s of params.activeSources.slice(0, 3)) {
-      if (s?.content) {
-        sampleParts.push(stripInternalSourceWrappers(s.content.slice(0, 2000)));
-      }
-    }
-  }
-  if (sampleParts.length > 0) {
-    const srcCounts = countAlpha(sampleParts.join('\n'));
-    if (srcCounts.arabic > 60 && srcCounts.arabic > srcCounts.latin * 0.6) {
-      return false;
-    }
-  }
-
-  return true;
+  // Policy: main explanation & UI headings are ALWAYS clear Arabic (with strict Arabic-only
+  // zero-Latin enforced exclusively for humanities subjects), while non-humanities subjects
+  // keep core technical terms in English inside the Arabic explanation.
+  return false;
 }
 
 export function buildModeSystemPrompt(params: {
@@ -1542,11 +1492,11 @@ export function buildModeSystemPrompt(params: {
     }
     if (isEnglishStemSubject(subjectId as SubjectId, languageSchoolMode)) {
       return `\n${baseRule}\nقاعدة مدارس اللغات والمصطلحات للعلوم والرياضيات والتقنية (Language Schools — Scientific, Math & Coding Terms — Rule B):
-- اشرح المفاهيم والخطوات بالعامية المصرية الواضحة.
-- حافظ دائماً على كتابة المصطلحات العلمية والرياضية والبرمجية باللغة الإنجليزية الأكاديمية ورموزها ومعادلاتها مقترنة بالمعنى العربي (مثل: \`الضغط الجوي (Atmospheric Pressure)\`, \`الإشعاع الشمسي (Solar Radiation)\`, \`المشتقة الأولى (First Derivative)\`, \`Discriminant\`, \`Photosynthesis\`, \`for loop\`) في كل من الشرح النصي وبطاقات المخططات (\`\`\`diagram).`;
+- اكتب الشرح الرئيسي والعناوين والخطوات بالكامل بالعربية المصرية الواضحة والسهلة — **ممنوع تحويل الشرح كله للغة الإنجليزية**.
+- حافظ دائماً على كتابة المصطلحات العلمية والرياضية والبرمجية الأساسية بالإنجليزية داخل الشرح العربي وبطاقات المخططات (\`\`\`diagram) مثل: \`angle bisector\`, \`side\`, \`vertex\`, \`segment\`, \`ratio\`, \`triangle\`, \`Atmospheric Pressure\`, \`Solar Radiation\`, \`First Derivative\`, \`Discriminant\`, \`Photosynthesis\`, \`for loop\` — بدون تعريبها لمصطلحات عربية ركيكة أو غير مألوفة (يمكن إضافة معنى عربي خاطف فقط عند الحاجة).`;
     }
     return `\n${baseRule}\nقاعدة اللغة والمصطلحات للعلوم والرياضيات واللغات (Rule B):
-- اشرح المفاهيم بوضوح بالعامية المصرية البسيطة، مع إقران المصطلحات العلمية والرياضية والرموز والأكواد والأمثلة اللغوية بصيغتها الإنجليزية أو الأصلية دائماً (مثل: \`الضغط الجوي (Atmospheric Pressure)\`, \`الإشعاع الشمسي (Solar Radiation)\`, \`المشتقة الأولى (First Derivative)\`, \`for loop\`, \`Array\`) سواء في نص الشرح أو داخل بطاقات المخططات (\`\`\`diagram).`;
+- اكتب الشرح الرئيسي والعناوين بوضوح بالعربية المصرية البسيطة، مع إبقاء المصطلحات العلمية والرياضية والرموز والأكواد الأساسية بصيغتها الإنجليزية الأصلية داخل الشرح وبطاقات المخططات (\`\`\`diagram) مثل: \`angle bisector\`, \`side\`, \`vertex\`, \`segment\`, \`ratio\`, \`Atmospheric Pressure\`, \`Solar Radiation\`, \`First Derivative\`, \`for loop\`, \`Array\` دون تعريب ركيك أو تحويل الشرح كله للإنجليزية.`;
   };
 
   const stemLanguageLine = strictArabic
@@ -1686,7 +1636,7 @@ export function buildModeSystemPrompt(params: {
   const modeRules: Record<StudyModeId, string> = strictArabic
     ? {
         detailed: `وضع الشرح: "بالتفصيل"
-- **قسم «كلمة السر» الإلزامي (في بداية الشرح مباشرة):** ابدأ الإجابة فوراً بعنوان واضح \`## كلمة السر\` وتحته **هوك حفظ قصير وإيقاعي وجذاب وسهل النطق (من 5 إلى 12 كلمة فقط)** يعلَق في الدماغ فوراً ويفكّر الطالب بفكرة الدرس كلها في ثانية واحدة (زي مثل لطيف أو قافية خفيفة). **ممنوع تماماً** كتابة تعريف مدرسي جاف أو جملة طويلة منسوخة من الكتاب، وممنوع تماماً تسريب أي ملاحظات تنسيق أو تعليمات. **ممنوع منعاً باتاً وجود أي كلمة إنجليزية أو حرف لاتيني أو رمز أجنبي داخل «كلمة السر» — عربي مصري خالص 100%.**
+- **قسم «كلمة السر» الإلزامي (في بداية الشرح مباشرة):** ابدأ الإجابة فوراً بعنوان واضح \`## كلمة السر\` وتحته **جملة إيقاعية/مسجوعة وقصيرة ومبهجة وسهلة الترديد بصوت عالٍ (من 5 إلى 10 كلمات فقط)** تعلق في الدماغ فوراً وتفكّر الطالب بفكرة الدرس كلها في لحظة واحدة (زي مثل خفيف أو قافية سريعة زي: «اقسم وفكّك تفهم على طول، والـقاعدة تثبت من غير مطول»). **ممنوع تماماً** كتابة تعريف مدرسي جاف أو ملخص عام أو جملة طويلة منسوخة من الكتاب، وممنوع تسريب أي ملاحظات تنسيق أو تعليمات. **ممنوع منعاً باتاً وجود أي كلمة إنجليزية أو حرف لاتيني أو رمز أجنبي داخل «كلمة السر» — عربي مصري خالص 100%.**
 - ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء بالعامية المصرية البسيطة والواضحة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية)، واستشهد مباشرة بكل جزء في المصادر والمقالات والصور المرفقة من غير أي اختصار أو حذف لأي جزئية.
 - التزم بالبنية التعليمية العميقة الإلزامية التالية لكل عنصر ومحور فرعي في الدرس:
   1) **الشرح الفيزيائي / العلمي والمنهجي العميق:** كيف تحدث الظاهرة أو الفكرة أو الحدث ولماذا (الآلية الكاملة والأسباب والنتائج خطوة بخطوة، وليس مجرد تعريف سطري).
@@ -1753,8 +1703,8 @@ ${exceptionsRuleMarkdown}`,
   5) **High-Contrast Visual Figure:** For geometry/spatial math or physics examples (triangles, angle bisectors, parallel lines, circles, vectors), emit a high-contrast \`\`\`svg figure on background \`#0b1528\` with bright strokes (\`#38bdf8\`, \`#34d399\`, \`#fbbf24\`, \`#a78bfa\`) and white labels (\`#f8fafc\`) matching exact vertex labels and side lengths from the example instead of dark stacked flowchart boxes; for concept hierarchies/comparisons, use a clean \`\`\`diagram JSON card in English.
 ${exceptionsRuleMarkdown}`
           : `وضع الشرح: "بالتفصيل"
-- **قسم «كلمة السر» الإلزامي (في بداية الشرح مباشرة):** ابدأ الإجابة فوراً بعنوان واضح \`## كلمة السر\` وتحته **هوك حفظ قصير وإيقاعي وجذاب وسهل النطق (من 5 إلى 12 كلمة فقط)** يعلَق في الدماغ فوراً ويفكّر الطالب بفكرة الدرس كلها في ثانية واحدة. **ممنوع تماماً** كتابة تعريف مدرسي جاف أو إعادة صياغة طويلة للقانون، وممنوع تسريب أي ملاحظات تنسيق أو تعليمات.
-- ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء من أول صفحة حتى آخر صفحة بدون تخطي أي قسم متأخر، بالعامية المصرية الواضحة مع الحفاظ دائماً على جميع المصطلحات العلمية والرياضية والتقنية بالإنجليزية/اللاتينية (مثل: Humidity, Atmospheric Pressure, Condensation) والمعادلات بصيغة LaTeX ($ ... $ أو $$ ... $$) السليمة (مثل \\frac{AB}{AC} و \\sqrt{x}، ومضاعفة الشرطة المائلة \\\\frac داخل JSON المخططات \`\`\`diagram) مع الحفاظ الصارم على علامات التساوي (=) وجميع العمليات (+, -, \\times, \\div, \\rightarrow) بدون تحريف، وعدم تكرار بطاقة أي صفحة مصدر أكثر من مرة واحدة، وممنوع تماماً تسريب أي ملاحظات أو تعليمات برومبت (مثل "يعني باختصار شديد وبصيغة رياضية دقيقة باستخدام معادلات LaTeX:") داخل الشرح.
+- **قسم «كلمة السر» الإلزامي (في بداية الشرح مباشرة):** ابدأ الإجابة فوراً بعنوان واضح \`## كلمة السر\` وتحته **هوك حفظ عربي قصير وإيقاعي/مسجوع وممتع وسهل الترديد بصوت عالٍ (من 5 إلى 10 كلمات فقط)** يعلَق في الدماغ فوراً — مع إدخال أهم مصطلح إنجليزي فقط لو ساعد في التذكر (مثال للأسلوب والإيقاع: «الـ angle bisector يقسم على قد الـ sides بالمللي، لا زايد ولا قلّي!»). **ممنوع تماماً** كتابة شعار إنجليزي جاف مثل "Split the angle, match the sides, slice the base!" أو تعريف مدرسي ممل مثل "المنصف الداخلي بيقسم الضلع المقابل لجزأين..."، وممنوع تسريب أي ملاحظات تنسيق أو تعليمات.
+- ممنوع التلخيص السطحي أو اختصار الفقرات في سطر واحد! اشرح كل عنصر وكل فقرة في الدرس بالتفصيل الممل والعميق كأنك مدرس أول يشرح الدرس كاملاً من الألف للياء من أول صفحة حتى آخر صفحة بدون تخطي أي قسم متأخر، بالعامية المصرية الواضحة والعناوين العربية **مع إبقاء المصطلحات العلمية والرياضية والتقنية الأساسية بالإنجليزية داخل الشرح** (مثل: angle bisector, side, vertex, segment, ratio, Humidity, Atmospheric Pressure, Condensation) بدون ترجمتها لمصطلحات عربية ركيكة وبدون تحويل الشرح كله للإنجليزية، والمعادلات بصيغة LaTeX ($ ... $ أو $$ ... $$) السليمة (مثل \\frac{AB}{AC} و \\sqrt{x}، ومضاعفة الشرطة المائلة \\\\frac داخل JSON المخططات \`\`\`diagram) مع الحفاظ الصارم على علامات التساوي (=) وجميع العمليات (+, -, \\times, \\div, \\rightarrow) بدون تحريف، وعدم تكرار بطاقة أي صفحة مصدر أكثر من مرة واحدة، وممنوع تماماً تسريب أي ملاحظات أو تعليمات برومبت (مثل "يعني باختصار شديد وبصيغة رياضية دقيقة باستخدام معادلات LaTeX:") داخل الشرح.
 - التزم بالبنية التعليمية العميقة الإلزامية التالية لكل عنصر أو محور فرعي في الدرس:
   1) **الشرح الفيزيائي / العلمي العميق:** كيف تحدث الظاهرة ولماذا (الآلية العلمية خطوة بخطوة، وليس مجرد تعريف سطري).
   2) **العوامل المؤثرة والعلاقات الطردية والعكسية:** شرح كل عامل بالتفصيل مع القوانين والوحدات بصيغة LaTeX ($ ... $) السليمة.

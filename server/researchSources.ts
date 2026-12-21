@@ -84,45 +84,16 @@ function stripSourceWrapperTags(raw: string): string {
     .trim();
 }
 
-export function shouldResearchInEnglish(params: {
+export function shouldResearchInEnglish(_params: {
   subject: string;
   lessonTitle?: string;
   specificPart?: string;
   queryOrExtractedQuestions?: string;
   sourcesText?: string;
 }): boolean {
-  const {
-    subject,
-    lessonTitle = '',
-    specificPart = '',
-    queryOrExtractedQuestions = '',
-    sourcesText = '',
-  } = params;
-  if (isStrictArabicResearchSubject(subject)) return false;
-  if (/german|ألماني|الماني|اللغة الإنجليزية|english\s+track/i.test(subject)) return false;
-  // If the student explicitly asked in Arabic, keep Arabic/bilingual research output
-  if (queryOrExtractedQuestions.trim() && /[\u0600-\u06FF]{2,}/.test(queryOrExtractedQuestions)) {
-    return false;
-  }
-
-  const target = (lessonTitle || specificPart || '').trim();
-  const countAlpha = (s: string) => ({
-    latin: (s.match(/[A-Za-z]/g) || []).length,
-    arabic: (s.match(/[\u0600-\u06FF]/g) || []).length,
-  });
-  const targetCounts = countAlpha(target);
-  if (!(targetCounts.latin >= 4 && targetCounts.arabic === 0)) {
-    return false;
-  }
-
-  const strippedSources = stripSourceWrapperTags((sourcesText || '').slice(0, 4000));
-  if (strippedSources) {
-    const srcCounts = countAlpha(strippedSources);
-    if (srcCounts.arabic > 60 && srcCounts.arabic > srcCounts.latin * 0.6) {
-      return false;
-    }
-  }
-  return true;
+  // Policy: Stage 1 research briefs stay in clear Arabic (strict zero-Latin for humanities)
+  // while non-humanities subjects preserve core English technical terms inside Arabic prose.
+  return false;
 }
 
 /**
@@ -305,7 +276,7 @@ export function buildCurriculumResearchPrompts(params: {
 
   const languageDirective = strictArabic
     ? 'قاعدة اللغة الصارمة: اكتب الملخص الموثّق بالكامل باللغة العربية الواضحة بدون أي كلمات إنجليزية أو حروف لاتينية (ممنوع منعاً باتاً الحروف الأجنبية)، مع الحفاظ على أرقام الصفحات وعناوين الكتب والفيديوهات والتوقيتات الزمنية بصيغة عربية مقروءة (مثل: المعاصر - ص 283، فيديو الشرح - دقيقة 02:15).'
-    : 'قاعدة اللغة والمعادلات للمواد العلمية واللغات: اكتب الشرح المنهجي بالعربية الواضحة مع الحفاظ بدقة تامة على المصطلحات العلمية والرياضية والبرمجية بالإنجليزية/اللاتينية، وتحقق من كل معادلة رياضية أو فيزيائية أو كيميائية واكتبها بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ و $T_K = t_C + 273$ — انتبه جيداً لأن القراءة الضوئية (OCR) تحوّل أحياناً علامة (=) إلى (-) أو (—)، فصحح دائماً كل علامة تساوي (=) وجميع العمليات (+, -, \\times, \\div, \\rightarrow) ولا تكتب (-) أبداً مكان (=).';
+    : 'قاعدة اللغة والمعادلات للمواد العلمية والرياضيات والبرمجة واللغات: اكتب الشرح المنهجي والعناوين بالعربية الواضحة **مع إبقاء المصطلحات التقنية الأساسية بالإنجليزية داخل الشرح** (مثل: `angle bisector`, `side`, `vertex`, `segment`, `ratio`, `Atmospheric Pressure`, `for loop`) بدون ترجمتها لمكافئات عربية ركيكة أو تحويل الملخص كله للإنجليزية، وتحقق من كل معادلة رياضية أو فيزيائية أو كيميائية واكتبها بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ و $T_K = t_C + 273$ — انتبه جيداً لأن القراءة الضوئية (OCR) تحوّل أحياناً علامة (=) إلى (-) أو (—)، فصحح دائماً كل علامة تساوي (=) وجميع العمليات (+, -, \\times, \\div, \\rightarrow) ولا تكتب (-) أبداً مكان (=).';
 
   const strictLessonScopeLine = lessonTitle
     ? `7) **نطاق الدرس الصارم (منع خلط الدروس):** استخرج فقط المحتوى التابع مباشرة للدرس المحدد «${lessonTitle}»${branchTitle ? ` ضمن الوحدة/الفرع «${branchTitle}»` : ''}${specificPart ? ` والجزء المحدد «${specificPart}»` : ''}. تجاهل واحذف تماماً أي فصول أو دروس أخرى غير مرتبطة حتى لو ظهرت في نفس ملف المراجعة (مثلاً إذا كان الدرس عن «منصف الزاوية» فلا تدرج أبداً أي معلومات عن الأعداد المركبة أو المعادلات التربيعية أو حساب المثلثات أو أي درس مختلف).`

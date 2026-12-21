@@ -106,7 +106,7 @@ test('buildModeSystemPrompt for "بالتفصيل" requires "كلمة السر" 
     activeSources: [],
     lessonTitle: 'Atmospheric Pressure',
   });
-  assert.match(stemPrompt, /## Secret Keyword/);
+  assert.match(stemPrompt, /## كلمة السر/);
   assert.doesNotMatch(stemPrompt, /ملاحظة تواصل شخصي دافئ/);
 });
 
