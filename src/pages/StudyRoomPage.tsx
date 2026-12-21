@@ -112,6 +112,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const [lessonVerificationSnapshot, setLessonVerificationSnapshot] = useState<{
     contextKey: string;
     verifiedSourceIds: string[];
+    allowedSourcePages: Record<string, number[]>;
     excludedCount: number;
     excludedTitles: string[];
     fallbackUsed: boolean;
@@ -337,10 +338,23 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         specificPart: isSpecificMode ? customTopic.trim() : '',
         sources: scopedActiveSources,
       });
+      const allowedSourcePages: Record<string, number[]> = {};
+      if (cached.hasAllCached) {
+        for (const src of cached.verifiedSources) {
+          allowedSourcePages[src.id] = cached.verificationMap[src.id]?.matchedPages ?? [];
+        }
+      } else {
+        for (const [sourceId, pages] of Object.entries(
+          lessonVerificationSnapshot.allowedSourcePages || {}
+        )) {
+          allowedSourcePages[sourceId] = pages;
+        }
+      }
       return {
         verifiedSources: cached.hasAllCached
           ? cached.verifiedSources
           : scopedActiveSources.filter((s) => idSet.has(s.id)),
+        allowedSourcePages,
         excludedCount: lessonVerificationSnapshot.excludedCount,
         excludedTitles: lessonVerificationSnapshot.excludedTitles,
         fallbackUsed: lessonVerificationSnapshot.fallbackUsed,
@@ -354,8 +368,13 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       sources: scopedActiveSources,
     });
     if (cached.hasAllCached) {
+      const allowedSourcePages: Record<string, number[]> = {};
+      for (const src of cached.verifiedSources) {
+        allowedSourcePages[src.id] = cached.verificationMap[src.id]?.matchedPages ?? [];
+      }
       return {
         verifiedSources: cached.verifiedSources,
+        allowedSourcePages,
         excludedCount: cached.excludedSources.length,
         excludedTitles: cached.excludedSources.map((e) => e.source.title),
         fallbackUsed: false,
@@ -377,6 +396,17 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const previewSources = activeVerificationInfo
     ? activeVerificationInfo.verifiedSources
     : scopedActiveSources;
+  const strictPageAllowlistActive = Boolean(
+    activeVerificationInfo && !activeVerificationInfo.fallbackUsed
+  );
+  const strictAllowedSourcePages = strictPageAllowlistActive
+    ? activeVerificationInfo?.allowedSourcePages ?? {}
+    : null;
+  const hasNoVerifiedSourcePagesForLesson = Boolean(
+    strictPageAllowlistActive &&
+      activeVerificationInfo &&
+      activeVerificationInfo.verifiedSources.length === 0
+  );
 
   const sourceLookupPreview = useMemo(() => {
     const trimmedQuery = userQuestion.trim();
@@ -547,9 +577,15 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           return;
         }
         verifiedSourcesForGeneration = verifyResult.verifiedSources;
+        const allowedPagesMap: Record<string, number[]> = {};
+        for (const src of verifyResult.verifiedSources) {
+          allowedPagesMap[src.id] =
+            verifyResult.verificationMap[src.id]?.matchedPages ?? [];
+        }
         setLessonVerificationSnapshot({
           contextKey: verificationContextKey,
           verifiedSourceIds: verifyResult.verifiedSources.map((s) => s.id),
+          allowedSourcePages: allowedPagesMap,
           excludedCount: verifyResult.excludedSources.length,
           excludedTitles: verifyResult.excludedSources.map((e) => e.source.title),
           fallbackUsed: verifyResult.fallbackUsed,
@@ -1188,9 +1224,11 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               }
             >
               {!sourceLookupPreview || sourceLookupPreview.matchedCount === 0
-                ? `تم استبعاد ${activeVerificationInfo?.excludedCount || 0} مصدر غير مطابق لدرس "${
-                    activeLessonTarget || selectedBranchTitle || userQuestion.trim()
-                  }" — الشرح يركز على الدرس المحدد فقط`
+                ? hasNoVerifiedSourcePagesForLesson
+                  ? 'لم يتم العثور على صفحة مطابقة لهذا الدرس في المصادر الحالية — تم استبعاد صفحات الغلاف والفهرس والصفحات غير المرتبطة.'
+                  : `تم استبعاد ${activeVerificationInfo?.excludedCount || 0} مصدر غير مطابق لدرس "${
+                      activeLessonTarget || selectedBranchTitle || userQuestion.trim()
+                    }" — الشرح يركز على الدرس المحدد فقط`
                 : sourceLookupPreview.excerptsText.includes(FULL_BOOK_SAMPLING_NOTE)
                   ? `البحث الذكي في المصادر: تم تجهيز تغطية متوازنة لجميع فصول الكتاب (${sourceLookupPreview.matchedCount} صفحات/مقتطفات)`
                   : `مصادر موثّقة ومطابقة: تم استخراج ${sourceLookupPreview.matchedCount} صفحات/مقتطفات من "${
@@ -1598,14 +1636,26 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             );
           })()}
 
+          {/* Clear notice when uploaded sources have no verified page covering this lesson */}
+          {hasNoVerifiedSourcePagesForLesson && (
+            <div
+              data-testid="no-matching-source-page-notice"
+              className="mb-4 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs sm:text-sm font-semibold text-amber-800 dark:text-amber-300 leading-relaxed"
+            >
+              لم يتم العثور على صفحة مطابقة لهذا الدرس في المصادر الحالية — تم استبعاد صفحات الغلاف والفهرس والصفحات غير المرتبطة.
+            </div>
+          )}
+
           {/* Modes 1, 3, 4, 5, 6, 8, 9: Rich Markdown + KaTeX */}
           {selectedMode !== 'script' && selectedMode !== 'question_bank' && (
             <MarkdownRenderer
               content={responseText}
-              sources={state.sources}
+              sources={previewSources}
               subjectId={responseSubject?.id ?? selectedSubjectId}
               subjectNameAr={responseSubject?.nameAr ?? currentSubjectDisplay}
               fontScale={lessonScale}
+              allowedSourcePages={strictAllowedSourcePages}
+              strictPageAllowlist={strictPageAllowlistActive}
             />
           )}
 

@@ -63,6 +63,7 @@ import {
   shouldUpgradeDiagramToGeometryFigure,
   type GeometryFigureResult,
 } from '../utils/geometryDiagram';
+import { classifyBookPageNoise } from '../utils/sourceLessonVerifier';
 
 interface MarkdownRendererProps {
   content: string;
@@ -71,6 +72,8 @@ interface MarkdownRendererProps {
   subjectId?: SubjectId | 'general';
   subjectNameAr?: string;
   fontScale?: 100 | 115 | 130;
+  allowedSourcePages?: Record<string, number[]> | null;
+  strictPageAllowlist?: boolean;
 }
 
 const SVG_ATTR_TO_REACT_PROP: Record<string, string> = {
@@ -532,7 +535,13 @@ const SourcePageVisualCard: React.FC<{
   citation: SourcePageCitation;
   sources?: SourceItem[];
   strictArabic?: boolean;
-}> = ({ citation, sources = [], strictArabic = false }) => {
+  disableLocalStorageFallback?: boolean;
+}> = ({
+  citation,
+  sources = [],
+  strictArabic = false,
+  disableLocalStorageFallback = false,
+}) => {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [textExcerpt, setTextExcerpt] = useState<string>('');
@@ -543,11 +552,12 @@ const SourcePageVisualCard: React.FC<{
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
 
   const combinedSources = useMemo(() => {
+    if (disableLocalStorageFallback) return sources;
     const stored = readSourcesFromLocalStorage();
     if (stored.length === 0) return sources;
     const seen = new Set(sources.map((s) => s.id));
     return [...sources, ...stored.filter((s) => !seen.has(s.id))];
-  }, [sources]);
+  }, [sources, disableLocalStorageFallback]);
 
   const matchedSource = useMemo(() => {
     const exact = combinedSources.find((s) => s.id === citation.sourceId);
@@ -764,6 +774,22 @@ const SourcePageVisualCard: React.FC<{
     if (!cleaned) return '';
     return cleaned.length > 700 ? `${cleaned.slice(0, 700).trim()}…` : cleaned;
   }, [textExcerpt, matchedSource]);
+
+  // Never surface unverified cards or obvious cover/TOC/illegible text-only page excerpts
+  if (disableLocalStorageFallback && !matchedSource) {
+    return null;
+  }
+  if (!loading && !imageUrl) {
+    if (textExcerpt && classifyBookPageNoise(textExcerpt) !== 'ok') {
+      return null;
+    }
+    if (
+      disableLocalStorageFallback &&
+      (!textExcerpt || classifyBookPageNoise(fallbackContentPreview) !== 'ok')
+    ) {
+      return null;
+    }
+  }
 
   return (
     <div
@@ -1958,6 +1984,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   subjectId,
   subjectNameAr,
   fontScale = 100,
+  allowedSourcePages = null,
+  strictPageAllowlist = false,
 }) => {
   const isWebImagesBlocked = useMemo(() => {
     if (subjectId || subjectNameAr) {
@@ -2007,10 +2035,31 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
       : sanitizeLatexEquations(dedupedPages);
     const normalized = normalizeSvgCodeBlocksInMarkdown(sanitizedEquations);
     const split = splitMarkdownWithVisualMarkers(normalized);
-    return isWebImagesBlocked
+    const afterWebFilter = isWebImagesBlocked
       ? split.filter((seg) => seg.type !== 'web_image')
       : split;
-  }, [content, isWebImagesBlocked, isStrictArabic]);
+    if (!strictPageAllowlist) {
+      return afterWebFilter;
+    }
+    return afterWebFilter.filter((seg) => {
+      if (seg.type !== 'source_page') return true;
+      if (!allowedSourcePages) return false;
+      const entries = Object.entries(allowedSourcePages);
+      if (entries.length === 0) return false;
+      const { sourceId, pageNumber } = seg.citation;
+      if (Object.prototype.hasOwnProperty.call(allowedSourcePages, sourceId)) {
+        const allowedPages = allowedSourcePages[sourceId];
+        return allowedPages.length === 0 || allowedPages.includes(pageNumber);
+      }
+      if (sourceId === 'active_source') {
+        return entries.some(
+          ([, allowedPages]) =>
+            allowedPages.length === 0 || allowedPages.includes(pageNumber)
+        );
+      }
+      return false;
+    });
+  }, [content, isWebImagesBlocked, isStrictArabic, strictPageAllowlist, allowedSourcePages]);
 
   const markdownComponents = useMemo(
     () => ({
@@ -2206,6 +2255,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               subjectNameAr,
               subjectId === 'general' ? undefined : subjectId
             )}
+            disableLocalStorageFallback={strictPageAllowlist}
           />
         ) : seg.type === 'web_image' ? (
           <WebImageVisualCard

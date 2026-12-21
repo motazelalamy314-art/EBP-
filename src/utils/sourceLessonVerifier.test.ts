@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { SourceItem } from '../types/study';
 import {
   SOURCE_LESSON_VERIFY_CACHE_KEY,
+  classifyBookPageNoise,
+  filterSubstantiveMatchedPages,
   computeSourceFingerprint,
   buildSourceLessonCacheKey,
   sliceSourceContentToMatchedPages,
@@ -281,4 +283,133 @@ test('buildModeSystemPrompt adds strict lesson scope block for selected lessons 
     activeSources: [],
   });
   assert.equal(noLessonPrompt.includes('نطاق الدرس الصارم'), false);
+});
+
+test('classifyBookPageNoise and filterSubstantiveMatchedPages reject unit dividers, TOCs, and illegible OCR while keeping substantive lesson pages', () => {
+  assert.equal(classifyBookPageNoise('الوحدة الأولى | الفلسفة'), 'cover_or_toc');
+  assert.equal(
+    classifyBookPageNoise(
+      'الفهرس\nالوحدة الأولى: الفلسفة ........ 5\nالوحدة الثانية: القياس ........ 42\nالوحدة الثالثة: الاستدلال ........ 80'
+    ),
+    'cover_or_toc'
+  );
+  assert.equal(classifyBookPageNoise('§$#@ %% ___ 12 ^^^ ** ??'), 'illegible');
+  assert.equal(classifyBookPageNoise('ص 4'), 'illegible');
+  assert.equal(
+    classifyBookPageNoise(
+      'القياس الأرسطي يتكون من مقدمة كبرى ومقدمة صغرى ونتيجة لازمة عنهما بالضرورة المنطقية.'
+    ),
+    'ok'
+  );
+  assert.equal(
+    classifyBookPageNoise('Exterior angle bisector examples.'),
+    'ok'
+  );
+
+  const bookContent = [
+    '--- [صفحة 1] ---',
+    'الوحدة الأولى | الفلسفة',
+    '',
+    '--- [صفحة 2] ---',
+    'المحتويات\nالدرس الأول ........ 5\nالدرس الثاني ........ 18',
+    '',
+    '--- [صفحة 3] ---',
+    '### $$$ %%% ^^^ &&& ***',
+    '',
+    '--- [صفحة 44] ---',
+    'القياس في المنطق الأرسطي: يتألف القياس من ثلاث قضايا هي المقدمة الكبرى والمقدمة الصغرى والنتيجة.',
+  ].join('\n');
+
+  const filtered = filterSubstantiveMatchedPages(bookContent, [1, 2, 3, 44]);
+  assert.deepEqual(filtered.keptPages, [44]);
+  assert.deepEqual(filtered.removedPages, [1, 2, 3]);
+});
+
+test('verifySourcesForLessonClient flips containsLesson to false when all matched pages are cover/TOC/illegible and forwards candidate pageImages', async () => {
+  const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const memStorage = createMemoryStorage();
+  (globalThis as { localStorage?: Storage }).localStorage = memStorage as unknown as Storage;
+
+  try {
+    const coverOnlyBook = makeSource({
+      id: 'logic-book-cover',
+      subjectId: 'philosophy',
+      title: 'كتاب الفلسفة والمنطق',
+      content: [
+        '--- [صفحة 1] ---',
+        'الوحدة الأولى | الفلسفة',
+        '',
+        '--- [صفحة 2] ---',
+        'الفهرس\nالوحدة الأولى: الفلسفة ........ 5\nدرس القياس ........ 42',
+      ].join('\n'),
+      images: [
+        {
+          id: 'img-p1',
+          pageNumber: 1,
+          label: 'p1',
+          dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        },
+        {
+          id: 'img-p2',
+          pageNumber: 2,
+          label: 'p2',
+          dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+        },
+      ],
+    });
+
+    const captured: {
+      body: {
+        sources?: Array<{ pageImages?: Array<{ pageNumber: number; dataUrl: string }> }>;
+      } | null;
+    } = { body: null };
+
+    const res = await verifySourcesForLessonClient({
+      subject: 'الفلسفة والمنطق',
+      branchTitle: 'المنطق',
+      lessonTitle: 'القياس',
+      sources: [coverOnlyBook],
+      fetchFn: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        captured.body = JSON.parse(String(init?.body || '{}'));
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            fallbackUsed: false,
+            results: [
+              {
+                sourceId: 'logic-book-cover',
+                containsLesson: true,
+                confidence: 0.88,
+                matchedPages: [1, 2],
+                relevantExcerpt: 'الوحدة الأولى | الفلسفة',
+                reason: 'مذكور في الفهرس',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+
+    assert.equal(captured.body?.sources?.[0]?.pageImages?.length, 2);
+    assert.equal(res.verifiedSources.length, 0);
+    assert.equal(res.excludedSources.length, 1);
+    assert.equal(res.verificationMap['logic-book-cover'].containsLesson, false);
+    assert.deepEqual(res.verificationMap['logic-book-cover'].matchedPages, []);
+    assert.deepEqual(res.verificationMap['logic-book-cover'].rejectedPages, [1, 2]);
+    assert.ok(res.verificationMap['logic-book-cover'].reason.includes('غلاف'));
+
+    // Cached entry read back via verifySourcesForLessonClient & readCachedLessonVerification stays excluded
+    const cachedSnap = readCachedLessonVerification({
+      subject: 'الفلسفة والمنطق',
+      branchTitle: 'المنطق',
+      lessonTitle: 'القياس',
+      sources: [coverOnlyBook],
+    });
+    assert.equal(cachedSnap.hasAllCached, true);
+    assert.equal(cachedSnap.verifiedSources.length, 0);
+    assert.equal(cachedSnap.excludedSources.length, 1);
+  } finally {
+    (globalThis as { localStorage?: Storage }).localStorage = prevStorage;
+  }
 });

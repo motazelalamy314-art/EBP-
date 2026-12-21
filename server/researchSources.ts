@@ -21,6 +21,7 @@ export interface SourceLessonVerifyCandidate {
   title?: unknown;
   type?: unknown;
   content?: unknown;
+  pageImages?: unknown;
 }
 
 export interface VerifySourcesForLessonInput {
@@ -38,6 +39,7 @@ export interface VerifiedSourceLessonEntry {
   matchedPages: number[];
   relevantExcerpt: string;
   reason: string;
+  rejectedPages?: number[];
 }
 
 export interface VerifySourcesForLessonResult {
@@ -463,6 +465,91 @@ export const VERIFY_SOURCE_MAX_CHARS = 48_000;
 export const VERIFY_SOURCE_TIMEOUT_MS = 22_000;
 const VERIFY_MAX_CONCURRENCY = 4;
 
+const SERVER_COVER_TOC_RE =
+  /(?:^|\s)(?:الفهرس|فهرس\s+الكتاب|قائمة\s+المحتويات|المحتويات|table\s+of\s+contents|contents|index|كتاب\s+الطالب|كتاب\s+الوزارة|دليل\s+المعلم|الطبعة|جميع\s+الحقوق\s+محفوظة|وزارة\s+التربية\s+والتعليم|قطاع\s+الكتب|الغلاف)(?:\s|$)/i;
+
+const SERVER_UNIT_DIVIDER_RE =
+  /^(?:الوحدة|الفصل|الباب|الجزء|القسم|unit|chapter|module|part)\s*(?:الأولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|الأول|الثاني|الثالث|الرابع|الخامس|السادس|\d+|[ivx]+)(?=\s|$|\||:|—|-|–|،|,|\.)/i;
+
+export function isNonSubstantiveBookPage(rawBody: string): boolean {
+  const cleaned = (rawBody || '')
+    .replace(/---+\s*\[?صفحة\s*\d+\]?\s*---+/g, ' ')
+    .replace(/\[مصدر\s+[^\]]*\]/g, ' ')
+    .replace(/\[صفحة\s+مصوّرة\s+أو\s+تحتوي\s+على\s+رسومات\s+وأشكال\s+توضيحية\]/g, ' ')
+    .trim();
+
+  if (!cleaned) return true;
+  const letters = (cleaned.match(/[\u0600-\u06FFa-zA-Z]/g) || []).length;
+  const wordCount = (cleaned.match(/[\u0600-\u06FFa-zA-Z]{2,}/g) || []).length;
+  if (letters < 45) {
+    const firstLines = cleaned
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (
+      firstLines.some(
+        (l) => SERVER_COVER_TOC_RE.test(l) || SERVER_UNIT_DIVIDER_RE.test(l)
+      )
+    ) {
+      return true;
+    }
+    if (letters < 20 || wordCount < 4) {
+      return true;
+    }
+  }
+
+  const nonSpaceChars = cleaned.replace(/\s+/g, '').length;
+  const meaningfulChars = (cleaned.match(/[\u0600-\u06FFa-zA-Z0-9]/g) || []).length;
+  if (nonSpaceChars > 0 && meaningfulChars / nonSpaceChars < 0.48) return true;
+
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const dotLeaderLines = lines.filter((l) => /\.{3,}\s*\d+/.test(l)).length;
+  const trailingPageNumLines = lines.filter((l) => /\s\d{1,3}\s*$/.test(l)).length;
+  const hasTocKeyword = lines.some((l) => SERVER_COVER_TOC_RE.test(l));
+
+  if (dotLeaderLines >= 2) return true;
+  if (
+    hasTocKeyword &&
+    lines.length >= 2 &&
+    (dotLeaderLines >= 1 || trailingPageNumLines >= 3 || letters < 350)
+  ) {
+    return true;
+  }
+
+  if (letters < 170) {
+    const firstMeaningful = lines.slice(0, 4).join(' ');
+    if (
+      SERVER_UNIT_DIVIDER_RE.test(lines[0] || '') ||
+      (SERVER_COVER_TOC_RE.test(firstMeaningful) && lines.length <= 8) ||
+      lines.some((l) => SERVER_UNIT_DIVIDER_RE.test(l) && l.includes('|'))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function extractPaginatedBodiesForVerify(content: string): Map<number, string> {
+  const map = new Map<number, string>();
+  const markerRe = /---+\s*\[?صفحة\s*(\d+)\]?\s*---+/g;
+  const matches = Array.from(content.matchAll(markerRe));
+  if (matches.length === 0) return map;
+
+  for (let i = 0; i < matches.length; i += 1) {
+    const pageNum = Number(matches[i][1]);
+    if (!Number.isInteger(pageNum) || pageNum <= 0) continue;
+    const start = (matches[i].index ?? 0) + matches[i][0].length;
+    const end = i + 1 < matches.length ? (matches[i + 1].index ?? content.length) : content.length;
+    const body = content.slice(start, end).trim();
+    map.set(pageNum, body);
+  }
+  return map;
+}
+
 export function buildSourceLessonVerificationPrompt(params: {
   subject: string;
   branchTitle: string;
@@ -471,6 +558,7 @@ export function buildSourceLessonVerificationPrompt(params: {
   sourceTitle: string;
   sourceType: string;
   sourceContent: string;
+  attachedImagePages?: number[];
 }): { systemInstruction: string; userPrompt: string } {
   const {
     subject,
@@ -480,20 +568,28 @@ export function buildSourceLessonVerificationPrompt(params: {
     sourceTitle,
     sourceType,
     sourceContent,
+    attachedImagePages = [],
   } = params;
 
   const systemInstruction = [
-    'You are a strict curriculum source verifier.',
-    'Your ONLY job is to inspect the provided source content (book pages, OCR text, notes, or YouTube transcript) and decide whether it genuinely teaches or covers the EXACT requested Subject + Unit/Branch + Lesson.',
+    'You are a strict page-level curriculum source verifier.',
+    'Your ONLY job is to inspect the provided source text (and any attached page images) and decide whether it contains SUBSTANTIVE instructional content that genuinely teaches the EXACT requested Subject + Unit/Branch + Lesson.',
     'STRICT RULES:',
-    '1) Never match based on generic words like "math", "review", "unit", "lesson", "مراجعة", "رياضيات", "هندسة", or "جبر".',
-    '2) If a source covers DIFFERENT lessons (for example Complex/Imaginary Numbers, Quadratic Equations/Discriminants, or Trigonometry when the target lesson is Angle Bisectors), return "containsLesson": false, "matchedPages": [], and "relevantExcerpt": "".',
-    '3) If the source contains multiple lessons and SOME pages genuinely teach the target lesson, return "containsLesson": true and list ONLY the exact numeric page numbers from markers like "--- [صفحة X] ---" in "matchedPages", plus a concise excerpt from ONLY that target lesson in "relevantExcerpt".',
-    '4) If the source is a single note/transcript without page markers and genuinely covers the target lesson, return "containsLesson": true, "matchedPages": [], and a concise excerpt of the target lesson.',
-    '5) Respond with STRICT valid JSON ONLY (no markdown fences, no commentary) matching this exact shape:',
+    '1) Never match based on generic words like "math", "logic", "philosophy", "review", "unit", "lesson", "مراجعة", "رياضيات", "هندسة", "فلسفة", or "منطق".',
+    '2) ALWAYS REJECT book covers, title pages, unit dividers (for example a page that only says "الوحدة الأولى | الفلسفة" when the target lesson is "القياس"), tables of contents, indexes, copyright pages, blank pages, and pages with mostly illegible/garbled/fragmented OCR text.',
+    '3) If a source covers DIFFERENT lessons (for example Complex/Imaginary Numbers, Quadratic Equations, or Trigonometry when the target lesson is Angle Bisectors; or general Philosophy when the target lesson is Syllogism / القياس), return "containsLesson": false, "matchedPages": [], and "relevantExcerpt": "".',
+    '4) If the source contains multiple pages and SOME pages genuinely teach the target lesson with real explanations, definitions, rules, examples, or exercises, return "containsLesson": true and list ONLY those exact numeric page numbers from markers like "--- [صفحة X] ---" in "matchedPages" (NEVER include cover/TOC/unit-divider/illegible pages), plus a concise excerpt from ONLY that target lesson in "relevantExcerpt".',
+    '5) If page images are attached, inspect each image directly: reject any image that looks like a cover, unit title banner, table of contents, unreadable blur, or unrelated topic.',
+    '6) If the source is a single note/transcript without page markers and genuinely covers the target lesson with substantive content, return "containsLesson": true, "matchedPages": [], and a concise excerpt of the target lesson.',
+    '7) Respond with STRICT valid JSON ONLY (no markdown fences, no commentary) matching this exact shape:',
     '{"containsLesson": boolean, "confidence": number, "matchedPages": number[], "relevantExcerpt": string, "reason": string}',
     'Write "reason" briefly in clear Egyptian Arabic.',
   ].join('\n');
+
+  const imageNote =
+    attachedImagePages.length > 0
+      ? `Attached Page Images for visual inspection: pages ${attachedImagePages.join(', ')}`
+      : '';
 
   const userPrompt = [
     `Target Subject: ${subject || 'General'}`,
@@ -502,8 +598,9 @@ export function buildSourceLessonVerificationPrompt(params: {
     specificPart ? `Specific Sub-part: ${specificPart}` : '',
     `Source Title: ${sourceTitle}`,
     `Source Type: ${sourceType || 'document'}`,
+    imageNote,
     `Source Content:\n"""\n${sourceContent}\n"""`,
-    'Does this source genuinely contain the Target Lesson? Return strict JSON only.',
+    'Does this source contain substantive teaching pages for the exact Target Lesson (excluding covers, unit dividers, TOCs, and illegible pages)? Return strict JSON only.',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -616,13 +713,14 @@ export async function verifySourcesForLessonWithGemini(params: {
       ? params.timeoutMs
       : VERIFY_SOURCE_TIMEOUT_MS;
 
-  const runWithSdk: ResearchGeminiGenerateFn = async ({
-    model,
-    systemInstruction: sys,
-    userPrompt: promptText,
-    temperature,
-    maxOutputTokens,
-  }) => {
+  const runWithSdkMultimodal = async (args: {
+    model: string;
+    systemInstruction: string;
+    userPrompt: string;
+    temperature: number;
+    maxOutputTokens: number;
+    pageImages: Array<{ pageNumber: number; mimeType: string; base64: string }>;
+  }): Promise<string> => {
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -632,13 +730,27 @@ export async function verifySourcesForLessonWithGemini(params: {
       },
     });
 
+    const parts: Array<
+      | { text: string }
+      | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: args.userPrompt }];
+    for (const img of args.pageImages) {
+      parts.push({ text: `[صورة الصفحة رقم ${img.pageNumber}]` });
+      parts.push({
+        inlineData: {
+          mimeType: img.mimeType,
+          data: img.base64,
+        },
+      });
+    }
+
     const response = await ai.models.generateContent({
-      model,
-      contents: promptText,
+      model: args.model,
+      contents: parts.length === 1 ? args.userPrompt : [{ role: 'user', parts }],
       config: {
-        systemInstruction: sys,
-        temperature,
-        maxOutputTokens,
+        systemInstruction: args.systemInstruction,
+        temperature: args.temperature,
+        maxOutputTokens: args.maxOutputTokens,
         responseMimeType: 'application/json',
       },
     });
@@ -646,11 +758,48 @@ export async function verifySourcesForLessonWithGemini(params: {
     return (response.text || '').trim();
   };
 
+  const runWithSdk: ResearchGeminiGenerateFn = async ({
+    model,
+    systemInstruction: sys,
+    userPrompt: promptText,
+    temperature,
+    maxOutputTokens,
+  }) =>
+    runWithSdkMultimodal({
+      model,
+      systemInstruction: sys,
+      userPrompt: promptText,
+      temperature,
+      maxOutputTokens,
+      pageImages: [],
+    });
+
   const executeGenerate = params.generateFn || runWithSdk;
   const candidateModels = [
     RESEARCH_SOURCES_PRIMARY_MODEL,
     RESEARCH_SOURCES_FALLBACK_MODEL,
   ];
+
+  const parseCandidatePageImages = (
+    raw: unknown
+  ): Array<{ pageNumber: number; mimeType: string; base64: string }> => {
+    if (!Array.isArray(raw)) return [];
+    const out: Array<{ pageNumber: number; mimeType: string; base64: string }> = [];
+    for (const item of raw.slice(0, 4)) {
+      if (!item || typeof item !== 'object') continue;
+      const pageNumber = Number((item as { pageNumber?: unknown }).pageNumber);
+      const dataUrl =
+        typeof (item as { dataUrl?: unknown }).dataUrl === 'string'
+          ? (item as { dataUrl: string }).dataUrl.trim()
+          : '';
+      if (!Number.isInteger(pageNumber) || pageNumber <= 0 || !dataUrl) continue;
+      const match = dataUrl.match(/^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=]+)$/i);
+      if (!match) continue;
+      if (match[2].length > 3_000_000) continue; // safety bound per image
+      out.push({ pageNumber, mimeType: match[1].toLowerCase(), base64: match[2] });
+    }
+    return out;
+  };
 
   const normalizedSources = rawSources
     .slice(0, 20)
@@ -659,8 +808,9 @@ export async function verifySourcesForLessonWithGemini(params: {
       title: normalizeStringField(s?.title, 300) || 'مصدر دراسي',
       type: normalizeStringField(s?.type, 80) || 'document',
       content: normalizeStringField(s?.content, VERIFY_SOURCE_MAX_CHARS),
+      pageImages: parseCandidatePageImages(s?.pageImages),
     }))
-    .filter((s) => s.id && s.content);
+    .filter((s) => s.id && (s.content || s.pageImages.length > 0));
 
   if (normalizedSources.length === 0) {
     return {
@@ -676,6 +826,7 @@ export async function verifySourcesForLessonWithGemini(params: {
   let hadUpstreamFailure = false;
 
   const verifyOne = async (src: (typeof normalizedSources)[number]) => {
+    const paginatedBodies = extractPaginatedBodiesForVerify(src.content);
     const { systemInstruction, userPrompt } = buildSourceLessonVerificationPrompt({
       subject,
       branchTitle,
@@ -684,24 +835,67 @@ export async function verifySourcesForLessonWithGemini(params: {
       sourceTitle: src.title,
       sourceType: src.type,
       sourceContent: src.content,
+      attachedImagePages: src.pageImages.map((img) => img.pageNumber),
     });
 
     for (let i = 0; i < candidateModels.length; i += 1) {
       const activeModel = candidateModels[i];
       try {
         const rawReply = await withTimeout(
-          executeGenerate({
-            model: activeModel,
-            systemInstruction,
-            userPrompt,
-            temperature: 0.0,
-            maxOutputTokens: 1024,
-          }),
+          !params.generateFn && src.pageImages.length > 0
+            ? runWithSdkMultimodal({
+                model: activeModel,
+                systemInstruction,
+                userPrompt,
+                temperature: 0.0,
+                maxOutputTokens: 1024,
+                pageImages: src.pageImages,
+              })
+            : executeGenerate({
+                model: activeModel,
+                systemInstruction,
+                userPrompt,
+                temperature: 0.0,
+                maxOutputTokens: 1024,
+              }),
           timeoutMs
         );
         const parsed = parseSourceVerificationJson(rawReply, src.id);
         if (parsed) {
           activeModelUsed = activeModel;
+          if (parsed.containsLesson && parsed.matchedPages.length > 0 && paginatedBodies.size > 0) {
+            const keptPages: number[] = [];
+            const rejectedPages: number[] = [];
+            const imagePageSet = new Set(src.pageImages.map((img) => img.pageNumber));
+            for (const pNum of parsed.matchedPages) {
+              const body = paginatedBodies.get(pNum);
+              if (typeof body !== 'string') {
+                rejectedPages.push(pNum);
+                continue;
+              }
+              if (isNonSubstantiveBookPage(body) && !imagePageSet.has(pNum)) {
+                rejectedPages.push(pNum);
+              } else {
+                keptPages.push(pNum);
+              }
+            }
+            if (keptPages.length === 0) {
+              return {
+                ...parsed,
+                containsLesson: false,
+                matchedPages: [],
+                rejectedPages,
+                relevantExcerpt: '',
+                reason:
+                  'الصفحات المطابقة كانت غلافاً أو فهرساً أو غير مقروءة ولا تحتوي على شرح فعلي للدرس.',
+              };
+            }
+            return {
+              ...parsed,
+              matchedPages: keptPages,
+              ...(rejectedPages.length > 0 ? { rejectedPages } : {}),
+            };
+          }
           return parsed;
         }
       } catch (err) {

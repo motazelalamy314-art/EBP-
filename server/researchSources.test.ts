@@ -444,7 +444,7 @@ test('POST /api/ai/verify-sources-lesson endpoint returns verified per-source re
             id: 'notes-1',
             title: 'Angle Bisector Notes',
             type: 'note',
-            content: '--- [صفحة 7] ---\nAB/AC = BD/DC',
+            content: '--- [صفحة 7] ---\nInterior angle bisector ratio theorem: AB/AC = BD/DC',
           },
           {
             id: 'notes-2',
@@ -529,6 +529,104 @@ test('shouldResearchInEnglish keeps Math research briefs in Arabic with English 
   assert.equal(outline.length, 4);
   assert.equal(outline[0], 'Interior Angle Bisector Definition');
   assert.equal(outline[3], 'Edge Cases & Exceptions');
+});
+
+test('isNonSubstantiveBookPage and verifySourcesForLessonWithGemini reject unit dividers, TOCs, and illegible pages', async () => {
+  const {
+    isNonSubstantiveBookPage,
+    buildSourceLessonVerificationPrompt,
+    verifySourcesForLessonWithGemini,
+  } = await import('./researchSources.ts');
+
+  assert.equal(isNonSubstantiveBookPage('الوحدة الأولى | الفلسفة'), true);
+  assert.equal(
+    isNonSubstantiveBookPage('الفهرس\nالوحدة الأولى ........ 5\nالقياس ........ 40'),
+    true
+  );
+  assert.equal(isNonSubstantiveBookPage('$$$ ### %%% *** !!!'), true);
+  assert.equal(
+    isNonSubstantiveBookPage(
+      'القياس الأرسطي يتكون من مقدمة كبرى ومقدمة صغرى ونتيجة لازمة عنهما بالضرورة المنطقية.'
+    ),
+    false
+  );
+
+  const prompts = buildSourceLessonVerificationPrompt({
+    subject: 'الفلسفة والمنطق',
+    branchTitle: 'المنطق',
+    lessonTitle: 'القياس',
+    specificPart: '',
+    sourceTitle: 'كتاب الوزارة',
+    sourceType: 'ministry_book',
+    sourceContent: '--- [صفحة 1] ---\nالوحدة الأولى | الفلسفة',
+    attachedImagePages: [1],
+  });
+  assert.ok(prompts.systemInstruction.includes('cover'));
+  assert.ok(prompts.systemInstruction.includes('table of contents'));
+  assert.ok(prompts.systemInstruction.includes('illegible'));
+  assert.ok(prompts.userPrompt.includes('pages 1'));
+
+  const result = await verifySourcesForLessonWithGemini({
+    geminiApiKey: 'test-gemini-key',
+    input: {
+      subject: 'الفلسفة والمنطق',
+      branchTitle: 'المنطق',
+      lessonTitle: 'القياس',
+      sources: [
+        {
+          id: 'logic-mixed',
+          title: 'كتاب المنطق',
+          type: 'ministry_book',
+          content: [
+            '--- [صفحة 1] ---',
+            'الوحدة الأولى | الفلسفة',
+            '--- [صفحة 2] ---',
+            'الفهرس\nالقياس ........ 45',
+            '--- [صفحة 45] ---',
+            'القياس هو قول مؤلف من قضايا متى سلمت لزم عنها لذاتها قول آخر وهو النتيجة.',
+          ].join('\n'),
+        },
+        {
+          id: 'logic-cover-only',
+          title: 'غلاف فقط',
+          type: 'ministry_book',
+          content: '--- [صفحة 1] ---\nالوحدة الأولى | الفلسفة',
+        },
+      ],
+    },
+    generateFn: async ({ userPrompt }) => {
+      if (userPrompt.includes('كتاب المنطق')) {
+        return JSON.stringify({
+          containsLesson: true,
+          confidence: 0.91,
+          matchedPages: [1, 2, 45],
+          relevantExcerpt: 'القياس هو قول مؤلف من قضايا',
+          reason: 'يشرح القياس في صفحة 45.',
+        });
+      }
+      return JSON.stringify({
+        containsLesson: true,
+        confidence: 0.72,
+        matchedPages: [1],
+        relevantExcerpt: 'الوحدة الأولى | الفلسفة',
+        reason: 'عنوان الوحدة.',
+      });
+    },
+  });
+
+  const mixed = result.results.find((r) => r.sourceId === 'logic-mixed');
+  const coverOnly = result.results.find((r) => r.sourceId === 'logic-cover-only');
+
+  assert.ok(mixed);
+  assert.equal(mixed!.containsLesson, true);
+  assert.deepEqual(mixed!.matchedPages, [45]);
+  assert.deepEqual(mixed!.rejectedPages, [1, 2]);
+
+  assert.ok(coverOnly);
+  assert.equal(coverOnly!.containsLesson, false);
+  assert.deepEqual(coverOnly!.matchedPages, []);
+  assert.deepEqual(coverOnly!.rejectedPages, [1]);
+  assert.equal(coverOnly!.relevantExcerpt, '');
 });
 
 

@@ -18,6 +18,168 @@ export interface CachedSourceVerification {
   relevantExcerpt: string;
   reason: string;
   checkedAt: string;
+  rejectedPages?: number[];
+}
+
+export type BookPageNoiseKind = 'ok' | 'cover_or_toc' | 'illegible';
+
+const COVER_OR_TOC_LINE_RE =
+  /(?:^|\s)(?:الفهرس|فهرس\s+الكتاب|قائمة\s+المحتويات|المحتويات|table\s+of\s+contents|contents|index|كتاب\s+الطالب|كتاب\s+الوزارة|دليل\s+المعلم|الطبعة|جميع\s+الحقوق\s+محفوظة|وزارة\s+التربية\s+والتعليم|قطاع\s+الكتب|الغلاف)(?:\s|$)/i;
+
+const UNIT_DIVIDER_RE =
+  /^(?:الوحدة|الفصل|الباب|الجزء|القسم|unit|chapter|module|part)\s*(?:الأولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|الأول|الثاني|الثالث|الرابع|الخامس|السادس|\d+|[ivx]+)(?=\s|$|\||:|—|-|–|،|,|\.)/i;
+
+/**
+ * Classifies an individual source page body as usable lesson content ('ok'),
+ * a cover/TOC/unit-divider page ('cover_or_toc'), or fragmented/illegible OCR ('illegible').
+ */
+export function classifyBookPageNoise(rawBody: string): BookPageNoiseKind {
+  const cleaned = (rawBody || '')
+    .replace(/---+\s*\[?صفحة\s*\d+\]?\s*---+/g, ' ')
+    .replace(/\[مصدر\s+[^\]]*\]/g, ' ')
+    .replace(/\[صفحة\s+مصوّرة\s+أو\s+تحتوي\s+على\s+رسومات\s+وأشكال\s+توضيحية\]/g, ' ')
+    .trim();
+
+  if (!cleaned) return 'illegible';
+
+  const letters = (cleaned.match(/[\u0600-\u06FFa-zA-Z]/g) || []).length;
+  const wordCount = (cleaned.match(/[\u0600-\u06FFa-zA-Z]{2,}/g) || []).length;
+  if (letters < 45) {
+    // Very short pages that match unit/chapter cover dividers are cover_or_toc
+    const firstLines = cleaned
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (
+      firstLines.some(
+        (l) => COVER_OR_TOC_LINE_RE.test(l) || UNIT_DIVIDER_RE.test(l)
+      )
+    ) {
+      return 'cover_or_toc';
+    }
+    if (letters < 20 || wordCount < 4) {
+      return 'illegible';
+    }
+  }
+
+  // Mostly symbols/garbage ratio check
+  const nonSpaceChars = cleaned.replace(/\s+/g, '').length;
+  const meaningfulChars = (cleaned.match(/[\u0600-\u06FFa-zA-Z0-9]/g) || []).length;
+  if (nonSpaceChars > 0 && meaningfulChars / nonSpaceChars < 0.48) {
+    return 'illegible';
+  }
+
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // TOC detection: dot leaders (.... 12) or explicit TOC heading with numbered page rows
+  const dotLeaderLines = lines.filter((l) => /\.{3,}\s*\d+/.test(l)).length;
+  const trailingPageNumLines = lines.filter((l) => /\s\d{1,3}\s*$/.test(l)).length;
+  const hasTocKeyword = lines.some((l) => COVER_OR_TOC_LINE_RE.test(l));
+
+  if (dotLeaderLines >= 2) return 'cover_or_toc';
+  if (
+    hasTocKeyword &&
+    lines.length >= 2 &&
+    (dotLeaderLines >= 1 || trailingPageNumLines >= 3 || letters < 350)
+  ) {
+    return 'cover_or_toc';
+  }
+
+  // Unit divider / cover page detection: short page dominated by unit title + subject name
+  if (letters < 170) {
+    const firstMeaningful = lines.slice(0, 4).join(' ');
+    if (
+      UNIT_DIVIDER_RE.test(lines[0] || '') ||
+      (COVER_OR_TOC_LINE_RE.test(firstMeaningful) && lines.length <= 8) ||
+      lines.some((l) => UNIT_DIVIDER_RE.test(l) && l.includes('|'))
+    ) {
+      return 'cover_or_toc';
+    }
+  }
+
+  return 'ok';
+}
+
+/**
+ * Removes cover, unit-divider, table-of-contents, and illegible OCR page numbers
+ * from Gemini's matchedPages list using deterministic content checks.
+ */
+export function filterSubstantiveMatchedPages(
+  content: string,
+  matchedPages: number[]
+): { keptPages: number[]; removedPages: number[] } {
+  if (!content || !Array.isArray(matchedPages) || matchedPages.length === 0) {
+    return { keptPages: matchedPages || [], removedPages: [] };
+  }
+
+  const bookPages = splitSourceIntoBookPages(content);
+  const byNumber = new Map<number, string>();
+  for (const p of bookPages) {
+    if (p.pageNumber !== null) {
+      byNumber.set(p.pageNumber, p.bodyText);
+    }
+  }
+
+  // If the source isn't paginated with page markers, keep caller's list as-is
+  if (byNumber.size === 0) {
+    return { keptPages: matchedPages, removedPages: [] };
+  }
+
+  const keptPages: number[] = [];
+  const removedPages: number[] = [];
+
+  for (const pageNum of matchedPages) {
+    const body = byNumber.get(pageNum);
+    if (typeof body !== 'string') {
+      removedPages.push(pageNum);
+      continue;
+    }
+    const kind = classifyBookPageNoise(body);
+    if (kind === 'ok') {
+      keptPages.push(pageNum);
+    } else {
+      removedPages.push(pageNum);
+    }
+  }
+
+  return { keptPages, removedPages };
+}
+
+function selectCandidatePageImagesForVerification(
+  src: SourceItem,
+  maxImages = 4
+): Array<{ pageNumber: number; dataUrl: string }> {
+  if (!Array.isArray(src.images) || src.images.length === 0) return [];
+  const usable = src.images.filter(
+    (img) =>
+      typeof img?.pageNumber === 'number' &&
+      typeof img?.dataUrl === 'string' &&
+      /^data:image\/(?:png|jpe?g|webp);base64,/i.test(img.dataUrl)
+  );
+  if (usable.length === 0) return [];
+
+  const bookPages = splitSourceIntoBookPages(src.content || '');
+  const bodyByPage = new Map<number, string>();
+  for (const p of bookPages) {
+    if (p.pageNumber !== null) {
+      bodyByPage.set(p.pageNumber, p.bodyText);
+    }
+  }
+
+  // Prioritize pages whose OCR text is short/suspicious so Gemini can inspect the actual image
+  const ranked = [...usable].sort((a, b) => {
+    const lenA = (bodyByPage.get(a.pageNumber!) || '').trim().length;
+    const lenB = (bodyByPage.get(b.pageNumber!) || '').trim().length;
+    return lenA - lenB;
+  });
+
+  return ranked.slice(0, maxImages).map((img) => ({
+    pageNumber: img.pageNumber!,
+    dataUrl: img.dataUrl,
+  }));
 }
 
 export interface VerifySourcesLessonClientResult {
@@ -140,11 +302,16 @@ function buildScopedVerifiedSource(
 ): SourceItem {
   if (!verification.containsLesson) return src;
   if (verification.matchedPages.length > 0) {
-    const slicedContent = sliceSourceContentToMatchedPages(
+    const { keptPages } = filterSubstantiveMatchedPages(
       src.content || '',
       verification.matchedPages
     );
-    const pageSet = new Set(verification.matchedPages);
+    const activePages = keptPages;
+    const slicedContent =
+      activePages.length > 0
+        ? sliceSourceContentToMatchedPages(src.content || '', activePages)
+        : '';
+    const pageSet = new Set(activePages);
     const filteredImages = Array.isArray(src.images)
       ? src.images.filter(
           (img) => typeof img.pageNumber === 'number' && pageSet.has(img.pageNumber)
@@ -158,6 +325,37 @@ function buildScopedVerifiedSource(
     };
   }
   return src;
+}
+
+function normalizeVerificationAgainstSource(
+  src: SourceItem,
+  entry: CachedSourceVerification
+): CachedSourceVerification {
+  if (!entry.containsLesson || entry.matchedPages.length === 0) {
+    return entry;
+  }
+  const { keptPages, removedPages } = filterSubstantiveMatchedPages(
+    src.content || '',
+    entry.matchedPages
+  );
+  if (keptPages.length === 0) {
+    return {
+      ...entry,
+      containsLesson: false,
+      matchedPages: [],
+      rejectedPages: Array.from(new Set([...(entry.rejectedPages || []), ...removedPages])),
+      relevantExcerpt: '',
+      reason: 'الصفحات المطابقة كانت غلاف أو فهرس أو غير مقروءة ولا تحتوي على شرح فعلي للدرس.',
+    };
+  }
+  if (removedPages.length > 0) {
+    return {
+      ...entry,
+      matchedPages: keptPages,
+      rejectedPages: Array.from(new Set([...(entry.rejectedPages || []), ...removedPages])),
+    };
+  }
+  return entry;
 }
 
 /**
@@ -192,11 +390,12 @@ export function readCachedLessonVerification(params: {
     });
     const entry = store[key];
     if (entry && typeof entry.containsLesson === 'boolean') {
-      verificationMap[src.id] = entry;
-      if (entry.containsLesson) {
-        verifiedSources.push(buildScopedVerifiedSource(src, entry));
+      const sanitizedEntry = normalizeVerificationAgainstSource(src, entry);
+      verificationMap[src.id] = sanitizedEntry;
+      if (sanitizedEntry.containsLesson) {
+        verifiedSources.push(buildScopedVerifiedSource(src, sanitizedEntry));
       } else {
-        excludedSources.push({ source: src, reason: entry.reason });
+        excludedSources.push({ source: src, reason: sanitizedEntry.reason });
       }
     } else {
       hasAllCached = false;
@@ -259,7 +458,7 @@ export async function verifySourcesForLessonClient(params: {
     });
     const cached = store[cacheKey];
     if (cached && typeof cached.containsLesson === 'boolean') {
-      verificationMap[src.id] = cached;
+      verificationMap[src.id] = normalizeVerificationAgainstSource(src, cached);
       fromCacheCount += 1;
     } else {
       uncachedSources.push({ src, cacheKey });
@@ -287,12 +486,16 @@ export async function verifySourcesForLessonClient(params: {
           branchTitle: params.branchTitle || '',
           lessonTitle: cleanLesson,
           specificPart: params.specificPart || '',
-          sources: uncachedSources.map(({ src }) => ({
-            id: src.id,
-            title: src.title,
-            type: src.type,
-            content: src.content,
-          })),
+          sources: uncachedSources.map(({ src }) => {
+            const pageImages = selectCandidatePageImagesForVerification(src, 4);
+            return {
+              id: src.id,
+              title: src.title,
+              type: src.type,
+              content: src.content,
+              ...(pageImages.length > 0 ? { pageImages } : {}),
+            };
+          }),
         }),
         signal: controller.signal,
       });
@@ -320,7 +523,7 @@ export async function verifySourcesForLessonClient(params: {
           for (const item of data.results) {
             const id = typeof item?.sourceId === 'string' ? item.sourceId : '';
             if (!id || typeof item.containsLesson !== 'boolean') continue;
-            const entry: CachedSourceVerification = {
+            const rawEntry: CachedSourceVerification = {
               sourceId: id,
               containsLesson: item.containsLesson,
               confidence:
@@ -328,11 +531,20 @@ export async function verifySourcesForLessonClient(params: {
               matchedPages: Array.isArray(item.matchedPages)
                 ? item.matchedPages.filter((p): p is number => typeof p === 'number')
                 : [],
+              rejectedPages: Array.isArray((item as { rejectedPages?: unknown }).rejectedPages)
+                ? (item as { rejectedPages: unknown[] }).rejectedPages.filter(
+                    (p): p is number => typeof p === 'number'
+                  )
+                : undefined,
               relevantExcerpt:
                 typeof item.relevantExcerpt === 'string' ? item.relevantExcerpt : '',
               reason: typeof item.reason === 'string' ? item.reason : '',
               checkedAt: nowIso,
             };
+            const matchedSrc = uncachedSources.find((u) => u.src.id === id)?.src;
+            const entry = matchedSrc
+              ? normalizeVerificationAgainstSource(matchedSrc, rawEntry)
+              : rawEntry;
             verificationMap[id] = entry;
             const cKey = keyById.get(id);
             if (cKey) {
