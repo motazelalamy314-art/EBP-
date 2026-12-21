@@ -435,6 +435,29 @@ test('cleanLeakedPromptInstructions strips echoed Arabic and English formatting 
   assert.ok(cleaned.includes('(example inside code)'));
 });
 
+test('separateGluedArabicPrefixFromLatin inserts a clean space after glued Arabic prefixes while preserving code blocks and inline code', async () => {
+  const { separateGluedArabicPrefixFromLatin } = await import('./visualMarkers.ts');
+
+  const input = [
+    'في حالة الـexterior angle bisector بنقارن الـadjacent sides مع الـopposite side.',
+    'والـratio دايماً ثابت بالـsegment ده للـvertex اللي فوق.',
+    'مثال كود داخل backticks: `الـratio` يفضل زي ما هو.',
+    '```text',
+    'الـexterior داخل code block يفضل زي ما هو.',
+    '```',
+  ].join('\n');
+
+  const output = separateGluedArabicPrefixFromLatin(input);
+  assert.ok(output.includes('في حالة الـ exterior angle bisector'));
+  assert.ok(output.includes('الـ adjacent sides'));
+  assert.ok(output.includes('الـ opposite side'));
+  assert.ok(output.includes('والـ ratio'));
+  assert.ok(output.includes('بالـ segment'));
+  assert.ok(output.includes('للـ vertex'));
+  assert.ok(output.includes('`الـratio`'));
+  assert.ok(output.includes('الـexterior داخل code block'));
+});
+
 
 
 

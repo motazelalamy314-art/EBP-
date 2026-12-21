@@ -28,6 +28,7 @@ import {
 import {
   cleanLeakedInlineSourceTags,
   cleanLeakedPromptInstructions,
+  separateGluedArabicPrefixFromLatin,
   deduplicatePageImageTags,
   extractReferencedSourceIdsFromMarkdown,
   isWebImageForbiddenSubject,
@@ -1997,7 +1998,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     const cleanedInlineTags = cleanLeakedPromptInstructions(
       cleanLeakedInlineSourceTags(cleanInput)
     );
-    const dedupedPages = deduplicatePageImageTags(cleanedInlineTags);
+    const spacedTerms = isStrictArabic
+      ? cleanedInlineTags
+      : separateGluedArabicPrefixFromLatin(cleanedInlineTags);
+    const dedupedPages = deduplicatePageImageTags(spacedTerms);
     const sanitizedEquations = isStrictArabic
       ? dedupedPages
       : sanitizeLatexEquations(dedupedPages);

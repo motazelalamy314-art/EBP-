@@ -152,3 +152,26 @@ More content...`;
   );
 });
 
+test('extractSecretKeyword stops cleanly before فك الشفرة and separates glued Arabic prefixes from English terms', () => {
+  const withDecodeHeading = `
+## كلمة السر
+الـexterior angle bisector: جنب على جنب، جزء على جزء!
+
+## فك الشفرة
+اخترنا الإيقاع ده عشان يفكّرك بنسبة الـ adjacent sides مع الـ segment.
+`;
+  assert.equal(
+    extractSecretKeyword(withDecodeHeading),
+    'الـ exterior angle bisector: جنب على جنب، جزء على جزء!'
+  );
+
+  const withInlineBoldDecode = `
+## كلمة السر
+الـangle bisector: جنب على جنب، جزء على جزء!
+**فك الشفرة:** التكرار هنا بيوضح ثبات الـ ratio.
+`;
+  assert.equal(
+    extractSecretKeyword(withInlineBoldDecode),
+    'الـ angle bisector: جنب على جنب، جزء على جزء!'
+  );
+});

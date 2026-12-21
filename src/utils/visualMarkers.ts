@@ -2078,6 +2078,47 @@ export function cleanLeakedPromptInstructions(markdown: string): string {
   return result.replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/**
+ * Separates Arabic tatweel prefixes glued directly onto English technical terms
+ * (e.g., "الـexterior angle bisector" -> "الـ exterior angle bisector",
+ * "والـratio" -> "والـ ratio") outside fenced code blocks and inline code spans.
+ */
+export function separateGluedArabicPrefixFromLatin(markdown: string): string {
+  const text = markdown || '';
+  if (!text) return '';
+
+  const fixChunk = (chunk: string): string =>
+    chunk.replace(
+      /(^|[\s([«"'\u2018\u201C:،؛])((?:[وفبكل]?الـ|[وفبكل]?للـ))([A-Za-z])/g,
+      '$1$2 $3'
+    );
+
+  const codeRanges = findCodeFenceRanges(text);
+  const processOutsideInlineCode = (segment: string): string =>
+    segment
+      .split(/(`[^`\n]*`)/g)
+      .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : fixChunk(part)))
+      .join('');
+
+  if (codeRanges.length === 0) {
+    return processOutsideInlineCode(text);
+  }
+
+  let result = '';
+  let cursor = 0;
+  for (const range of codeRanges) {
+    if (range.start > cursor) {
+      result += processOutsideInlineCode(text.slice(cursor, range.start));
+    }
+    result += text.slice(range.start, range.end);
+    cursor = range.end;
+  }
+  if (cursor < text.length) {
+    result += processOutsideInlineCode(text.slice(cursor));
+  }
+  return result;
+}
+
 export interface PreparedMermaidResult {
   code: string;
   isValidStructure: boolean;

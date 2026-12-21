@@ -2169,9 +2169,15 @@ test('shouldRespondInEnglish keeps non-humanities detailed prompts in clear Arab
   });
   assert.equal(mathDetailedPrompt.includes(ENGLISH_LESSON_MODE_MARKER), false);
   assert.ok(mathDetailedPrompt.includes('## كلمة السر'));
+  assert.ok(mathDetailedPrompt.includes('## فك الشفرة'));
+  assert.ok(mathDetailedPrompt.includes('## مقدمة'));
   assert.match(mathDetailedPrompt, /6 إلى 9 كلمات/);
   assert.match(mathDetailedPrompt, /التكرار المقصود/);
   assert.ok(mathDetailedPrompt.includes('exterior angle bisector'));
+  assert.ok(mathDetailedPrompt.includes('opposite side'));
+  assert.ok(mathDetailedPrompt.includes('adjacent sides'));
+  assert.ok(mathDetailedPrompt.includes('base'));
+  assert.ok(mathDetailedPrompt.includes('الضلع المقابل'));
   assert.ok(mathDetailedPrompt.includes('وقار'));
   assert.ok(mathDetailedPrompt.includes('angle bisector'));
   assert.ok(mathDetailedPrompt.includes('vertex'));
@@ -2196,6 +2202,8 @@ test('shouldRespondInEnglish keeps non-humanities detailed prompts in clear Arab
     activeSources: [],
   });
   assert.ok(strictHistoryDetailed.includes('## كلمة السر'));
+  assert.ok(strictHistoryDetailed.includes('## فك الشفرة'));
+  assert.ok(strictHistoryDetailed.includes('## مقدمة'));
   assert.match(strictHistoryDetailed, /6 إلى 9 كلمات/);
   assert.match(strictHistoryDetailed, /التكرار المقصود/);
   assert.ok(strictHistoryDetailed.includes('وقار'));

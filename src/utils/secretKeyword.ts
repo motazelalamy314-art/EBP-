@@ -1,4 +1,5 @@
 import type { SubjectId } from '../types/study.ts';
+import { separateGluedArabicPrefixFromLatin } from './visualMarkers.ts';
 
 export const SECRET_KEYWORDS_STORAGE_PREFIX = 'meridian_secret_keywords_v1_';
 
@@ -77,7 +78,10 @@ export function extractSecretKeyword(
     if (lines.length > 0) {
       const firstBlockLines: string[] = [];
       for (const line of lines) {
-        if (/^(?:\d+[.)]|[-•*]\s+[*_]*\S+:)/.test(line) && firstBlockLines.length > 0) {
+        if (
+          /^(?:\*\*|__)?\s*فك\s+الشفرة(?:\*\*|__)?\s*[:：\-–—]?/i.test(line) ||
+          (/^(?:\d+[.)]|[-•*]\s+[*_]*\S+:)/.test(line) && firstBlockLines.length > 0)
+        ) {
           break;
         }
         firstBlockLines.push(line.replace(/^>\s*/, ''));
@@ -115,6 +119,8 @@ export function extractSecretKeyword(
       .replace(/^[\s.,،؛:()\-–—]+|[\s.,،؛:()\-–—]+$/g, '')
       .trim();
     if (phrase.length < 3) return null;
+  } else {
+    phrase = separateGluedArabicPrefixFromLatin(phrase);
   }
 
   return phrase;
