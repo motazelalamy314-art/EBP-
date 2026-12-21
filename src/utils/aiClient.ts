@@ -31,6 +31,10 @@ import {
 } from './studyLogic';
 export { STRICT_ARABIC_ONLY_SUBJECTS };
 import {
+  CURRICULUM_EXTRACTION_CHUNK_MAX_CHARS,
+  CURRICULUM_EXTRACTION_MAX_CHUNKS_PER_SOURCE,
+  CURRICULUM_EXTRACTION_OVERLAP_CHARS,
+  buildCompactCurriculumSourceDigest,
   buildDeepCurriculumPrompt,
   extractTableOfContentsSnippet,
   mergeBranchExtractions,
@@ -689,6 +693,7 @@ async function callBackendOpenRouterWithTools(params: {
   preferHighReasoning?: boolean;
   preferOpenRouterFirst?: boolean;
   expectedQuestionCount?: number;
+  timeoutMs?: number;
 }): Promise<{
   text: string;
   model?: string;
@@ -719,19 +724,52 @@ async function callBackendOpenRouterWithTools(params: {
   );
 
   const mistralApiKey = readSavedMistralApiKeyFromStorage();
+  const hasExplicitTimeout =
+    typeof params.timeoutMs === 'number' &&
+    Number.isFinite(params.timeoutMs) &&
+    params.timeoutMs > 0;
+  const controller = hasExplicitTimeout ? new AbortController() : null;
+  const timeoutTimer =
+    controller && hasExplicitTimeout
+      ? setTimeout(() => controller.abort(), params.timeoutMs!)
+      : null;
 
-  const resp = await fetch('/api/ai/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      ...params,
-      enableWebsiteControl: includeWebsiteControl,
-      messages: normalizedMessages,
-      temperature: params.temperature ?? DEFAULT_CHAT_TEMPERATURE,
-      top_p: params.top_p ?? DEFAULT_CHAT_TOP_P,
-      ...(mistralApiKey ? { mistralApiKey } : {}),
-    }),
-  });
+  let resp: Response;
+  try {
+    const { timeoutMs: _clientTimeoutMs, ...requestParams } = params;
+    const serverTimeoutMs = hasExplicitTimeout
+      ? Math.min(48_000, Math.max(5_000, Math.floor(params.timeoutMs! - 2_000)))
+      : undefined;
+
+    resp = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...requestParams,
+        ...(serverTimeoutMs ? { requestTimeoutMs: serverTimeoutMs } : {}),
+        enableWebsiteControl: includeWebsiteControl,
+        messages: normalizedMessages,
+        temperature: params.temperature ?? DEFAULT_CHAT_TEMPERATURE,
+        top_p: params.top_p ?? DEFAULT_CHAT_TOP_P,
+        ...(mistralApiKey ? { mistralApiKey } : {}),
+      }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch (err) {
+    const isAbort =
+      (err instanceof Error && err.name === 'AbortError') ||
+      Boolean(controller?.signal.aborted);
+    if (isAbort) {
+      throw new Error(
+        'انتهت مهلة استجابة الخادم أثناء المعالجة (504). جرّب المحاولة مرة أخرى؛ وإذا كان المصدر كبيراً سيُختصر تلقائياً إلى الفهرس والعناوين الأساسية.'
+      );
+    }
+    throw err;
+  } finally {
+    if (timeoutTimer !== null) {
+      clearTimeout(timeoutTimer);
+    }
+  }
 
   const data = await parseSafeJsonResponse<{
     text?: string;
@@ -809,6 +847,7 @@ async function callBackendOpenRouter(params: {
   response_format?: { type: 'json_object' };
   preferHighReasoning?: boolean;
   preferOpenRouterFirst?: boolean;
+  timeoutMs?: number;
 }): Promise<string> {
   const res = await callBackendOpenRouterWithTools({
     ...params,
@@ -2141,10 +2180,18 @@ export async function extractCurriculumFromSources(params: {
   subjectNameAr: string;
   languageSchoolMode?: boolean;
   sourcesText: string;
+  compactDigestMaxChars?: number;
+  maxChunks?: number;
+  onProgress?: (info: {
+    currentChunk: number;
+    totalChunks: number;
+    label: string;
+  }) => void;
 }): Promise<{
   branches: Array<{ title: string; lessons: string[] }>;
   analysisSummary: string;
   analysisReport?: SourceAnalysisReport;
+  partialWarning?: string;
 }> {
   const {
     settings,
@@ -2152,6 +2199,9 @@ export async function extractCurriculumFromSources(params: {
     subjectNameAr,
     languageSchoolMode = true,
     sourcesText,
+    compactDigestMaxChars = 16000,
+    maxChunks = CURRICULUM_EXTRACTION_MAX_CHUNKS_PER_SOURCE,
+    onProgress,
   } = params;
 
   if (!sourcesText || !sourcesText.trim()) {
@@ -2161,12 +2211,17 @@ export async function extractCurriculumFromSources(params: {
   const strictArabic = isStrictArabicSubject(subjectNameAr, subjectId);
   const requireEnglishTitles =
     !strictArabic && Boolean(subjectId && isEnglishStemSubject(subjectId, languageSchoolMode));
-  const tocOutline = extractTableOfContentsSnippet(sourcesText);
+  const tocOutline = extractTableOfContentsSnippet(sourcesText, 2400);
+  const preparedText =
+    sourcesText.length > compactDigestMaxChars
+      ? buildCompactCurriculumSourceDigest(sourcesText, compactDigestMaxChars)
+      : sourcesText.trim();
 
   const sanitizeCurriculumIfStrict = (report: {
     branches: Array<{ title: string; lessons: string[] }>;
     analysisSummary: string;
     analysisReport?: SourceAnalysisReport;
+    partialWarning?: string;
   }) => {
     if (!strictArabic) return report;
     const cleanBranches = report.branches
@@ -2198,15 +2253,17 @@ export async function extractCurriculumFromSources(params: {
             lessonsCount: cleanBranches.reduce((sum, b) => sum + b.lessons.length, 0),
           }
         : undefined,
+      partialWarning: report.partialWarning,
     };
   };
 
   if (settings.provider === 'ollama') {
+    onProgress?.({ currentChunk: 1, totalChunks: 1, label: 'تحليل الفهرس عبر النموذج المحلي...' });
     const prompt = buildDeepCurriculumPrompt({
       subjectNameAr,
       subjectId,
       languageSchoolMode,
-      chunkText: sourcesText.slice(0, 28000),
+      chunkText: preparedText.slice(0, 12000),
       chunkIndex: 0,
       totalChunks: 1,
       tocOutline,
@@ -2250,7 +2307,16 @@ export async function extractCurriculumFromSources(params: {
   }
 
   const model = resolveEffectiveModel(settings);
-  const chunks = splitSourceIntoChunks(sourcesText, 26000, 1200);
+  const rawChunks = splitSourceIntoChunks(
+    preparedText,
+    CURRICULUM_EXTRACTION_CHUNK_MAX_CHARS,
+    CURRICULUM_EXTRACTION_OVERLAP_CHARS
+  );
+  const safeMaxChunks = Math.max(1, Math.min(4, Math.floor(maxChunks)));
+  const chunks =
+    rawChunks.length <= safeMaxChunks
+      ? rawChunks
+      : rawChunks.slice(0, safeMaxChunks);
 
   interface RawChunkAnalysis {
     summary?: string;
@@ -2305,31 +2371,41 @@ export async function extractCurriculumFromSources(params: {
       );
     }
   } else if (shouldUseBackendOpenRouter(settings)) {
-    const backendModel = resolveBackendModel(settings);
+    const resolvedModel = resolveBackendModel(settings);
+    const backendModel =
+      !strictArabic && resolvedModel !== 'meta-llama/llama-3.3-70b-instruct:free'
+        ? 'google/gemma-3-27b-it:free'
+        : resolvedModel;
 
-    const concurrency = 2;
-    const resultsArray: RawChunkAnalysis[] = new Array(chunks.length);
-    let nextIndex = 0;
+    const failedChunkErrors: string[] = [];
 
-    const worker = async () => {
-      while (nextIndex < chunks.length) {
-        const currentIdx = nextIndex;
-        nextIndex += 1;
+    for (let currentIdx = 0; currentIdx < chunks.length; currentIdx += 1) {
+      onProgress?.({
+        currentChunk: currentIdx + 1,
+        totalChunks: chunks.length,
+        label:
+          chunks.length > 1
+            ? `استخراج الفروع والدروس (${currentIdx + 1} من ${chunks.length})...`
+            : 'استخراج الفروع والدروس من الفهرس...',
+      });
 
-        const prompt = buildDeepCurriculumPrompt({
-          subjectNameAr,
-          subjectId,
-          languageSchoolMode,
-          chunkText: chunks[currentIdx],
-          chunkIndex: currentIdx,
-          totalChunks: chunks.length,
-          tocOutline,
-        });
+      const prompt = buildDeepCurriculumPrompt({
+        subjectNameAr,
+        subjectId,
+        languageSchoolMode,
+        chunkText: chunks[currentIdx],
+        chunkIndex: currentIdx,
+        totalChunks: chunks.length,
+        tocOutline,
+      });
 
+      try {
         const raw = await callBackendOpenRouter({
           model: backendModel,
           jsonMode: true,
-          temperature: DEFAULT_CHAT_TEMPERATURE,
+          maxTokens: 1800,
+          timeoutMs: 28000,
+          temperature: 0.1,
           top_p: DEFAULT_CHAT_TOP_P,
           messages: [
             { role: 'system', content: nonGeminiParserSystem },
@@ -2337,20 +2413,55 @@ export async function extractCurriculumFromSources(params: {
           ],
         });
 
-        resultsArray[currentIdx] = safeParseAiJson<RawChunkAnalysis>(raw || '', {
-          summary: '',
-          coverageAssessment: '',
-          keyConcepts: [],
-          studyRecommendations: [],
-          branches: [],
-        });
+        chunkOutputs.push(
+          safeParseAiJson<RawChunkAnalysis>(raw || '', {
+            summary: '',
+            coverageAssessment: '',
+            keyConcepts: [],
+            studyRecommendations: [],
+            branches: [],
+          })
+        );
+      } catch (chunkErr) {
+        const msg =
+          chunkErr instanceof Error
+            ? chunkErr.message
+            : 'انتهت مهلة تحليل أحد أجزاء المصدر.';
+        failedChunkErrors.push(msg);
       }
-    };
+    }
 
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, chunks.length) }, () => worker())
-    );
-    chunkOutputs.push(...resultsArray);
+    if (chunkOutputs.length === 0) {
+      throw new Error(
+        failedChunkErrors[0] ||
+          'انتهت مهلة الخادم أثناء استخراج الفروع والدروس. يرجى المحاولة مرة أخرى.'
+      );
+    }
+    if (failedChunkErrors.length > 0) {
+      const mergedPartial = mergeBranchExtractions(chunkOutputs.map((r) => r.branches || []));
+      const totalPartialLessons = mergedPartial.reduce((sum, b) => sum + b.lessons.length, 0);
+      const partialSummary = chunkOutputs
+        .map((r) => (r.summary || '').trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(' ');
+      return sanitizeCurriculumIfStrict({
+        branches: mergedPartial,
+        analysisSummary: partialSummary,
+        analysisReport: {
+          overview: partialSummary,
+          coverageAssessment: `تم تحليل ${chunkOutputs.length} من ${chunks.length} أجزاء واستخراج ${mergedPartial.length} فروع و ${totalPartialLessons} درس.`,
+          keyConcepts: Array.from(new Set(chunkOutputs.flatMap((r) => r.keyConcepts || []))).slice(0, 10),
+          studyRecommendations: Array.from(
+            new Set(chunkOutputs.flatMap((r) => r.studyRecommendations || []))
+          ).slice(0, 4),
+          branchesCount: mergedPartial.length,
+          lessonsCount: totalPartialLessons,
+          chunksAnalyzed: chunkOutputs.length,
+        },
+        partialWarning: `تم استكمال ${chunkOutputs.length} من ${chunks.length} أجزاء وتجاوز جزء بطيء لتفادي انقطاع الاتصال.`,
+      });
+    }
   } else {
     const apiKey = getRequiredGeminiKey(settings);
     const branchTitleDesc = requireEnglishTitles

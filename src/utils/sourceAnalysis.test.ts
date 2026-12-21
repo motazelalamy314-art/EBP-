@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCompactCurriculumSourceDigest,
   buildDeepCurriculumPrompt,
   cleanCurriculumTitle,
   extractTableOfContentsSnippet,
@@ -144,6 +145,38 @@ test('buildDeepCurriculumPrompt uses pure formal Arabic with zero Latin text for
     assert.ok(prompt.includes('بالعامية المصرية الواضحة فقط'));
     assert.ok(prompt.includes('ممنوع الفصحى'));
   }
+});
+
+test('buildCompactCurriculumSourceDigest distills large textbooks to headings/TOC and samples prose-only transcripts within maxChars', () => {
+  const bigBook = [
+    'Unit 1: Python Fundamentals',
+    'Lesson 1: Variables & Data Types ..... 4',
+    'Lesson 2: Loops & Conditionals ..... 18',
+    'Long body paragraph explaining variables and integers. '.repeat(200),
+    'Unit 2: Artificial Intelligence',
+    'Lesson 1: Machine Learning Basics ..... 45',
+    'Lesson 2: Neural Networks ..... 62',
+    'Long body paragraph explaining neural layers and weights. '.repeat(200),
+    'Unit 3: Web APIs & Data',
+    'Lesson 1: REST APIs ..... 80',
+    'Lesson 2: JSON Parsing ..... 96',
+  ].join('\n');
+
+  const digest = buildCompactCurriculumSourceDigest(bigBook, 3500);
+  assert.ok(digest.length <= 3500);
+  assert.ok(digest.includes('Unit 1: Python Fundamentals'));
+  assert.ok(digest.includes('Unit 2: Artificial Intelligence'));
+  assert.ok(digest.includes('Unit 3: Web APIs & Data'));
+  assert.ok(digest.includes('Lesson 2: JSON Parsing'));
+
+  const proseTranscript = Array.from(
+    { length: 200 },
+    (_, i) => `Sentence number ${i + 1} discussing programming concepts in continuous spoken style without headings.`
+  ).join(' ');
+  const sampled = buildCompactCurriculumSourceDigest(proseTranscript, 2200);
+  assert.ok(sampled.length <= 2200);
+  assert.ok(sampled.includes('Sentence number 1 '));
+  assert.ok(sampled.includes('Sentence number 200'));
 });
 
 

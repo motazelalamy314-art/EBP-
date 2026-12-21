@@ -1259,6 +1259,7 @@ export async function callOpenRouterChat(params: {
   preferHighReasoning?: boolean;
   preferOpenRouterFirst?: boolean;
   expectedQuestionCount?: number;
+  requestTimeoutMs?: number;
   appUrl?: string;
   fetchFn?: typeof fetch;
   scrapeUrlFn?: typeof scrapeExternalSource;
@@ -1351,6 +1352,24 @@ export async function callOpenRouterChat(params: {
     enableWebsiteControl: shouldSendTools,
   });
 
+  const startedAt = Date.now();
+  const perAttemptTimeoutMs =
+    typeof params.requestTimeoutMs === 'number' && Number.isFinite(params.requestTimeoutMs) && params.requestTimeoutMs > 0
+      ? Math.min(50_000, Math.max(4_000, Math.floor(params.requestTimeoutMs)))
+      : params.jsonMode
+        ? 18_000
+        : 40_000;
+  const overallBudgetMs = params.jsonMode ? 42_000 : 52_000;
+
+  const fastJsonModels =
+    params.jsonMode && !hasImages && !preferHighReasoning && !cleanRequested
+      ? [
+          'google/gemma-3-27b-it:free',
+          'meta-llama/llama-3.3-70b-instruct:free',
+          'openrouter/free',
+        ]
+      : undefined;
+
   const candidateFreeModels = preferHighReasoning
     ? Array.from(
         new Set<string>([
@@ -1358,13 +1377,15 @@ export async function callOpenRouterChat(params: {
           ...OPENROUTER_SNAP_SOLVE_MODELS,
         ])
       )
-    : Array.from(
-        new Set<string>([
-          ...basePrepared.models,
-          ...(hasImages ? [...OPENROUTER_VISION_MODELS] : []),
-          ...OPENROUTER_VERIFIED_FREE_MODELS,
-        ])
-      );
+    : fastJsonModels
+      ? fastJsonModels
+      : Array.from(
+          new Set<string>([
+            ...basePrepared.models,
+            ...(hasImages ? [...OPENROUTER_VISION_MODELS] : []),
+            ...OPENROUTER_VERIFIED_FREE_MODELS,
+          ])
+        );
 
   let lastOpenRouterError: OpenRouterError | null = null;
   const directMaxTokens = basePrepared.max_tokens ?? OPENROUTER_DEFAULT_MAX_TOKENS;
@@ -1471,18 +1492,41 @@ export async function callOpenRouterChat(params: {
 
   if (apiKey) {
     const sendRaw = async (payload: OpenRouterRequestPayload) => {
-      const resp = await fetchImpl(OPENROUTER_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-          'HTTP-Referer': referer,
-          'X-Title': 'MERIDIAN Smart Study Hub',
-        },
-        body: JSON.stringify(payload),
-      });
+      const remainingMs = overallBudgetMs - (Date.now() - startedAt);
+      const effectiveTimeoutMs = Math.max(4_000, Math.min(perAttemptTimeoutMs, remainingMs));
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), effectiveTimeoutMs);
 
-      const rawText = await resp.text();
+      let resp: Response;
+      let rawText = '';
+      try {
+        resp = await fetchImpl(OPENROUTER_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+            'HTTP-Referer': referer,
+            'X-Title': 'MERIDIAN Smart Study Hub',
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        rawText = await resp.text();
+      } catch (err) {
+        const isAbort =
+          (err instanceof Error && err.name === 'AbortError') ||
+          controller.signal.aborted;
+        if (isAbort) {
+          throw new OpenRouterError(
+            'انتهت مهلة الاتصال بمزوّد الذكاء الاصطناعي (504). يرجى المحاولة مرة أخرى.',
+            504
+          );
+        }
+        throw err;
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
       if (!resp.ok) {
         throw new OpenRouterError(parseUpstreamErrorMessage(rawText, resp.status), resp.status);
       }
@@ -1643,6 +1687,9 @@ export async function callOpenRouterChat(params: {
     };
 
     for (let i = 0; i < candidateFreeModels.length; i += 1) {
+      if (i > 0 && Date.now() - startedAt >= overallBudgetMs - 3_000) {
+        break;
+      }
       const candidateModel = candidateFreeModels[i];
       const candidateGroup = [
         candidateModel,

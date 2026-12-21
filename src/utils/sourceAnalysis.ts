@@ -168,6 +168,100 @@ export function extractTableOfContentsSnippet(text: string, maxChars = 3500): st
   return picked.join('\n').trim();
 }
 
+export const CURRICULUM_EXTRACTION_CHUNK_MAX_CHARS = 7500;
+export const CURRICULUM_EXTRACTION_OVERLAP_CHARS = 400;
+export const CURRICULUM_EXTRACTION_MAX_CHUNKS_PER_SOURCE = 3;
+
+/**
+ * Distills a large source (book, PDF, OCR dump, or transcript) into a high-signal compact
+ * outline for fast structured branch/lesson extraction without blowing past serverless timeouts.
+ * Keeps TOC lines, headings, unit/chapter/lesson markers, page anchors, and short title lines;
+ * falls back to evenly sampled segments (start / middle / end) for prose-only transcripts.
+ */
+export function buildCompactCurriculumSourceDigest(
+  rawText: string,
+  maxChars = 7000
+): string {
+  const clean = (rawText || '').trim();
+  if (!clean) return '';
+  const safeMax = Math.max(800, Math.floor(maxChars));
+  if (clean.length <= safeMax) return clean;
+
+  const lines = clean.split(/\r?\n/);
+  const headingOrTocPattern =
+    /^(?:#{1,6}\s+|---+\s*\[?صفحة|unit\s*\d+|chapter\s*\d+|module\s*\d+|lesson\s*\d+|topic\s*\d+|section\s*\d+|part\s*\d+|week\s*\d+|الوحدة|الوحد[ةه]|الفصل|الباب|الدرس|الموضوع|المحور|الجزء|القسم|contents|table of contents|فهرس|المحتويات|\d{1,2}(?:\.\d{1,2})?\s*[-.):]\s+\S|\*\s*\S|•\s*\S)/i;
+  const dotLeaderPattern = /\.{3,}\s*\d+/;
+  const noiseMetaPattern = /^(?:Title|URL Source|Published Time|Markdown Content):/i;
+
+  const selected: string[] = [];
+  const seen = new Set<string>();
+  let totalChars = 0;
+
+  const tryPush = (line: string): boolean => {
+    const trimmed = line.trim();
+    if (!trimmed || noiseMetaPattern.test(trimmed)) return true;
+    const clipped = trimmed.length > 180 ? `${trimmed.slice(0, 177)}...` : trimmed;
+    const key = normalizeArabicKey(clipped);
+    if (!key || seen.has(key)) return true;
+    if (totalChars + clipped.length + 1 > safeMax) return false;
+    seen.add(key);
+    selected.push(clipped);
+    totalChars += clipped.length + 1;
+    return true;
+  };
+
+  // Pass 1: Keep early lines (where TOC/front-matter usually lives) + all clear heading/unit/lesson lines
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i].trim();
+    if (!rawLine) continue;
+    const cleanedLine = rawLine
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^)]+\)/g, '$1')
+      .trim();
+    if (!cleanedLine) continue;
+
+    const isEarlyFrontMatter = i < 80 && cleanedLine.length <= 140;
+    const isStructural =
+      headingOrTocPattern.test(cleanedLine) ||
+      dotLeaderPattern.test(cleanedLine) ||
+      (cleanedLine.length >= 4 &&
+        cleanedLine.length <= 75 &&
+        /[:：]$/.test(cleanedLine));
+
+    if (isEarlyFrontMatter || isStructural) {
+      if (!tryPush(cleanedLine)) break;
+    }
+  }
+
+  const structuredDigest = selected.join('\n').trim();
+
+  // If headings/TOC already gave us a rich skeleton, return it directly
+  if (structuredDigest.length >= Math.min(900, Math.floor(safeMax * 0.25)) && selected.length >= 10) {
+    return structuredDigest;
+  }
+
+  // Pass 2 (fallback for prose-heavy or transcript-only sources): evenly sample start, middle & end
+  const segmentCount = Math.min(5, Math.max(3, Math.ceil(safeMax / 1400)));
+  const segmentLen = Math.floor((safeMax - segmentCount * 24) / segmentCount);
+  const parts: string[] = [];
+  if (structuredDigest) {
+    parts.push(structuredDigest);
+  }
+  const remainingBudget = Math.max(600, safeMax - (structuredDigest ? structuredDigest.length + 20 : 0));
+  const effectiveSegLen = Math.max(200, Math.floor(remainingBudget / segmentCount) - 18);
+
+  for (let s = 0; s < segmentCount; s += 1) {
+    const ratio = segmentCount === 1 ? 0 : s / (segmentCount - 1);
+    const start = Math.floor(ratio * Math.max(0, clean.length - effectiveSegLen));
+    const slice = clean.slice(start, start + Math.min(segmentLen, effectiveSegLen)).trim();
+    if (slice) {
+      parts.push(`[مقطع ${s + 1}/${segmentCount}]\n${slice}`);
+    }
+  }
+
+  return parts.join('\n\n').slice(0, safeMax).trim();
+}
+
 /**
  * Merges extracted branches from multiple source chunks, cleaning titles and deduplicating
  * branches and lessons using Arabic- and Latin-aware normalization.

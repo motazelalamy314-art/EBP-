@@ -251,6 +251,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         preferHighReasoning?: unknown;
         preferOpenRouterFirst?: unknown;
         expectedQuestionCount?: unknown;
+        requestTimeoutMs?: unknown;
         mistralApiKey?: unknown;
       };
 
@@ -283,6 +284,13 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
           ? Math.floor(body.expectedQuestionCount)
           : undefined;
 
+      const requestTimeoutMs =
+        typeof body.requestTimeoutMs === 'number' &&
+        Number.isFinite(body.requestTimeoutMs) &&
+        body.requestTimeoutMs > 0
+          ? Math.min(50_000, Math.max(5_000, Math.floor(body.requestTimeoutMs)))
+          : undefined;
+
       const result = await callOpenRouterChat({
         apiKey: resolveApiKey(),
         geminiApiKey: resolveGeminiApiKey(),
@@ -299,6 +307,7 @@ function mountApiRoutes(targetApp: Express, options: CreateAppOptions = {}): voi
         preferHighReasoning,
         preferOpenRouterFirst,
         expectedQuestionCount,
+        requestTimeoutMs,
         appUrl: resolveRequestAppUrl(req),
       });
 

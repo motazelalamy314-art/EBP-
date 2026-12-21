@@ -188,3 +188,40 @@ test('buildGeminiGenerateUrl sends ALL Gemini keys (AQ. and AIza) to generativel
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=AIzaSyTestKey123'
   );
 });
+
+test('parseSafeJsonResponse maps HTTP 504 FUNCTION_INVOCATION_TIMEOUT and transient 502/503 to actionable Arabic messages', async () => {
+  await assert.rejects(
+    () =>
+      parseSafeJsonResponse(
+        {
+          ok: false,
+          status: 504,
+          statusText: 'Gateway Timeout',
+          text: async () =>
+            '<html><body>An error occurred with your deployment\n\nFUNCTION_INVOCATION_TIMEOUT\n\nfra1::xyz-123</body></html>',
+        },
+        'تعذر الاتصال بخادم OpenRouter'
+      ),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.ok(msg.includes('انتهت مهلة الخادم'));
+      assert.ok(msg.includes('504'));
+      assert.equal(msg.includes('FUNCTION_INVOCATION_TIMEOUT'), false);
+      return true;
+    }
+  );
+
+  await assert.rejects(
+    () =>
+      parseSafeJsonResponse(
+        {
+          ok: false,
+          status: 503,
+          statusText: 'Service Unavailable',
+          text: async () => '<html>Service Unavailable</html>',
+        },
+        'تعذر الاتصال بخادم OpenRouter'
+      ),
+    /غير متاحة مؤقتاً \(503\)/
+  );
+});

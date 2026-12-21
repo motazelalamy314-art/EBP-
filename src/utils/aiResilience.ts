@@ -90,6 +90,23 @@ export async function parseSafeJsonResponse<T extends Record<string, unknown>>(
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 180);
+    const upperRaw = `${trimmed} ${response.statusText}`.toUpperCase();
+
+    if (
+      response.status === 504 ||
+      upperRaw.includes('FUNCTION_INVOCATION_TIMEOUT') ||
+      upperRaw.includes('GATEWAY_TIMEOUT')
+    ) {
+      throw new Error(
+        'انتهت مهلة الخادم أثناء معالجة الطلب (504). جرّب المحاولة مرة أخرى؛ وإذا كان المصدر كبيراً سيُختصر تلقائياً إلى الفهرس والعناوين الأساسية.'
+      );
+    }
+
+    if (response.status === 502 || response.status === 503) {
+      throw new Error(
+        `الخدمة غير متاحة مؤقتاً (${response.status}). يرجى المحاولة مرة أخرى بعد لحظات.`
+      );
+    }
 
     if (response.status === 404) {
       throw new Error(

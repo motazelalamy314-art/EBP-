@@ -89,6 +89,7 @@ import {
   performOcrOnImages,
   scrapeExternalSourceUrl,
 } from '../utils/aiClient';
+import { mergeBranchExtractions } from '../utils/sourceAnalysis';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 
 interface SourcesHubPageProps {
@@ -178,6 +179,15 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [analysisSummary, setAnalysisSummary] = useState<string>('');
   const [analysisReport, setAnalysisReport] = useState<SourceAnalysisReport | null>(null);
+  const [analysisProgress, setAnalysisProgress] = useState<{
+    currentSource: number;
+    totalSources: number;
+    sourceTitle: string;
+    detail: string;
+    percent: number;
+  } | null>(null);
+  const [analysisWarning, setAnalysisWarning] = useState<string>('');
+  const [failedAnalysisSources, setFailedAnalysisSources] = useState<SourceItem[]>([]);
   const [egyptianStudyNotes, setEgyptianStudyNotes] = useState<{
     sourceTitle: string;
     content: string;
@@ -236,6 +246,25 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     [subjectSources]
   );
 
+  const formatCurriculumErrorMessage = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    const upper = raw.toUpperCase();
+    if (
+      upper.includes('FUNCTION_INVOCATION_TIMEOUT') ||
+      upper.includes('GATEWAY_TIMEOUT') ||
+      upper.includes('504') ||
+      upper.includes('TIMEOUT') ||
+      upper.includes('TIMED OUT') ||
+      upper.includes('انتهت مهلة')
+    ) {
+      return 'انتهت مهلة استجابة الخادم أثناء تحليل أحد المصادر (504). تم ضغط النصوص تلقائياً، ويمكنك إعادة المحاولة أو تجربة تحليل مصدر واحد في كل مرة.';
+    }
+    if (upper.includes('502') || upper.includes('503') || upper.includes('غير متاحة مؤقتاً')) {
+      return 'خدمة الذكاء الاصطناعي مشغولة مؤقتاً. انتظر ثوانٍ قليلة ثم اضغط إعادة المحاولة.';
+    }
+    return raw.trim() || 'حدث خطأ أثناء تحليل المصادر بالذكاء الاصطناعي. يرجى المحاولة مرة أخرى.';
+  };
+
   const runCurriculumAnalysis = async (sourcesToUse: SourceItem[]) => {
     if (sourcesToUse.length === 0) {
       setErrorMsg('يرجى إضافة وتفعيل مصدر واحد على الأقل لهذه المادة قبل التحليل.');
@@ -247,53 +276,186 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
     const targetSubjectDisplay = currentSubjectDisplay;
 
     setErrorMsg('');
+    setAnalysisWarning('');
+    setFailedAnalysisSources([]);
     setStatusMessage('');
     setAnalysisSummary('');
     setAnalysisReport(null);
     setIsAnalyzing(true);
-    try {
-      const combinedText = sourcesToUse
-        .map((s) => `=== ${s.title} (${SOURCE_TYPE_LABELS[s.type]}) ===\n${s.content}`)
-        .join('\n\n');
+    setAnalysisProgress({
+      currentSource: 1,
+      totalSources: sourcesToUse.length,
+      sourceTitle: sourcesToUse[0].title,
+      detail: 'تجهيز الفهرس والعناوين الأساسية...',
+      percent: 5,
+    });
 
-      const result = await extractCurriculumFromSources({
-        settings: state.settings,
-        subjectId: targetSubjectId,
-        subjectNameAr: targetSubjectDisplay,
-        languageSchoolMode,
-        sourcesText: combinedText,
+    try {
+      const branchBatches: Array<Array<{ title: string; lessons: string[] }>> = [];
+      const summaries: string[] = [];
+      const keyConceptsAll: string[] = [];
+      const recommendationsAll: string[] = [];
+      let totalChunksAnalyzed = 0;
+      const failedSources: SourceItem[] = [];
+      const partialWarnings: string[] = [];
+      let lastErrorMessage = '';
+
+      for (let idx = 0; idx < sourcesToUse.length; idx += 1) {
+        if (activeAnalysisIdRef.current !== runId) return;
+
+        const source = sourcesToUse[idx];
+        const sourceText = `=== ${source.title} (${SOURCE_TYPE_LABELS[source.type]}) ===\n${source.content}`;
+        const basePercent = Math.round((idx / sourcesToUse.length) * 100);
+        const stepSpan = Math.round(100 / sourcesToUse.length);
+
+        setAnalysisProgress({
+          currentSource: idx + 1,
+          totalSources: sourcesToUse.length,
+          sourceTitle: source.title,
+          detail: `تحليل المصدر ${idx + 1} من ${sourcesToUse.length}...`,
+          percent: Math.min(95, Math.max(8, basePercent + 5)),
+        });
+
+        let sourceResult:
+          | Awaited<ReturnType<typeof extractCurriculumFromSources>>
+          | null = null;
+
+        try {
+          sourceResult = await extractCurriculumFromSources({
+            settings: state.settings,
+            subjectId: targetSubjectId,
+            subjectNameAr: targetSubjectDisplay,
+            languageSchoolMode,
+            sourcesText: sourceText,
+            compactDigestMaxChars: 7000,
+            maxChunks: 2,
+            onProgress: ({ currentChunk, totalChunks, label }) => {
+              if (activeAnalysisIdRef.current !== runId) return;
+              const innerRatio = totalChunks > 0 ? (currentChunk - 0.5) / totalChunks : 0.5;
+              setAnalysisProgress({
+                currentSource: idx + 1,
+                totalSources: sourcesToUse.length,
+                sourceTitle: source.title,
+                detail: label,
+                percent: Math.min(95, Math.round(basePercent + stepSpan * innerRatio)),
+              });
+            },
+          });
+        } catch (firstErr) {
+          const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr || '');
+          const isRetryableTimeout =
+            /504|502|503|timeout|timed out|FUNCTION_INVOCATION_TIMEOUT|انتهت مهلة|غير متاحة مؤقتاً/i.test(
+              firstMsg
+            );
+
+          if (isRetryableTimeout && activeAnalysisIdRef.current === runId) {
+            setAnalysisProgress({
+              currentSource: idx + 1,
+              totalSources: sourcesToUse.length,
+              sourceTitle: source.title,
+              detail: 'إعادة المحاولة السريعة بملخص فهرس مكثّف...',
+              percent: Math.min(95, Math.round(basePercent + stepSpan * 0.55)),
+            });
+            try {
+              sourceResult = await extractCurriculumFromSources({
+                settings: state.settings,
+                subjectId: targetSubjectId,
+                subjectNameAr: targetSubjectDisplay,
+                languageSchoolMode,
+                sourcesText: sourceText,
+                compactDigestMaxChars: 4200,
+                maxChunks: 1,
+              });
+            } catch (retryErr) {
+              lastErrorMessage = formatCurriculumErrorMessage(retryErr);
+              failedSources.push(source);
+            }
+          } else {
+            lastErrorMessage = formatCurriculumErrorMessage(firstErr);
+            failedSources.push(source);
+          }
+        }
+
+        if (activeAnalysisIdRef.current !== runId) return;
+
+        if (sourceResult) {
+          if (sourceResult.branches.length > 0) {
+            branchBatches.push(sourceResult.branches);
+          }
+          if (sourceResult.analysisSummary) {
+            summaries.push(sourceResult.analysisSummary);
+          }
+          if (sourceResult.analysisReport) {
+            keyConceptsAll.push(...(sourceResult.analysisReport.keyConcepts || []));
+            recommendationsAll.push(...(sourceResult.analysisReport.studyRecommendations || []));
+            totalChunksAnalyzed += sourceResult.analysisReport.chunksAnalyzed || 1;
+          } else {
+            totalChunksAnalyzed += 1;
+          }
+          if (sourceResult.partialWarning) {
+            partialWarnings.push(`${source.title}: ${sourceResult.partialWarning}`);
+          }
+        }
+      }
+
+      if (activeAnalysisIdRef.current !== runId) return;
+
+      const mergedBranches = mergeBranchExtractions(branchBatches);
+      setFailedAnalysisSources(failedSources);
+
+      if (mergedBranches.length === 0) {
+        if (failedSources.length > 0) {
+          setErrorMsg(
+            lastErrorMessage ||
+              'تعذر تحليل المصادر بسبب انتهاء المهلة أو ضغط الخدمة. اضغط إعادة المحاولة.'
+          );
+        } else {
+          setErrorMsg('لم يتم العثور على فروع أو دروس واضحة داخل المصادر النشطة.');
+        }
+        return;
+      }
+
+      onUpdateSubjectCurriculum(targetSubjectId, mergedBranches);
+      const totalLessons = mergedBranches.reduce((sum, b) => sum + b.lessons.length, 0);
+      const dedupe = (list: string[], max: number) =>
+        Array.from(new Set(list.map((x) => x.trim()).filter(Boolean))).slice(0, max);
+      const combinedOverview = dedupe(summaries, 4).join(' ');
+      const succeededCount = sourcesToUse.length - failedSources.length;
+
+      setStatusMessage(
+        `تم تحليل ${succeededCount} من ${sourcesToUse.length} مصدر بنجاح: استخراج ${mergedBranches.length} فروع و ${totalLessons} درس لمادة ${targetSubjectDisplay}.`
+      );
+      if (combinedOverview) {
+        setAnalysisSummary(combinedOverview);
+      }
+      setAnalysisReport({
+        overview: combinedOverview,
+        coverageAssessment: `تم فحص ${succeededCount} من ${sourcesToUse.length} مصادر واستخراج ${mergedBranches.length} فروع و ${totalLessons} درس.`,
+        keyConcepts: dedupe(keyConceptsAll, 10),
+        studyRecommendations: dedupe(recommendationsAll, 4),
+        branchesCount: mergedBranches.length,
+        lessonsCount: totalLessons,
+        chunksAnalyzed: totalChunksAnalyzed,
       });
 
-      if (activeAnalysisIdRef.current !== runId) {
-        return;
-      }
-
-      if (result.branches.length === 0) {
-        setErrorMsg('لم يتم العثور على فروع أو دروس واضحة داخل المصادر النشطة.');
-        return;
-      }
-
-      onUpdateSubjectCurriculum(targetSubjectId, result.branches);
-      const totalLessons = result.branches.reduce((sum, b) => sum + b.lessons.length, 0);
-      setStatusMessage(
-        `تم التحليل العميق للمصادر بنجاح: استخراج ${result.branches.length} فروع و ${totalLessons} درس لمادة ${targetSubjectDisplay}.`
-      );
-      if (result.analysisSummary) {
-        setAnalysisSummary(result.analysisSummary);
-      }
-      if (result.analysisReport) {
-        setAnalysisReport(result.analysisReport);
+      if (failedSources.length > 0) {
+        const names = failedSources.map((s) => `«${s.title}»`).join('، ');
+        setAnalysisWarning(
+          `تعذر استكمال تحليل المصدر: ${names}. يمكنك الضغط على إعادة محاولة المصادر المتبقية.`
+        );
+      } else if (partialWarnings.length > 0) {
+        setAnalysisWarning(partialWarnings.join(' · '));
       }
     } catch (err) {
       if (activeAnalysisIdRef.current !== runId) {
         return;
       }
-      setErrorMsg(
-        err instanceof Error ? err.message : 'حدث خطأ أثناء تحليل المصادر بالذكاء الاصطناعي.'
-      );
+      setFailedAnalysisSources(sourcesToUse);
+      setErrorMsg(formatCurriculumErrorMessage(err));
     } finally {
       if (activeAnalysisIdRef.current === runId) {
         setIsAnalyzing(false);
+        setAnalysisProgress(null);
       }
     }
   };
@@ -1136,10 +1298,21 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
       {errorMsg && (
         <div
           role="alert"
-          className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs sm:text-sm text-red-600 dark:text-red-400 flex items-center gap-2.5"
+          className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs sm:text-sm text-red-600 dark:text-red-400 flex flex-wrap items-center justify-between gap-2.5"
         >
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{errorMsg}</span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          {failedAnalysisSources.length > 0 && !isAnalyzing && (
+            <button
+              type="button"
+              onClick={() => runCurriculumAnalysis(failedAnalysisSources)}
+              className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-500 transition-colors whitespace-nowrap"
+            >
+              إعادة المحاولة
+            </button>
+          )}
         </div>
       )}
 
@@ -1999,10 +2172,54 @@ export const SourcesHubPage: React.FC<SourcesHubPageProps> = ({
               </p>
             )}
 
+            {isAnalyzing && analysisProgress && (
+              <div
+                data-testid="curriculum-analysis-progress"
+                className="p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                  <span className="truncate">
+                    المصدر {analysisProgress.currentSource} من {analysisProgress.totalSources}:{' '}
+                    {analysisProgress.sourceTitle}
+                  </span>
+                  <span className="font-mono tabular-nums shrink-0">
+                    {analysisProgress.percent}%
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-indigo-500/20 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-indigo-500 transition-all duration-300"
+                    style={{ width: `${analysisProgress.percent}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  {analysisProgress.detail}
+                </p>
+              </div>
+            )}
+
             {statusMessage && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{statusMessage}</span>
+              </div>
+            )}
+
+            {analysisWarning && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{analysisWarning}</span>
+                </div>
+                {failedAnalysisSources.length > 0 && !isAnalyzing && (
+                  <button
+                    type="button"
+                    onClick={() => runCurriculumAnalysis(failedAnalysisSources)}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-500 transition-colors whitespace-nowrap"
+                  >
+                    إعادة تحليل المتبقي
+                  </button>
+                )}
               </div>
             )}
 
