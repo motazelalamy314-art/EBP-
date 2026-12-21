@@ -2174,6 +2174,15 @@ test('shouldRespondInEnglish keeps non-humanities detailed prompts in clear Arab
   assert.match(mathDetailedPrompt, /6 إلى 9 كلمات/);
   assert.match(mathDetailedPrompt, /التكرار المقصود/);
   assert.ok(mathDetailedPrompt.includes('exterior angle bisector'));
+  assert.ok(mathDetailedPrompt.includes('troposphere'));
+  assert.ok(mathDetailedPrompt.includes('mesosphere'));
+  assert.ok(mathDetailedPrompt.includes('carbon dioxide'));
+  assert.ok(mathDetailedPrompt.includes('data analysis'));
+  assert.ok(mathDetailedPrompt.includes('تقل'));
+  assert.ok(mathDetailedPrompt.includes('تفرش'));
+  assert.ok(mathDetailedPrompt.includes('تكش'));
+  assert.ok(mathDetailedPrompt.includes('تنخفض'));
+  assert.ok(mathDetailedPrompt.includes('تمدد'));
   assert.ok(mathDetailedPrompt.includes('opposite side'));
   assert.ok(mathDetailedPrompt.includes('adjacent sides'));
   assert.ok(mathDetailedPrompt.includes('base'));
@@ -2186,13 +2195,29 @@ test('shouldRespondInEnglish keeps non-humanities detailed prompts in clear Arab
   assert.ok(mathDetailedPrompt.includes('ممنوع تحويل الشرح كله للغة الإنجليزية'));
   assert.ok(mathDetailedPrompt.includes('Omar'));
 
+  // Programming / Data detailed prompt keeps technical terms in English with everyday Arabic phrasing
+  const progDetailedPrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'البرمجة والذكاء الاصطناعي',
+    subjectId: 'programming',
+    lessonTitle: 'Data Analysis',
+    activeSources: [],
+  });
+  assert.ok(progDetailedPrompt.includes('data analysis'));
+  assert.ok(progDetailedPrompt.includes('تقل'));
+  assert.ok(progDetailedPrompt.includes('تفرش'));
+  assert.ok(progDetailedPrompt.includes('تكش'));
+  assert.ok(progDetailedPrompt.includes('## كلمة السر'));
+  assert.ok(progDetailedPrompt.includes('## فك الشفرة'));
+
   // English personalization rule helper still handles guest vs signed-in cleanly
   assert.equal(buildStudentNamePersonalizationRule('', false, true), '');
   const engPersonal = buildStudentNamePersonalizationRule('Omar Khaled', false, true);
   assert.ok(engPersonal.includes('Omar'));
   assert.equal(/[\u0600-\u06FF]/.test(engPersonal), false);
 
-  // Strict Arabic-only detailed prompt enforces rhythmic 5-10 word Arabic hook with ZERO Latin letters
+  // Strict Arabic-only detailed prompt enforces rhythmic 5-10 word everyday Arabic hook with ZERO Latin letters
   const strictHistoryDetailed = buildModeSystemPrompt({
     modeId: 'detailed',
     basePersona: DEFAULT_SYSTEM_INSTRUCTION,
@@ -2204,6 +2229,9 @@ test('shouldRespondInEnglish keeps non-humanities detailed prompts in clear Arab
   assert.ok(strictHistoryDetailed.includes('## كلمة السر'));
   assert.ok(strictHistoryDetailed.includes('## فك الشفرة'));
   assert.ok(strictHistoryDetailed.includes('## مقدمة'));
+  assert.ok(strictHistoryDetailed.includes('تقل'));
+  assert.ok(strictHistoryDetailed.includes('تفرش'));
+  assert.ok(strictHistoryDetailed.includes('تكش'));
   assert.match(strictHistoryDetailed, /6 إلى 9 كلمات/);
   assert.match(strictHistoryDetailed, /التكرار المقصود/);
   assert.ok(strictHistoryDetailed.includes('وقار'));
