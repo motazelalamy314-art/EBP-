@@ -21,7 +21,11 @@ export interface CachedSourceVerification {
   rejectedPages?: number[];
 }
 
-export type BookPageNoiseKind = 'ok' | 'cover_or_toc' | 'illegible';
+export type BookPageNoiseKind =
+  | 'ok'
+  | 'cover_or_toc'
+  | 'illegible'
+  | 'non_lesson_exercise';
 
 const COVER_OR_TOC_LINE_RE =
   /(?:^|\s)(?:الفهرس|فهرس\s+الكتاب|قائمة\s+المحتويات|المحتويات|table\s+of\s+contents|contents|index|كتاب\s+الطالب|كتاب\s+الوزارة|دليل\s+المعلم|الطبعة|جميع\s+الحقوق\s+محفوظة|وزارة\s+التربية\s+والتعليم|قطاع\s+الكتب|الغلاف)(?:\s|$)/i;
@@ -29,9 +33,16 @@ const COVER_OR_TOC_LINE_RE =
 const UNIT_DIVIDER_RE =
   /^(?:الوحدة|الفصل|الباب|الجزء|القسم|unit|chapter|module|part)\s*(?:الأولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|الأول|الثاني|الثالث|الرابع|الخامس|السادس|\d+|[ivx]+)(?=\s|$|\||:|—|-|–|،|,|\.)/i;
 
+const AZHAR_ONLY_EXERCISE_RE =
+  /(?:خاص(?:ة)?\s+بطلاب\s+الأزهر|أسئلة\s+خاصة\s+بالأزهر|خاص(?:ة)?\s+بالأزهر|تدريبات\s+الأزهر|اختبار\s+الأزهر|امتحان\s+الأزهر)/i;
+
+const EXERCISE_MARKER_RE =
+  /(?:اختر|علل|س\s*\d+|السؤال|أجب|تدريبات|أسئلة|بم\s+تفسر|ماذا\s+يحدث|دلل|صح\s+أم\s+خطأ)/i;
+
 /**
  * Classifies an individual source page body as usable lesson content ('ok'),
- * a cover/TOC/unit-divider page ('cover_or_toc'), or fragmented/illegible OCR ('illegible').
+ * a cover/TOC/unit-divider page ('cover_or_toc'), an Azhar-only exercise page
+ * ('non_lesson_exercise'), or fragmented/illegible/corrupted OCR ('illegible').
  */
 export function classifyBookPageNoise(rawBody: string): BookPageNoiseKind {
   const cleaned = (rawBody || '')
@@ -41,6 +52,16 @@ export function classifyBookPageNoise(rawBody: string): BookPageNoiseKind {
     .trim();
 
   if (!cleaned) return 'illegible';
+
+  // Corrupted OCR replacement characters (U+FFFD)
+  if ((cleaned.match(/\uFFFD/g) || []).length >= 2) {
+    return 'illegible';
+  }
+
+  // Azhar-only exercise/exam pages that don't represent general lesson explanations
+  if (AZHAR_ONLY_EXERCISE_RE.test(cleaned) && EXERCISE_MARKER_RE.test(cleaned)) {
+    return 'non_lesson_exercise';
+  }
 
   const letters = (cleaned.match(/[\u0600-\u06FFa-zA-Z]/g) || []).length;
   const wordCount = (cleaned.match(/[\u0600-\u06FFa-zA-Z]{2,}/g) || []).length;
@@ -423,6 +444,7 @@ export async function verifySourcesForLessonClient(params: {
   branchTitle?: string;
   lessonTitle: string;
   specificPart?: string;
+  siblingLessons?: string[];
   sources: SourceItem[];
   fetchFn?: typeof fetch;
   timeoutMs?: number;
@@ -486,6 +508,9 @@ export async function verifySourcesForLessonClient(params: {
           branchTitle: params.branchTitle || '',
           lessonTitle: cleanLesson,
           specificPart: params.specificPart || '',
+          ...(Array.isArray(params.siblingLessons) && params.siblingLessons.length > 0
+            ? { siblingLessons: params.siblingLessons.slice(0, 20) }
+            : {}),
           sources: uncachedSources.map(({ src }) => {
             const pageImages = selectCandidatePageImagesForVerification(src, 4);
             return {

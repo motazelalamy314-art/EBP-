@@ -2238,6 +2238,47 @@ test('shouldRespondInEnglish keeps non-humanities detailed prompts in clear Arab
   assert.equal(/[A-Za-z]/.test(strictHistoryDetailed), false);
 });
 
+test('Arabic examples preserve normal spacing with diacritics and علل/ماذا يحدث إذا prompts enforce verbatim example matching with zero Latin', async () => {
+  const { ARABIC_GRAMMAR_ACCURACY_RULE } = await import('./aiClient.ts');
+  const { ARABIC_NAHW_ACCURACY_SYSTEM_RULE } = await import('../../server/openrouter.ts');
+  const { preserveArabicExampleSpacing, cleanLeakedInlineSourceTags, cleanLeakedPromptInstructions } =
+    await import('./visualMarkers.ts');
+
+  const rawExample =
+    'علل رفع كلمة «الطالبُ» في المثال «الممنوح الطالبُ جائزةً» و«أمميّز الكتابُ محتواه».';
+  const afterSanitizers = sanitizeStrictArabicOutput(
+    preserveArabicExampleSpacing(
+      cleanLeakedPromptInstructions(cleanLeakedInlineSourceTags(rawExample))
+    )
+  );
+  assert.ok(afterSanitizers.includes('«الممنوح الطالبُ جائزةً»'));
+  assert.ok(afterSanitizers.includes('«أمميّز الكتابُ محتواه»'));
+  assert.equal(afterSanitizers.includes('الممنوحالطالبُجائزةً'), false);
+
+  const arabicDetailedPrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'اللغة العربية',
+    subjectId: 'arabic',
+    lessonTitle: 'إعمال اسم المفعول',
+    activeSources: [],
+  });
+  assert.ok(arabicDetailedPrompt.includes('الممنوح الطالبُ جائزةً'));
+  assert.ok(arabicDetailedPrompt.includes('أمميّز الكتابُ محتواه'));
+  assert.ok(arabicDetailedPrompt.includes('أثره'));
+  assert.equal(/[A-Za-z]/.test(arabicDetailedPrompt), false);
+
+  assert.ok(ARABIC_GRAMMAR_ACCURACY_RULE.includes('الممنوح الطالبُ جائزةً'));
+  assert.ok(ARABIC_GRAMMAR_ACCURACY_RULE.includes('أمميّز الكتابُ محتواه'));
+  assert.ok(ARABIC_GRAMMAR_ACCURACY_RULE.includes('أثره'));
+  assert.equal(/[A-Za-z]/.test(ARABIC_GRAMMAR_ACCURACY_RULE), false);
+
+  assert.ok(ARABIC_NAHW_ACCURACY_SYSTEM_RULE.includes('الممنوح الطالبُ جائزةً'));
+  assert.ok(ARABIC_NAHW_ACCURACY_SYSTEM_RULE.includes('أمميّز الكتابُ محتواه'));
+  assert.ok(ARABIC_NAHW_ACCURACY_SYSTEM_RULE.includes('أثره'));
+  assert.equal(/[A-Za-z]/.test(ARABIC_NAHW_ACCURACY_SYSTEM_RULE), false);
+});
+
 test('Math lesson with Arabic OCR wrappers stays Arabic-led with English technical terms while supporting optional English helper modes', async () => {
   const {
     shouldRespondInEnglish,
@@ -2342,14 +2383,86 @@ test('Math lesson with Arabic OCR wrappers stays Arabic-led with English technic
   assert.ok(engPart2.includes('Part 2 (Seamless Automatic Continuation)'));
 });
 
+test('strictLessonScopeBlock hard-locks Secret Keyword and decoding sections and verifyOutputMatchesLesson detects sibling lesson drift', async () => {
+  const {
+    verifyOutputMatchesLesson,
+    buildLessonDriftCorrectionPrompt,
+  } = await import('./studyLogic.ts');
 
+  const philoPrompt = buildModeSystemPrompt({
+    modeId: 'detailed',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'الفلسفة والمنطق',
+    subjectId: 'philosophy',
+    isStrictArabicFlag: true,
+    branchTitle: 'الفلسفة',
+    lessonTitle: 'مهارات التفكير الفلسفي',
+    activeSources: [],
+  });
+  assert.ok(philoPrompt.includes('مهارات التفكير الفلسفي'));
+  assert.ok(philoPrompt.includes('كلمة السر'));
+  assert.ok(philoPrompt.includes('فك الشفرة'));
+  // Zero Latin characters in strict Arabic scope block
+  const scopeMatch = philoPrompt.match(/### نطاق الدرس الصارم[\s\S]*?(?=\n\nوضع الشرح)/);
+  assert.ok(scopeMatch);
+  assert.equal(/[A-Za-z]/.test(scopeMatch[0]), false);
 
+  const siblings = ['تعريف التفكير وأهميته', 'أساليب التفكير'];
 
+  // Rejects output drifted into "أساليب التفكير"
+  const driftedOutput = [
+    '## كلمة السر',
+    'أساليب التفكير أربعة: خرافي وديني وفلسفي وعلمي!',
+    '',
+    '## فك الشفرة',
+    'دي أساليب التفكير الأساسية اللي بنفرق بيها بين كل أسلوب والتاني.',
+    '',
+    '## الأسلوب الخرافي',
+    'الأسلوب الخرافي بيعتمد على أسباب ساذجة، وأساليب التفكير بتتطور.',
+  ].join('\n');
 
+  const driftedCheck = verifyOutputMatchesLesson({
+    content: driftedOutput,
+    lessonTitle: 'مهارات التفكير الفلسفي',
+    branchTitle: 'الفلسفة',
+    subjectNameAr: 'الفلسفة والمنطق',
+    siblingLessonTitles: siblings,
+  });
+  assert.equal(driftedCheck.matches, false);
+  assert.equal(driftedCheck.conflictingLesson, 'أساليب التفكير');
 
+  // Accepts on-topic output even with a brief prerequisite mention of a sibling lesson
+  const onTopicOutput = [
+    '## كلمة السر',
+    'شك ونقد، حوار وتسامح، تحليل وتركيب وتعميم!',
+    '',
+    '## فك الشفرة',
+    'كلمة السر بتلخص مهارات التفكير الفلسفي الأساسية اللي بيمارسها الفيلسوف.',
+    '',
+    '## أولاً: مهارة الشك الفلسفي',
+    'على عكس أساليب التفكير البدائية، مهارات التفكير الفلسفي تبدأ بالشك المنهجي والنقد.',
+    '',
+    '## ثانياً: مهارة النقد والحوار والتسامح الفكري',
+    'تساعد مهارات التفكير الفلسفي على التحليل والتركيب والتعميم والتجريد.',
+  ].join('\n');
 
+  const onTopicCheck = verifyOutputMatchesLesson({
+    content: onTopicOutput,
+    lessonTitle: 'مهارات التفكير الفلسفي',
+    branchTitle: 'الفلسفة',
+    subjectNameAr: 'الفلسفة والمنطق',
+    siblingLessonTitles: siblings,
+  });
+  assert.equal(onTopicCheck.matches, true);
 
-
-
-
-
+  const retryPrompt = buildLessonDriftCorrectionPrompt({
+    lessonTitle: 'مهارات التفكير الفلسفي',
+    branchTitle: 'الفلسفة',
+    subjectNameAr: 'الفلسفة والمنطق',
+    conflictingLesson: 'أساليب التفكير',
+    strictArabic: true,
+  });
+  assert.ok(retryPrompt.includes('مهارات التفكير الفلسفي'));
+  assert.ok(retryPrompt.includes('أساليب التفكير'));
+  assert.equal(/[A-Za-z]/.test(retryPrompt), false);
+});

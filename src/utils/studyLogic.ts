@@ -1646,7 +1646,7 @@ export function buildModeSystemPrompt(params: {
   1) **الشرح الفيزيائي / العلمي والمنهجي العميق:** كيف تحدث الظاهرة أو الفكرة أو الحدث ولماذا (الآلية الكاملة والأسباب والنتائج خطوة بخطوة، وليس مجرد تعريف سطري).
   2) **العوامل المؤثرة والعلاقات الطردية والعكسية والسببية:** شرح كل عامل وكل شرط وتأثيره بالتفصيل مع القواعد والضوابط المنهجية الدقيقة.
   3) **مقارنات وجداول منظمة:** جدول منظم يقارن بدقة بين المفاهيم والعناصر والأنواع المتقابلة في الدرس.
-  4) **أمثلة تطبيقية وربط بالواقع + أسئلة «علل / ماذا يحدث إذا»:** شرح التعليلات المهمة في كتاب الوزارة وكيفية التفكير فيها وحلها في الامتحان.
+  4) **أمثلة تطبيقية وربط بالواقع + أسئلة «علل / ماذا يحدث إذا»:** شرح التعليلات المهمة في كتاب الوزارة وكيفية التفكير فيها وحلها في الامتحان. اكتب كل جملة مثال عربية (خاصةً مع التشكيل) داخل علامات التنصيص أو الأقواس بمسافة طبيعية واضحة وعلامات ترقيم سليمة (مثل: «الممنوح الطالبُ جائزةً» و«أمميّز الكتابُ محتواه» — ممنوع إلصاق الكلمات ببعضها مثل «الممنوحالطالبُجائزةً» أو إحاطتها بعلامات المعادلات أو الدولار)، وتأكد حرفياً قبل كل سؤال «علل» أو «ماذا يحدث إذا» أن كل كلمة مستهدفة في السؤال (مثل السؤال عن سبب كونها مرفوعة أو منصوبة) موجودة فعلياً بنصّها داخل جملة المثال المرفقة بها — ممنوع تماماً السؤال عن كلمة غير موجودة في المثال (مثل السؤال عن «أثره» إذا لم ترد في المثال).
   5) **رسم توضيحي تخطيطي بسيط بالأسهم النصية أو بطاقات المخطط:** يوضح العلاقة والترابط بين عناصر الدرس بوضوح كامل باللغة العربية فقط بدون أي حروف أجنبية.
 ${exceptionsRuleMarkdown}`,
 
@@ -1714,7 +1714,7 @@ ${exceptionsRuleMarkdown}`
   1) **الشرح الفيزيائي / العلمي العميق:** كيف تحدث الظاهرة ولماذا (الآلية العلمية خطوة بخطوة، وليس مجرد تعريف سطري).
   2) **العوامل المؤثرة والعلاقات الطردية والعكسية:** شرح كل عامل بالتفصيل مع القوانين والوحدات بصيغة LaTeX ($ ... $) السليمة.
   3) **مقارنات وجداول منظمة:** جدول Markdown يقارن بين المفاهيم المتقابلة في الدرس (مثل: الضغط المرتفع vs الضغط المنخفض، أو أنواع الرطوبة والرياح).
-  4) **أمثلة تطبيقية وربط بالواقع + أسئلة "علل / ماذا يحدث إذا":** شرح التعلّيلات المهمة في كتاب الوزارة وكيفية التفكير فيها في الامتحان.
+  4) **أمثلة تطبيقية وربط بالواقع + أسئلة "علل / ماذا يحدث إذا":** شرح التعلّيلات المهمة في كتاب الوزارة وكيفية التفكير فيها في الامتحان. عند كتابة أي مثال عربي (خاصةً مع التشكيل) داخل علامات تنصيص أو أقواس، حافظ على مسافة طبيعية واضحة واحدة بين كل كلمة والتي تليها وعلامات ترقيم سليمة (ممنوع إلصاق الكلمات أو إحاطة الجملة العربية بعلامات \`$\`)، وتأكد حرفياً أن كل كلمة مستهدفة في سؤال «علل» أو «ماذا يحدث إذا» موجودة فعلياً بنصّها داخل جملة المثال المرفقة بها (ممنوع السؤال عن كلمة مفقودة غير مذكورة في المثال).
   5) **رسم توضيحي ASCII / Mermaid بسيط:** يوضح العلاقة بين عناصر الدرس، وفي **أمثلة الهندسة والرياضيات والفيزياء المكانية** (مثل المثلثات، منصف الزاوية، التوازي، الدائرة، المتجهات، الدوائر الكهربائية) يجب رسم **شكل هندسي/علمي دقيق وعالي التباين بصيغة \`\`\`svg** يطابق تماماً رؤوس الشكل وأطوال الأضلاع والزوايا من المثال المشروح (باستخدام خلفية \`#0b1528\` وخطوط واضحة بألوان \`#38bdf8\` و\`#34d399\` و\`#fbbf24\` و\`#a78bfa\` ونصوص بيضاء \`#f8fafc\`) **بدلاً من صناديق مخطط انسيابي رأسية داكنة**؛ أما عند استخدام كتلة \`\`\`mermaid للخطوات المتسلسلة فقط فاكتب جميع العناوين بالإنجليزية/اللاتينية فقط داخل علامات تنصيص مزدوجة وبعقدتين متصلتين على الأقل مثل \`NodeA["Concept A"] --> NodeB["Concept B"]\`.
 ${exceptionsRuleMarkdown}`,
 
@@ -1771,10 +1771,10 @@ ${exceptionsRuleMarkdown}`,
   const strictLessonScopeBlock =
     cleanLessonTarget && !isLessonLockedForMode(modeId)
       ? strictArabic
-        ? `\n\n### نطاق الدرس الصارم (التزام إلزامي):\n- اشرح حصرياً درس «${cleanLessonTarget}»${cleanBranchTarget ? ` ضمن فرع «${cleanBranchTarget}»` : ''}${cleanSpecificPart ? ` وبالتحديد جزء «${cleanSpecificPart}»` : ''}.\n- ممنوع منعاً باتاً التطرق لأي دروس أخرى أو موضوعات جانبية غير مطلوبة حتى لو ظهرت في ملفات مراجعة عامة أو كانت ضمن نفس المادة.`
+        ? `\n\n### نطاق الدرس الصارم (التزام إلزامي):\n- اشرح حصرياً درس «${cleanLessonTarget}»${cleanBranchTarget ? ` ضمن فرع «${cleanBranchTarget}»` : ''}${cleanSpecificPart ? ` وبالتحديد جزء «${cleanSpecificPart}»` : ''} في مادة «${subjectNameAr}».\n- كل قسم في الإجابة — بما في ذلك قسم «كلمة السر» وقسم «فك الشفرة» وكل العناوين والأمثلة والأسئلة — يجب أن يدور حصرياً حول درس «${cleanLessonTarget}» فقط دون أي انحراف.\n- ممنوع منعاً باتاً التطرق لأي دروس مجاورة أو موضوعات جانبية غير مطلوبة أو الخلط بين هذا الدرس ودروس أخرى في نفس الوحدة (مثلاً عند شرح «مهارات التفكير الفلسفي» ممنوع تحويل الشرح أو «كلمة السر» إلى «أساليب التفكير» أو «تعريف التفكير وأهميته»)، حتى لو ظهرت في ملفات مراجعة عامة أو كانت ضمن نفس المادة.`
         : englishLessonMode
-          ? `\n\n### Strict Lesson Scope (Mandatory):\n- Teach **ONLY** the selected lesson: "${cleanLessonTarget}"${cleanBranchTarget ? ` under "${cleanBranchTarget}"` : ''}${cleanSpecificPart ? ` focusing specifically on "${cleanSpecificPart}"` : ''}.\n- NEVER add sections, formulas, examples, or summaries from unrelated lessons even if they appear in broad review files (e.g., for Angle Bisectors, never include Complex/Imaginary Numbers, Quadratic Discriminants, or Trigonometry conversions).`
-          : `\n\n### نطاق الدرس الصارم (Strict Lesson Scope — التزام إلزامي):\n- اشرح **فقط وحصرياً** الدرس المحدد: «${cleanLessonTarget}»${cleanBranchTarget ? ` ضمن الوحدة/الفرع «${cleanBranchTarget}»` : ''}${cleanSpecificPart ? ` والجزء المحدد «${cleanSpecificPart}»` : ''}.\n- ممنوع منعاً باتاً إنشاء أي أقسام أو قوانين أو أمثلة أو ملخصات عن دروس أخرى غير مطلوبة حتى لو وردت في ملفات مراجعة شاملة أو ضمن نفس المنهج (مثلاً إذا كان الدرس عن Angle Bisectors، ممنوع تماماً ذكر Complex / Imaginary Numbers أو Quadratic Equations / Discriminants أو Trigonometry conversions).`
+          ? `\n\n### Strict Lesson Scope (Mandatory):\n- Teach **ONLY** the selected lesson: "${cleanLessonTarget}"${cleanBranchTarget ? ` under "${cleanBranchTarget}"` : ''}${cleanSpecificPart ? ` focusing specifically on "${cleanSpecificPart}"` : ''}.\n- Every section — including "Secret Keyword", all headings, intro, worked examples, and questions — must be exclusively about "${cleanLessonTarget}".\n- NEVER add sections, formulas, examples, or summaries from sibling or unrelated lessons even if they appear in broad review files (e.g., for Angle Bisectors, never include Complex/Imaginary Numbers, Quadratic Discriminants, or Trigonometry conversions).`
+          : `\n\n### نطاق الدرس الصارم (Strict Lesson Scope — التزام إلزامي):\n- اشرح **فقط وحصرياً** الدرس المحدد: «${cleanLessonTarget}»${cleanBranchTarget ? ` ضمن الوحدة/الفرع «${cleanBranchTarget}»` : ''}${cleanSpecificPart ? ` والجزء المحدد «${cleanSpecificPart}»` : ''} في مادة «${subjectNameAr}».\n- كل قسم — بما في ذلك «كلمة السر» و«فك الشفرة» وكل العناوين والأمثلة والأسئلة — لازم يغطي درس «${cleanLessonTarget}» حصرياً بدون أي انحراف لدروس مجاورة.\n- ممنوع منعاً باتاً إنشاء أي أقسام أو قوانين أو أمثلة أو ملخصات عن دروس أخرى غير مطلوبة حتى لو وردت في ملفات مراجعة شاملة أو ضمن نفس المنهج (مثلاً إذا كان الدرس عن Angle Bisectors، ممنوع تماماً ذكر Complex / Imaginary Numbers أو Quadratic Equations / Discriminants أو Trigonometry conversions).`
       : '';
 
   const finalStrictReminder = strictArabic
@@ -1786,6 +1786,317 @@ ${englishLessonMode ? `Subject: ${subjectNameAr}` : `المادة الحالية
 
 ${modeRules[modeId]}${sourcesContext}${finalStrictReminder}`;
 }
+
+const LESSON_MATCH_STOP_WORDS = new Set([
+  'من',
+  'في',
+  'على',
+  'علي',
+  'إلى',
+  'الي',
+  'عن',
+  'مع',
+  'او',
+  'أو',
+  'ثم',
+  'هذا',
+  'هذه',
+  'ذلك',
+  'تلك',
+  'هو',
+  'هي',
+  'درس',
+  'شرح',
+  'مراجعه',
+  'مقدمه',
+  'وحده',
+  'فصل',
+  'باب',
+  'جزء',
+  'قسم',
+  'عام',
+  'ماده',
+  'الاول',
+  'الاولى',
+  'الثاني',
+  'الثانيه',
+  'الثالث',
+  'الثالثه',
+  'تعريف',
+  'مفهوم',
+  'معني',
+  'اهميه',
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'into',
+  'lesson',
+  'unit',
+  'chapter',
+  'part',
+  'of',
+  'in',
+  'on',
+  'to',
+  'a',
+  'an',
+  'introduction',
+  'review',
+]);
+
+function normalizeLessonMatchText(raw: string): string {
+  return (raw || '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .toLowerCase()
+    .replace(/[^\u0621-\u064Aa-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stemArabicLessonToken(token: string): string {
+  const t = token.trim();
+  if (/^ال[\u0621-\u064A]{2,}$/.test(t)) {
+    return t.slice(2);
+  }
+  return t;
+}
+
+function extractLessonMatchTokens(raw: string): string[] {
+  const norm = normalizeLessonMatchText(raw);
+  if (!norm) return [];
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const part of norm.split(' ')) {
+    if (!part || part.length < 2) continue;
+    const stemmed = stemArabicLessonToken(part);
+    if (
+      LESSON_MATCH_STOP_WORDS.has(part) ||
+      LESSON_MATCH_STOP_WORDS.has(stemmed)
+    ) {
+      continue;
+    }
+    if (!seen.has(stemmed)) {
+      seen.add(stemmed);
+      tokens.push(stemmed);
+    }
+  }
+  return tokens;
+}
+
+function countTokenHitsInNormalizedText(normText: string, token: string): number {
+  if (!normText || !token) return 0;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const isArabic = /[\u0621-\u064A]/.test(token);
+  const pattern = isArabic
+    ? `(?:^|\\s)[وبلكف]?(?:ال)?${escaped}(?=\\s|$)`
+    : `(?:^|\\s)${escaped}(?=\\s|$)`;
+  const matches = normText.match(new RegExp(pattern, 'g'));
+  return matches ? matches.length : 0;
+}
+
+function extractOpeningVerificationBlock(content: string): string {
+  const text = content || '';
+  const chunks: string[] = [];
+
+  const keywordSection = text.match(
+    /(?:^|\n)#{1,3}\s*(?:كلمة\s+السر|كلمه\s+السر|Secret\s+Keyword)[^\n]*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i
+  );
+  if (keywordSection?.[0]) chunks.push(keywordSection[0]);
+
+  const decodeSection = text.match(
+    /(?:^|\n)#{1,3}\s*(?:فك\s+الشفرة|فك\s+الشفره)[^\n]*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i
+  );
+  if (decodeSection?.[0]) chunks.push(decodeSection[0]);
+
+  const headingMatches = Array.from(text.matchAll(/(?:^|\n)#{1,3}\s+([^\n]+)/g))
+    .map((m) => m[1].trim())
+    .filter((h) => !/^(?:كلمة\s+السر|كلمه\s+السر|فك\s+الشفرة|فك\s+الشفره|Secret\s+Keyword)$/i.test(h))
+    .slice(0, 2);
+  if (headingMatches.length > 0) chunks.push(headingMatches.join(' '));
+
+  if (chunks.length === 0) {
+    chunks.push(text.slice(0, 500));
+  }
+
+  return chunks.join('\n');
+}
+
+export interface LessonMatchVerificationResult {
+  matches: boolean;
+  reason: string;
+  conflictingLesson?: string;
+}
+
+/**
+ * Verifies post-generation that an explanation (especially its "كلمة السر", "فك الشفرة",
+ * and opening headings) genuinely covers the requested lesson rather than drifting into
+ * a sibling lesson. Brief prerequisite/comparison mentions still pass.
+ */
+export function verifyOutputMatchesLesson(params: {
+  content: string;
+  lessonTitle: string;
+  branchTitle?: string;
+  subjectNameAr?: string;
+  siblingLessonTitles?: string[];
+}): LessonMatchVerificationResult {
+  const cleanContent = (params.content || '').trim();
+  const cleanTarget = (params.lessonTitle || '').trim();
+  if (!cleanTarget || !cleanContent) {
+    return { matches: true, reason: '' };
+  }
+
+  const targetNorm = normalizeLessonMatchText(cleanTarget);
+  const targetTokens = extractLessonMatchTokens(cleanTarget);
+  if (targetTokens.length === 0) {
+    return { matches: true, reason: '' };
+  }
+
+  const siblings = (params.siblingLessonTitles || [])
+    .map((s) => (s || '').trim())
+    .filter((s) => s && normalizeLessonMatchText(s) !== targetNorm);
+
+  const normFull = normalizeLessonMatchText(cleanContent);
+  const normOpening = normalizeLessonMatchText(
+    extractOpeningVerificationBlock(cleanContent)
+  );
+
+  // Build distinctive tokens per sibling vs target (excluding shared tokens like "تفكير" / "فلسفي")
+  const siblingInfos = siblings
+    .map((title) => {
+      const sTokens = extractLessonMatchTokens(title);
+      const sNorm = normalizeLessonMatchText(title);
+      const shared = new Set(sTokens.filter((t) => targetTokens.includes(t)));
+      const distinctSiblingTokens = sTokens.filter((t) => !shared.has(t));
+      return { title, norm: sNorm, tokens: sTokens, distinctSiblingTokens, shared };
+    })
+    .filter((info) => info.distinctSiblingTokens.length > 0);
+
+  const allSiblingTokenSet = new Set(
+    siblingInfos.flatMap((info) => info.tokens)
+  );
+  const distinctTargetTokens = targetTokens.filter(
+    (t) => !allSiblingTokenSet.has(t)
+  );
+  const activeTargetTokens =
+    distinctTargetTokens.length > 0 ? distinctTargetTokens : targetTokens;
+
+  const targetFullHits = activeTargetTokens.reduce(
+    (sum, t) => sum + countTokenHitsInNormalizedText(normFull, t),
+    0
+  );
+  const targetOpeningHits = activeTargetTokens.reduce(
+    (sum, t) => sum + countTokenHitsInNormalizedText(normOpening, t),
+    0
+  );
+  const targetPhraseInFull =
+    targetNorm.length >= 4 && normFull.includes(targetNorm);
+  const targetPhraseInOpening =
+    targetNorm.length >= 4 && normOpening.includes(targetNorm);
+
+  // Evaluate each sibling for drift in opening block or overall dominance
+  let topSibling: { title: string; fullHits: number; openingHits: number; phraseInOpening: boolean } | null = null;
+  for (const info of siblingInfos) {
+    const fullHits = info.distinctSiblingTokens.reduce(
+      (sum, t) => sum + countTokenHitsInNormalizedText(normFull, t),
+      0
+    );
+    const openingHits = info.distinctSiblingTokens.reduce(
+      (sum, t) => sum + countTokenHitsInNormalizedText(normOpening, t),
+      0
+    );
+    const phraseInOpening =
+      info.norm.length >= 4 && normOpening.includes(info.norm);
+
+    if (
+      !topSibling ||
+      (phraseInOpening && !topSibling.phraseInOpening) ||
+      fullHits > topSibling.fullHits
+    ) {
+      topSibling = { title: info.title, fullHits, openingHits, phraseInOpening };
+    }
+  }
+
+  // 1) Opening block ("كلمة السر" / "فك الشفرة" / first 2 headings) drifted into a sibling lesson
+  if (
+    topSibling &&
+    !targetPhraseInOpening &&
+    targetOpeningHits === 0 &&
+    (topSibling.phraseInOpening || topSibling.openingHits >= 1)
+  ) {
+    return {
+      matches: false,
+      conflictingLesson: topSibling.title,
+      reason: `بداية الشرح («كلمة السر» / «فك الشفرة» أو العناوين الأولى) انجذبت إلى درس «${topSibling.title}» بدلاً من «${cleanTarget}».`,
+    };
+  }
+
+  // 2) Full output has zero distinctive target mentions (and doesn't contain the target title)
+  if (!targetPhraseInFull && targetFullHits === 0) {
+    return {
+      matches: false,
+      ...(topSibling && topSibling.fullHits > 0
+        ? { conflictingLesson: topSibling.title }
+        : {}),
+      reason: topSibling && topSibling.fullHits > 0
+        ? `المحتوى الناتج ركّز على «${topSibling.title}» ولم يشرح درس «${cleanTarget}».`
+        : `المحتوى الناتج لا يحتوي على شرح فعلي لدرس «${cleanTarget}».`,
+    };
+  }
+
+  // 3) Full output is overwhelmingly dominated by a sibling lesson (>=2 hits and >2x target hits)
+  if (
+    topSibling &&
+    topSibling.fullHits >= 2 &&
+    topSibling.fullHits > targetFullHits * 2
+  ) {
+    return {
+      matches: false,
+      conflictingLesson: topSibling.title,
+      reason: `المحتوى الناتج غلب عليه درس «${topSibling.title}» بدلاً من الدرس المطلوب «${cleanTarget}».`,
+    };
+  }
+
+  return { matches: true, reason: '' };
+}
+
+/**
+ * Builds a concise corrective instruction appended on the single retry pass
+ * when the generated explanation drifted away from the requested lesson.
+ */
+export function buildLessonDriftCorrectionPrompt(params: {
+  lessonTitle: string;
+  branchTitle?: string;
+  subjectNameAr: string;
+  conflictingLesson?: string;
+  strictArabic: boolean;
+}): string {
+  const cleanLesson = (params.lessonTitle || '').trim();
+  const cleanBranch = (params.branchTitle || '').trim();
+  const cleanConflict = (params.conflictingLesson || '').trim();
+
+  if (params.strictArabic) {
+    return [
+      `تصحيح إلزامي: المحاولة السابقة خرجت عن الدرس المطلوب${cleanConflict ? ` وتكلمت عن «${cleanConflict}»` : ''}.`,
+      `أعد كتابة الشرح بالكامل بحيث يدور حصرياً حول درس «${cleanLesson}»${cleanBranch ? ` ضمن فرع «${cleanBranch}»` : ''} في مادة «${params.subjectNameAr}».`,
+      `يجب أن يكون قسم «## كلمة السر» وقسم «## فك الشفرة» وكل العناوين والأمثلة والأسئلة مخصصة تماماً لدرس «${cleanLesson}» وحده دون الخلط مع أي درس آخر${cleanConflict ? ` مثل «${cleanConflict}»` : ''}.`,
+      `التزم بالعربية المصرية الخالصة فقط بدون أي كلمات إنجليزية أو حروف لاتينية.`,
+    ].join('\n');
+  }
+
+  return [
+    `Correction (Mandatory): The previous output drifted away from the requested lesson${cleanConflict ? ` toward "${cleanConflict}"` : ''}.`,
+    `Regenerate the entire response so EVERY section — including "## كلمة السر" / "## Secret Keyword", "## فك الشفرة", all headings, examples, and questions — covers ONLY "${cleanLesson}"${cleanBranch ? ` under "${cleanBranch}"` : ''} in "${params.subjectNameAr}".`,
+    cleanConflict
+      ? `Do NOT drift into "${cleanConflict}" or turn it into the main topic.`
+      : 'Do NOT drift into sibling lessons or unrelated topics.',
+  ].join('\n');
+}
+
 
 const OUTLINE_STOP_WORDS = new Set([
   'الدرس',

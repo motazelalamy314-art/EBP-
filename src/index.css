@@ -236,6 +236,8 @@ body.bg-slate-950,
 
 [data-lesson-scale] :is(p, li, blockquote, th, td, h1, h2, h3, h4) {
   line-height: 1.75;
+  word-spacing: normal;
+  letter-spacing: 0;
 }
 
 [data-lesson-scale="115"] :is(p, li, blockquote) {

@@ -458,7 +458,88 @@ test('separateGluedArabicPrefixFromLatin inserts a clean space after glued Arabi
   assert.ok(output.includes('الـexterior داخل code block'));
 });
 
+test('preserveArabicExampleSpacing unwraps pure Arabic sentences inside math delimiters and normalizes hidden spaces without breaking real LaTeX', async () => {
+  const { preserveArabicExampleSpacing } = await import('./visualMarkers.ts');
 
+  const input = [
+    'المثال الأول: "$الممنوح الطالبُ جائزةً$"',
+    'المثال الثاني: ($أمميّز الكتابُ محتواه$)',
+    'بأمر نص: $\\text{الممنوح الطالبُ جائزةً}$',
+    'مساحة غير عادية: الممنوح\u00A0الطالبُ\u200Bجائزةً',
+    'معادلة منفصلة عربية:',
+    '$$',
+    'أمميّز الكتابُ محتواه',
+    '$$',
+    'معادلات حقيقية تبقى سليمة: $P = \\rho g h$ و $\\frac{AB}{AC} = \\frac{BD}{DC}$ و $القوة = الكتلة \\times التسارع$',
+    'كود مضمن: `$الممنوح الطالبُ$`',
+    '```text',
+    '$الممنوح الطالبُ جائزةً$',
+    '```',
+  ].join('\n');
 
+  const output = preserveArabicExampleSpacing(input);
+  assert.ok(output.includes('المثال الأول: "الممنوح الطالبُ جائزةً"'));
+  assert.ok(output.includes('المثال الثاني: (أمميّز الكتابُ محتواه)'));
+  assert.ok(output.includes('بأمر نص: الممنوح الطالبُ جائزةً'));
+  assert.ok(output.includes('مساحة غير عادية: الممنوح الطالبُ جائزةً'));
+  assert.ok(output.includes('معادلة منفصلة عربية:\nأمميّز الكتابُ محتواه'));
+  assert.ok(output.includes('$P = \\rho g h$'));
+  assert.ok(output.includes('$\\frac{AB}{AC} = \\frac{BD}{DC}$'));
+  assert.ok(output.includes('$القوة = الكتلة \\times التسارع$'));
+  assert.ok(output.includes('`$الممنوح الطالبُ$`'));
+  assert.ok(output.includes('```text\n$الممنوح الطالبُ جائزةً$\n```'));
+});
 
+test('sanitizeHallucinatedPageCaption blocks hallucinated math or probability captions on humanities pages while keeping valid captions and real math pages', async () => {
+  const { sanitizeHallucinatedPageCaption } = await import('./visualMarkers.ts');
+
+  const philosophyText = 'مهارات التفكير الفلسفي تشمل الشك والنقد والحوار والتسامح الفكري.';
+  const cleanedPhilo = sanitizeHallucinatedPageCaption(
+    'صفحة تشرح معادلات رياضية وتوزيع احتمالي للمتغير العشوائي.',
+    {
+      strictArabic: true,
+      subjectId: 'philosophy',
+      actualPageText: philosophyText,
+      pageNumber: 31,
+    }
+  );
+  assert.equal(/معادلات رياضية|توزيع احتمالي/.test(cleanedPhilo), false);
+  assert.ok(cleanedPhilo.includes('مهارات التفكير الفلسفي'));
+
+  // No page text available -> falls back cleanly
+  const fallbackOnly = sanitizeHallucinatedPageCaption(
+    'معادلات رياضية وتوزيع احتمالي',
+    {
+      strictArabic: true,
+      subjectId: 'philosophy',
+      actualPageText: '',
+      pageNumber: 12,
+    }
+  );
+  assert.equal(fallbackOnly, 'محتوى صفحة 12 من المصدر');
+
+  // Valid philosophy caption stays untouched
+  const validCaption = 'صفحة تعرض أمثلة على مهارة الشك الفلسفي والنقد.';
+  assert.equal(
+    sanitizeHallucinatedPageCaption(validCaption, {
+      strictArabic: true,
+      subjectId: 'philosophy',
+      actualPageText: philosophyText,
+      pageNumber: 31,
+    }),
+    validCaption
+  );
+
+  // Real math subject keeps math caption untouched
+  const mathCaption = 'صفحة تشرح معادلات رياضية وتوزيع احتمالي.';
+  assert.equal(
+    sanitizeHallucinatedPageCaption(mathCaption, {
+      strictArabic: false,
+      subjectId: 'math',
+      actualPageText: 'P(X = k) = 0.25 توزيع احتمالي متقطع',
+      pageNumber: 8,
+    }),
+    mathCaption
+  );
+});
 

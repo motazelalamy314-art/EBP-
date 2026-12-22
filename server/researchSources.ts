@@ -29,6 +29,7 @@ export interface VerifySourcesForLessonInput {
   branchTitle?: unknown;
   lessonTitle?: unknown;
   specificPart?: unknown;
+  siblingLessons?: unknown;
   sources?: unknown;
 }
 
@@ -471,6 +472,12 @@ const SERVER_COVER_TOC_RE =
 const SERVER_UNIT_DIVIDER_RE =
   /^(?:الوحدة|الفصل|الباب|الجزء|القسم|unit|chapter|module|part)\s*(?:الأولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|الأول|الثاني|الثالث|الرابع|الخامس|السادس|\d+|[ivx]+)(?=\s|$|\||:|—|-|–|،|,|\.)/i;
 
+const SERVER_AZHAR_ONLY_EXERCISE_RE =
+  /(?:خاص(?:ة)?\s+بطلاب\s+الأزهر|أسئلة\s+خاصة\s+بالأزهر|خاص(?:ة)?\s+بالأزهر|تدريبات\s+الأزهر|اختبار\s+الأزهر|امتحان\s+الأزهر)/i;
+
+const SERVER_EXERCISE_MARKER_RE =
+  /(?:اختر|علل|س\s*\d+|السؤال|أجب|تدريبات|أسئلة|بم\s+تفسر|ماذا\s+يحدث|دلل|صح\s+أم\s+خطأ)/i;
+
 export function isNonSubstantiveBookPage(rawBody: string): boolean {
   const cleaned = (rawBody || '')
     .replace(/---+\s*\[?صفحة\s*\d+\]?\s*---+/g, ' ')
@@ -479,6 +486,13 @@ export function isNonSubstantiveBookPage(rawBody: string): boolean {
     .trim();
 
   if (!cleaned) return true;
+  if ((cleaned.match(/\uFFFD/g) || []).length >= 2) return true;
+  if (
+    SERVER_AZHAR_ONLY_EXERCISE_RE.test(cleaned) &&
+    SERVER_EXERCISE_MARKER_RE.test(cleaned)
+  ) {
+    return true;
+  }
   const letters = (cleaned.match(/[\u0600-\u06FFa-zA-Z]/g) || []).length;
   const wordCount = (cleaned.match(/[\u0600-\u06FFa-zA-Z]{2,}/g) || []).length;
   if (letters < 45) {
@@ -559,6 +573,7 @@ export function buildSourceLessonVerificationPrompt(params: {
   sourceType: string;
   sourceContent: string;
   attachedImagePages?: number[];
+  siblingLessons?: string[];
 }): { systemInstruction: string; userPrompt: string } {
   const {
     subject,
@@ -569,21 +584,27 @@ export function buildSourceLessonVerificationPrompt(params: {
     sourceType,
     sourceContent,
     attachedImagePages = [],
+    siblingLessons = [],
   } = params;
+
+  const cleanSiblings = siblingLessons
+    .map((s) => (s || '').trim())
+    .filter((s) => s && s !== lessonTitle.trim())
+    .slice(0, 15);
 
   const systemInstruction = [
     'You are a strict page-level curriculum source verifier.',
     'Your ONLY job is to inspect the provided source text (and any attached page images) and decide whether it contains SUBSTANTIVE instructional content that genuinely teaches the EXACT requested Subject + Unit/Branch + Lesson.',
     'STRICT RULES:',
-    '1) Never match based on generic words like "math", "logic", "philosophy", "review", "unit", "lesson", "مراجعة", "رياضيات", "هندسة", "فلسفة", or "منطق".',
-    '2) ALWAYS REJECT book covers, title pages, unit dividers (for example a page that only says "الوحدة الأولى | الفلسفة" when the target lesson is "القياس"), tables of contents, indexes, copyright pages, blank pages, and pages with mostly illegible/garbled/fragmented OCR text.',
-    '3) If a source covers DIFFERENT lessons (for example Complex/Imaginary Numbers, Quadratic Equations, or Trigonometry when the target lesson is Angle Bisectors; or general Philosophy when the target lesson is Syllogism / القياس), return "containsLesson": false, "matchedPages": [], and "relevantExcerpt": "".',
-    '4) If the source contains multiple pages and SOME pages genuinely teach the target lesson with real explanations, definitions, rules, examples, or exercises, return "containsLesson": true and list ONLY those exact numeric page numbers from markers like "--- [صفحة X] ---" in "matchedPages" (NEVER include cover/TOC/unit-divider/illegible pages), plus a concise excerpt from ONLY that target lesson in "relevantExcerpt".',
-    '5) If page images are attached, inspect each image directly: reject any image that looks like a cover, unit title banner, table of contents, unreadable blur, or unrelated topic.',
+    '1) Never match based on generic words like "math", "logic", "philosophy", "thinking", "review", "unit", "lesson", "التفكير", "مراجعة", "رياضيات", "هندسة", "فلسفة", or "منطق".',
+    '2) ALWAYS REJECT book covers, title pages, unit dividers (for example a page that only says "الوحدة الأولى | الفلسفة" when the target lesson is "القياس"), tables of contents, indexes, copyright pages, blank pages, Azhar-only exercise pages (e.g., "أسئلة خاصة بطلاب الأزهر" / "خاص بالأزهر"), and pages with mostly illegible/garbled/corrupted OCR text.',
+    '3) ALWAYS REJECT pages belonging to a DIFFERENT or sibling lesson — for example: when target is "مهارات التفكير الفلسفي", reject pages about "تعريف التفكير وأهميته" or "أساليب التفكير"; when target is Angle Bisectors, reject Complex Numbers, Quadratic Equations, or Trigonometry; when target is "القياس", reject general Philosophy pages. Return "containsLesson": false, "matchedPages": [], and "relevantExcerpt": "" if no page teaches the exact target lesson.',
+    '4) If the source contains multiple pages and SOME pages genuinely teach the target lesson with real explanations, definitions, rules, examples, or exercises, return "containsLesson": true and list ONLY those exact numeric page numbers from markers like "--- [صفحة X] ---" in "matchedPages" (NEVER include cover/TOC/unit-divider/Azhar-only/sibling-lesson/illegible pages), plus a concise excerpt from ONLY that target lesson in "relevantExcerpt".',
+    '5) If page images are attached, inspect each image directly: reject any image that looks like a cover, unit title banner, table of contents, unreadable blur, Azhar-only exercise sheet, or different lesson.',
     '6) If the source is a single note/transcript without page markers and genuinely covers the target lesson with substantive content, return "containsLesson": true, "matchedPages": [], and a concise excerpt of the target lesson.',
     '7) Respond with STRICT valid JSON ONLY (no markdown fences, no commentary) matching this exact shape:',
     '{"containsLesson": boolean, "confidence": number, "matchedPages": number[], "relevantExcerpt": string, "reason": string}',
-    'Write "reason" briefly in clear Egyptian Arabic.',
+    'Write "reason" briefly in clear Egyptian Arabic describing ONLY what is actually on the matched/rejected pages (never invent math equations or probability topics on humanities/philosophy pages).',
   ].join('\n');
 
   const imageNote =
@@ -591,16 +612,22 @@ export function buildSourceLessonVerificationPrompt(params: {
       ? `Attached Page Images for visual inspection: pages ${attachedImagePages.join(', ')}`
       : '';
 
+  const siblingsNote =
+    cleanSiblings.length > 0
+      ? `Other Sibling Lessons to EXCLUDE (reject pages belonging mainly to these): ${cleanSiblings.join(' | ')}`
+      : '';
+
   const userPrompt = [
     `Target Subject: ${subject || 'General'}`,
     branchTitle ? `Target Unit / Branch: ${branchTitle}` : '',
     `Target Lesson (STRICT): ${lessonTitle}`,
     specificPart ? `Specific Sub-part: ${specificPart}` : '',
+    siblingsNote,
     `Source Title: ${sourceTitle}`,
     `Source Type: ${sourceType || 'document'}`,
     imageNote,
     `Source Content:\n"""\n${sourceContent}\n"""`,
-    'Does this source contain substantive teaching pages for the exact Target Lesson (excluding covers, unit dividers, TOCs, and illegible pages)? Return strict JSON only.',
+    'Does this source contain substantive teaching pages for the exact Target Lesson (excluding covers, unit dividers, TOCs, Azhar-only exercises, sibling lessons, and illegible pages)? Return strict JSON only.',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -825,6 +852,13 @@ export async function verifySourcesForLessonWithGemini(params: {
   let activeModelUsed: string | undefined;
   let hadUpstreamFailure = false;
 
+  const siblingLessons = Array.isArray(params.input?.siblingLessons)
+    ? params.input.siblingLessons
+        .slice(0, 20)
+        .map((s) => normalizeStringField(s, 200))
+        .filter(Boolean)
+    : [];
+
   const verifyOne = async (src: (typeof normalizedSources)[number]) => {
     const paginatedBodies = extractPaginatedBodiesForVerify(src.content);
     const { systemInstruction, userPrompt } = buildSourceLessonVerificationPrompt({
@@ -836,6 +870,7 @@ export async function verifySourcesForLessonWithGemini(params: {
       sourceType: src.type,
       sourceContent: src.content,
       attachedImagePages: src.pageImages.map((img) => img.pageNumber),
+      siblingLessons,
     });
 
     for (let i = 0; i < candidateModels.length; i += 1) {

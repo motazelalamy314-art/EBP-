@@ -28,6 +28,7 @@ import {
 import {
   cleanLeakedInlineSourceTags,
   cleanLeakedPromptInstructions,
+  preserveArabicExampleSpacing,
   separateGluedArabicPrefixFromLatin,
   deduplicatePageImageTags,
   extractReferencedSourceIdsFromMarkdown,
@@ -37,6 +38,7 @@ import {
   parseDiagramBlock,
   parseSvgDimensions,
   prepareStrictEnglishMermaidCode,
+  sanitizeHallucinatedPageCaption,
   sanitizeLatexEquations,
   sanitizeSvgMarkup,
   splitDiagramTextWithMath,
@@ -535,11 +537,13 @@ const SourcePageVisualCard: React.FC<{
   citation: SourcePageCitation;
   sources?: SourceItem[];
   strictArabic?: boolean;
+  subjectId?: string;
   disableLocalStorageFallback?: boolean;
 }> = ({
   citation,
   sources = [],
   strictArabic = false,
+  subjectId,
   disableLocalStorageFallback = false,
 }) => {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
@@ -639,6 +643,7 @@ const SourcePageVisualCard: React.FC<{
           pageText: cleanText || undefined,
           pageImageDataUrl: preparedImage,
           strictArabic,
+          subjectId: matchedSource?.subjectId || subjectId,
         });
 
         if (summary && !isCancelled()) {
@@ -649,7 +654,7 @@ const SourcePageVisualCard: React.FC<{
         // Keep normalized citation description gracefully if provider is unavailable
       }
     },
-    [resolvedSourceId, citation.pageNumber, strictArabic]
+    [resolvedSourceId, citation.pageNumber, strictArabic, matchedSource?.subjectId, subjectId]
   );
 
   useEffect(() => {
@@ -757,10 +762,34 @@ const SourcePageVisualCard: React.FC<{
   };
 
   const sourceDisplayName = matchedSource?.title || 'ملف المصدر المرفق';
-  const displayDescription = useMemo(
-    () => normalizeMixedArabicEnglishSpacing(groundedSummary || citation.description),
-    [groundedSummary, citation.description]
+  const actualPageTextForGuard = useMemo(
+    () =>
+      textExcerpt ||
+      extractSourcePageTextExcerpt(
+        matchedSource?.content || '',
+        citation.pageNumber
+      ),
+    [textExcerpt, matchedSource?.content, citation.pageNumber]
   );
+  const displayDescription = useMemo(() => {
+    const rawDesc = normalizeMixedArabicEnglishSpacing(
+      groundedSummary || citation.description
+    );
+    return sanitizeHallucinatedPageCaption(rawDesc, {
+      strictArabic,
+      subjectId: matchedSource?.subjectId || subjectId,
+      actualPageText: actualPageTextForGuard,
+      pageNumber: citation.pageNumber,
+    });
+  }, [
+    groundedSummary,
+    citation.description,
+    strictArabic,
+    matchedSource?.subjectId,
+    subjectId,
+    actualPageTextForGuard,
+    citation.pageNumber,
+  ]);
   const fallbackContentPreview = useMemo(() => {
     if (textExcerpt) return textExcerpt;
     const rawContent = (matchedSource?.content || '').trim();
@@ -2029,7 +2058,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     const spacedTerms = isStrictArabic
       ? cleanedInlineTags
       : separateGluedArabicPrefixFromLatin(cleanedInlineTags);
-    const dedupedPages = deduplicatePageImageTags(spacedTerms);
+    const spacedArabicExamples = preserveArabicExampleSpacing(spacedTerms);
+    const dedupedPages = deduplicatePageImageTags(spacedArabicExamples);
     const sanitizedEquations = isStrictArabic
       ? dedupedPages
       : sanitizeLatexEquations(dedupedPages);
@@ -2255,6 +2285,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               subjectNameAr,
               subjectId === 'general' ? undefined : subjectId
             )}
+            subjectId={subjectId === 'general' ? undefined : subjectId}
             disableLocalStorageFallback={strictPageAllowlist}
           />
         ) : seg.type === 'web_image' ? (

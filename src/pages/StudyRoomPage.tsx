@@ -29,6 +29,7 @@ import type {
 } from '../types/study';
 import {
   STUDY_MODES,
+  buildLessonDriftCorrectionPrompt,
   buildModeSystemPrompt,
   flattenBranchesWithPaths,
   flattenLessonsWithPaths,
@@ -41,6 +42,7 @@ import {
   isStrictArabicSubject,
   shouldRespondInEnglish,
   validateStudyRoomInput,
+  verifyOutputMatchesLesson,
 } from '../utils/studyLogic';
 import {
   DEFAULT_STUDY_SOURCE_MAX_CHARS,
@@ -557,6 +559,15 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               lessonTitle: targetLessonForRequest,
             });
 
+      const siblingLessonTitles = availableLessonEntries
+        .map((entry) => entry.lesson.title.trim())
+        .filter(
+          (title) =>
+            title &&
+            title !== targetLessonForRequest.trim() &&
+            title !== (activeLessonTarget || '').trim()
+        );
+
       // Stage 0: Verify each candidate source directly with Gemini API (cached per source fingerprint + lesson)
       // so unrelated review files/pages never leak into the explanation prompt or citations.
       let verifiedSourcesForGeneration = requestScopedSources;
@@ -571,6 +582,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           branchTitle: cleanBranchForRequest || undefined,
           lessonTitle: targetLessonForRequest,
           specificPart: isSpecificMode ? specificPartText : undefined,
+          siblingLessons: siblingLessonTitles,
           sources: requestScopedSources,
         });
         if (generationSessionRef.current !== activeGenId) {
@@ -656,10 +668,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           researchBrief: researchBrief || undefined,
         });
       const detailedDefaultInstruction = isStrictArabic
-        ? `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي جملة عربية يومية شعبية وإيقاعية قصيرة (من 6 إلى 9 كلمات تقريباً) فيها إيقاع واضح وتكرار مقصود أو توازٍ/قافية خفيفة على شطرين سريعين بكلمات يومية خفيفة (مثل: «تقل»، «تفرش»، «تكش» بدل الكلمات الرسمية زي «تنخفض» أو «تمدد»، مثال: «سبب ورا سبب، ونتيجة ورا نتيجة — دي الخلاصة!») تفكّر الطالب بفكرة الدرس كلها في ثانية واحدة — ممنوع الكلمات المتكلفة أو الدرامية زي «وقار»، وممنوع الجمل الطويلة أو التعريف المدرسي الجاف (عربي مصري خالص 100% بدون أي كلمات إنجليزية أو حروف لاتينية). وبعدها مباشرةً **استبدل قسم «مقدمة» بقسم بعنوان \`## فك الشفرة\`** تشرح فيه بإيجاز ووضوح ليه اخترنا «كلمة السر» دي تحديداً وإزاي إيقاعها وتكرارها والصورة الذهنية فيها بتربط بالقاعدة الأساسية للدرس (ممنوع عنوان «## مقدمة»). وبعدها اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل العميق الكامل من الألف للياء بناءً على كامل نصوص المصادر المرفقة بأسلوب مصري يومي شعبي وسلس (زي «تقل»، «تفرش»، «تكش» بدل «تنخفض» أو «تمدد») ومسترسل بدون حشو وسوم مصادر خام أو معرفات فيديوهات أو أي ملاحظات تنسيق/برومبت (اجمع الإشارات المقروءة للمصادر فقط في نهاية الأقسام أو في قسم «## المصادر المستخدمة في الشرح» بأسفل الدرس)، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا»، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
+        ? `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي جملة عربية يومية شعبية وإيقاعية قصيرة (من 6 إلى 9 كلمات تقريباً) فيها إيقاع واضح وتكرار مقصود أو توازٍ/قافية خفيفة على شطرين سريعين بكلمات يومية خفيفة (مثل: «تقل»، «تفرش»، «تكش» بدل الكلمات الرسمية زي «تنخفض» أو «تمدد»، مثال: «سبب ورا سبب، ونتيجة ورا نتيجة — دي الخلاصة!») تفكّر الطالب بفكرة الدرس كلها في ثانية واحدة — ممنوع الكلمات المتكلفة أو الدرامية زي «وقار»، وممنوع الجمل الطويلة أو التعريف المدرسي الجاف (عربي مصري خالص 100% بدون أي كلمات إنجليزية أو حروف لاتينية). وبعدها مباشرةً **استبدل قسم «مقدمة» بقسم بعنوان \`## فك الشفرة\`** تشرح فيه بإيجاز ووضوح ليه اخترنا «كلمة السر» دي تحديداً وإزاي إيقاعها وتكرارها والصورة الذهنية فيها بتربط بالقاعدة الأساسية للدرس (ممنوع عنوان «## مقدمة»). وبعدها اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل العميق الكامل من الألف للياء بناءً على كامل نصوص المصادر المرفقة بأسلوب مصري يومي شعبي وسلس (زي «تقل»، «تفرش»، «تكش» بدل «تنخفض» أو «تمدد») ومسترسل بدون حشو وسوم مصادر خام أو معرفات فيديوهات أو أي ملاحظات تنسيق/برومبت (اجمع الإشارات المقروءة للمصادر فقط في نهاية الأقسام أو في قسم «## المصادر المستخدمة في الشرح» بأسفل الدرس)، مع تغطية الشرح المنهجي العميق، والعوامل المؤثرة والعلاقات السببية، وجداول المقارنة المنظمة، والأمثلة التطبيقية وأسئلة «علل / ماذا يحدث إذا» (مع الحفاظ على مسافة طبيعية واضحة وعلامات ترقيم سليمة في كل جملة مثال عربية خاصةً مع التشكيل مثل «الممنوح الطالبُ جائزةً» و«أمميّز الكتابُ محتواه» دون إلصاق الكلمات أو إحاطتها بعلامات المعادلات، والتأكد حرفياً أن كل كلمة مستهدفة في السؤال موجودة فعلياً بنصّها داخل جملة المثال المرفقة دون الإشارة لكلمة مفقودة مثل «أثره»)، ورسم توضيحي تخطيطي عربي، وقسم الحالات الشاذة والاستثناءات.`
         : isEnglishLesson
           ? `Start immediately with \`## Secret Keyword\` followed by ONE short, punchy, rhythmic, catchy, easy-to-pronounce memory hook (strictly 5–12 words in natural English—NOT a dry textbook definition or long sentence; style example: "Split the angle, match the sides, slice the base!"). Then explain every section, heading, intro, worked example, and concept of "${topicDisplay}" deeply and thoroughly in pure, natural English using standard English subject terminology (e.g., angle bisector, side, vertex, segment, ratio). Do NOT write in Egyptian Arabic, do NOT use Egyptian filler phrases or translated Arabic headings, and NEVER echo formatting notes or prompt instructions. Use clean LaTeX equations ($...$ or $$...$$) with accurate = signs (double-escape \\\\frac, \\\\sqrt, \\\\times inside \`\`\`diagram JSON), crisp Markdown comparison tables, step-by-step worked examples and "Why / What If" exam questions, a high-contrast \`\`\`svg figure (#0b1528 background, bright #38bdf8/#34d399/#fbbf24 strokes, white #f8fafc labels) matching exact vertex labels and values when geometric, and end with \`## Edge Cases & Exceptions\`.`
-          : `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي هوك حفظ عربي يومي شعبي قصير وإيقاعي (من 6 إلى 9 كلمات تقريباً) فيها إيقاع واضح وتكرار مقصود (تكرار كلمة قصيرة أو تركيب متوازي أو قافية خفيفة على شطرين سريعين) بكلمات وأفعال يومية سهلة (مثل: «تقل»، «تفرش»، «تكش» بدلاً من «تنخفض»، «تمدد») مع دمج المصطلح العلمي أو التقني **بالإنجليزية دون ترجمة أو تعريب** مثل \`troposphere\` أو \`mesosphere\` أو \`carbon dioxide\` أو \`data analysis\` أو \`angle bisector\` أو \`exterior angle bisector\` وبمسافة نظيفة بعد «الـ» (مثال: «الـ angle bisector: جنب على جنب، جزء على جزء!» — ممنوع «الـangle»). **ممنوع تماماً** الكلمات المتكلفة أو الدرامية زي «وقار»، أو الجمل الطويلة متعددة الفقرات، أو شعار إنجليزي فقط مثل "Split the angle, match the sides, slice the base!" أو تعريف مدرسي جاف مثل "المنصف الداخلي بيقسم الضلع المقابل لجزأين...". وبعدها مباشرةً **استبدل قسم «مقدمة» بقسم بعنوان \`## فك الشفرة\`** تشرح فيه بإيجاز ووضوح ليه اخترنا «كلمة السر» دي تحديداً وإزاي إيقاعها وتكرارها والصورة الذهنية فيها متصلة بالقاعدة أو الآلية الأساسية للدرس (ممنوع فتح قسم «## مقدمة»). وبعدها اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل العميق الكامل بأسلوب عربي مصري يومي شعبي وسهل (مثل: «تقل»، «تفرش»، «تكش» بدلاً من الكلمات الرسمية الثقيلة مثل: «تنخفض»، «تمدد») والعناوين العربية **مع كتابة جميع المصطلحات العلمية والتقنية بالإنجليزية مباشرةً دون ترجمة أو تعريب حرفي** (مثل: \`troposphere\`, \`mesosphere\`, \`carbon dioxide\`, \`data analysis\`, \`exterior angle bisector\`, \`angle bisector\`, \`side\`, \`opposite side\`, \`adjacent sides\`, \`base\`, \`segment\`, \`vertex\`, \`ratio\`) **بدلاً من بدائل عربية زي «الضلع المقابل»، «الضلعين المجاورين»، «امتداد»، أو «بره»** عند الإشارة لنفس المفاهيم، **وممنوع إلصاق «الـ» مباشرةً بالكلمة الإنجليزية** (اكتب دائماً \`الـ exterior angle bisector\` أو \`الـ troposphere\` أو \`مفهوم data analysis\`)، ودون تحويل الشرح كله للإنجليزية، وبأسلوب سلس بدون حشو وسوم مصادر خام أو معرفات يوتيوب أو تسريب أي ملاحظات تنسيق/برومبت (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح العميق لكل عنصر فرعي، والعوامل والعلاقات مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا"، ورسم توضيحي دقيق عالي التباين يطابق المثال المشروح حرفياً (إذا كان الدرس أو المثال هندسياً أو رياضياً أو مكانياً مثل مثلث أو angle bisector أو توازي أو دائرة فارسمه بصيغة \`\`\`svg بوضوح وتباين عالٍ على خلفية \`#0b1528\` مع خطوط مشرقة \`#38bdf8\` و\`#34d399\` و\`#fbbf24\` وكتابة نفس أسماء الرؤوس وأطوال الأضلاع والقياسات من المثال بدلاً من صناديق مخطط انسيابي رأسية داكنة؛ أما للمقارنات أو التسلسل المفاهيمي فاستخدم بطاقات \`\`\`diagram واضحة بمضاعفة الشرطة المائلة \\\\frac داخل JSON)، وقسم الحالات الشاذة والاستثناءات.`;
+          : `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي هوك حفظ عربي يومي شعبي قصير وإيقاعي (من 6 إلى 9 كلمات تقريباً) فيها إيقاع واضح وتكرار مقصود (تكرار كلمة قصيرة أو تركيب متوازي أو قافية خفيفة على شطرين سريعين) بكلمات وأفعال يومية سهلة (مثل: «تقل»، «تفرش»، «تكش» بدلاً من «تنخفض»، «تمدد») مع دمج المصطلح العلمي أو التقني **بالإنجليزية دون ترجمة أو تعريب** مثل \`troposphere\` أو \`mesosphere\` أو \`carbon dioxide\` أو \`data analysis\` أو \`angle bisector\` أو \`exterior angle bisector\` وبمسافة نظيفة بعد «الـ» (مثال: «الـ angle bisector: جنب على جنب، جزء على جزء!» — ممنوع «الـangle»). **ممنوع تماماً** الكلمات المتكلفة أو الدرامية زي «وقار»، أو الجمل الطويلة متعددة الفقرات، أو شعار إنجليزي فقط مثل "Split the angle, match the sides, slice the base!" أو تعريف مدرسي جاف مثل "المنصف الداخلي بيقسم الضلع المقابل لجزأين...". وبعدها مباشرةً **استبدل قسم «مقدمة» بقسم بعنوان \`## فك الشفرة\`** تشرح فيه بإيجاز ووضوح ليه اخترنا «كلمة السر» دي تحديداً وإزاي إيقاعها وتكرارها والصورة الذهنية فيها متصلة بالقاعدة أو الآلية الأساسية للدرس (ممنوع فتح قسم «## مقدمة»). وبعدها اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل العميق الكامل بأسلوب عربي مصري يومي شعبي وسهل (مثل: «تقل»، «تفرش»، «تكش» بدلاً من الكلمات الرسمية الثقيلة مثل: «تنخفض»، «تمدد») والعناوين العربية **مع كتابة جميع المصطلحات العلمية والتقنية بالإنجليزية مباشرةً دون ترجمة أو تعريب حرفي** (مثل: \`troposphere\`, \`mesosphere\`, \`carbon dioxide\`, \`data analysis\`, \`exterior angle bisector\`, \`angle bisector\`, \`side\`, \`opposite side\`, \`adjacent sides\`, \`base\`, \`segment\`, \`vertex\`, \`ratio\`) **بدلاً من بدائل عربية زي «الضلع المقابل»، «الضلعين المجاورين»، «امتداد»، أو «بره»** عند الإشارة لنفس المفاهيم، **وممنوع إلصاق «الـ» مباشرةً بالكلمة الإنجليزية** (اكتب دائماً \`الـ exterior angle bisector\` أو \`الـ troposphere\` أو \`مفهوم data analysis\`)، ودون تحويل الشرح كله للإنجليزية، وبأسلوب سلس بدون حشو وسوم مصادر خام أو معرفات يوتيوب أو تسريب أي ملاحظات تنسيق/برومبت (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح العميق لكل عنصر فرعي، والعوامل والعلاقات مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا" (مع الحفاظ على مسافة طبيعية واضحة وعلامات ترقيم سليمة في كل مثال عربي خاصةً مع التشكيل والتأكد حرفياً أن كل كلمة مستهدفة في السؤال موجودة بنصّها داخل المثال المرفق)، ورسم توضيحي دقيق عالي التباين يطابق المثال المشروح حرفياً (إذا كان الدرس أو المثال هندسياً أو رياضياً أو مكانياً مثل مثلث أو angle bisector أو توازي أو دائرة فارسمه بصيغة \`\`\`svg بوضوح وتباين عالٍ على خلفية \`#0b1528\` مع خطوط مشرقة \`#38bdf8\` و\`#34d399\` و\`#fbbf24\` وكتابة نفس أسماء الرؤوس وأطوال الأضلاع والقياسات من المثال بدلاً من صناديق مخطط انسيابي رأسية داكنة؛ أما للمقارنات أو التسلسل المفاهيمي فاستخدم بطاقات \`\`\`diagram واضحة بمضاعفة الشرطة المائلة \\\\frac داخل JSON)، وقسم الحالات الشاذة والاستثناءات.`;
       const promptParts = isEnglishLesson
         ? [
             `Subject: ${currentSubjectDisplay}`,
@@ -722,7 +734,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       // Stage 2: OpenRouter generates the final pedagogical output grounded in ONLY verified sources & outline,
       // automatically triggering Part 2 continuation seamlessly whenever >= 4 sections or uncovered topics remain.
       setGenerationStage('part1');
-      const result = await generateStudyContent({
+      let result = await generateStudyContent({
         settings: state.settings,
         modeId: selectedMode,
         systemInstruction,
@@ -756,6 +768,69 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         setResponseSubject({ id: selectedSubjectId, nameAr: currentSubjectDisplay });
         setResponseText(formatQuizBankToMarkdown(currentSubjectDisplay, topicDisplay, qs));
       } else {
+        // Post-generation lesson-lock verification for Detailed mode:
+        // If output (especially "كلمة السر" / "فك الشفرة" or headings) drifted into another lesson,
+        // retry ONCE with a corrective lock prompt; if still off-topic, reject cleanly without saving "كلمة السر".
+        if (isDetailedMode && targetLessonForRequest && !isFullBookReviewMode) {
+          let matchCheck = verifyOutputMatchesLesson({
+            content: result.text,
+            lessonTitle: targetLessonForRequest,
+            branchTitle: cleanBranchForRequest || undefined,
+            subjectNameAr: currentSubjectDisplay,
+            siblingLessonTitles,
+          });
+
+          if (!matchCheck.matches) {
+            const correction = buildLessonDriftCorrectionPrompt({
+              lessonTitle: targetLessonForRequest,
+              branchTitle: cleanBranchForRequest || undefined,
+              subjectNameAr: currentSubjectDisplay,
+              conflictingLesson: matchCheck.conflictingLesson,
+              strictArabic: isStrictArabic,
+            });
+            setGenerationStage('part1');
+            result = await generateStudyContent({
+              settings: state.settings,
+              modeId: selectedMode,
+              systemInstruction: `${systemInstruction}\n\n${correction}`,
+              userPrompt: `${promptParts.join('\n')}\n\n${correction}`,
+              subjectId: currentSubject.id,
+              subjectNameAr: currentSubjectDisplay,
+              activeSources: verifiedSourcesForGeneration,
+              branchTitle: cleanBranchForRequest || undefined,
+              lessonTitle: activeLessonTarget || undefined,
+              userQuery: combinedQuery || undefined,
+              attachedImages: verifiedLookupForImages?.matchedImages,
+              researchBrief: researchBrief || undefined,
+              outlineSections,
+              onProgressStage: (stage) => {
+                if (generationSessionRef.current === activeGenId) {
+                  setGenerationStage(stage);
+                }
+              },
+            });
+
+            if (generationSessionRef.current !== activeGenId) {
+              return;
+            }
+
+            matchCheck = verifyOutputMatchesLesson({
+              content: result.text,
+              lessonTitle: targetLessonForRequest,
+              branchTitle: cleanBranchForRequest || undefined,
+              subjectNameAr: currentSubjectDisplay,
+              siblingLessonTitles,
+            });
+
+            if (!matchCheck.matches) {
+              throw new Error(
+                matchCheck.reason ||
+                  `خرج الشرح المولّد عن درس «${targetLessonForRequest}». تم إيقاف العرض وحفظ «كلمة السر» حفاظاً على دقة المذاكرة — حاول إعادة التوليد.`
+              );
+            }
+          }
+        }
+
         setResponseSubject({ id: selectedSubjectId, nameAr: currentSubjectDisplay });
         setResponseText(result.text);
         if (isDetailedMode) {

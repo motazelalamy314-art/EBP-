@@ -629,5 +629,70 @@ test('isNonSubstantiveBookPage and verifySourcesForLessonWithGemini reject unit 
   assert.equal(coverOnly!.relevantExcerpt, '');
 });
 
+test('isNonSubstantiveBookPage and buildSourceLessonVerificationPrompt reject Azhar-only exercises, corrupted text, and sibling lessons', async () => {
+  const {
+    isNonSubstantiveBookPage,
+    buildSourceLessonVerificationPrompt,
+    verifySourcesForLessonWithGemini,
+  } = await import('./researchSources.ts');
 
+  assert.equal(
+    isNonSubstantiveBookPage(
+      'أسئلة خاصة بطلاب الأزهر\nاختر الإجابة الصحيحة:\nعلل أهمية التفكير الإنساني.'
+    ),
+    true
+  );
+  assert.equal(isNonSubstantiveBookPage('نص تالف \uFFFD\uFFFD\uFFFD غير مقروء'), true);
 
+  const prompts = buildSourceLessonVerificationPrompt({
+    subject: 'الفلسفة والمنطق',
+    branchTitle: 'الفلسفة',
+    lessonTitle: 'مهارات التفكير الفلسفي',
+    specificPart: '',
+    sourceTitle: 'كتاب الفلسفة',
+    sourceType: 'ministry_book',
+    sourceContent: '--- [صفحة 24] ---\nمهارات التفكير الفلسفي: الشك والنقد والحوار.',
+    siblingLessons: ['تعريف التفكير وأهميته', 'أساليب التفكير'],
+  });
+  assert.ok(prompts.systemInstruction.includes('Azhar-only'));
+  assert.ok(prompts.systemInstruction.includes('مهارات التفكير الفلسفي'));
+  assert.ok(prompts.userPrompt.includes('أساليب التفكير'));
+  assert.ok(prompts.userPrompt.includes('تعريف التفكير وأهميته'));
+
+  const res = await verifySourcesForLessonWithGemini({
+    geminiApiKey: 'test-key',
+    input: {
+      subject: 'الفلسفة والمنطق',
+      branchTitle: 'الفلسفة',
+      lessonTitle: 'مهارات التفكير الفلسفي',
+      siblingLessons: ['تعريف التفكير وأهميته', 'أساليب التفكير'],
+      sources: [
+        {
+          id: 'philo-doc',
+          title: 'كتاب الفلسفة',
+          type: 'ministry_book',
+          content: [
+            '--- [صفحة 12] ---',
+            'أسئلة خاصة بطلاب الأزهر\nالسؤال الأول: اختر الإجابة الصحيحة.',
+            '--- [صفحة 24] ---',
+            'مهارات التفكير الفلسفي: الشك والنقد والحوار والتسامح الفكري والتحليل والتركيب.',
+          ].join('\n'),
+        },
+      ],
+    },
+    generateFn: async ({ userPrompt }) => {
+      assert.ok(userPrompt.includes('أساليب التفكير'));
+      return JSON.stringify({
+        containsLesson: true,
+        confidence: 0.93,
+        matchedPages: [12, 24],
+        relevantExcerpt: 'مهارات التفكير الفلسفي: الشك والنقد',
+        reason: 'صفحة 24 تشرح مهارات التفكير الفلسفي فعلياً.',
+      });
+    },
+  });
+
+  assert.equal(res.results.length, 1);
+  assert.deepEqual(res.results[0].matchedPages, [24]);
+  assert.deepEqual(res.results[0].rejectedPages, [12]);
+});

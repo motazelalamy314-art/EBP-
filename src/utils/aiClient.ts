@@ -56,6 +56,8 @@ import {
   extractPdfPageNumbersFromContent,
   isWebImageForbiddenSubject,
   normalizeMixedArabicEnglishSpacing,
+  preserveArabicExampleSpacing,
+  sanitizeHallucinatedPageCaption,
   sanitizeLatexEquations,
   stripWebImageDirectives,
 } from './visualMarkers';
@@ -300,6 +302,8 @@ export const ARABIC_GRAMMAR_ACCURACY_RULE = [
   '  * **اسم الفاعل**: يُشتق من الفعل المبني للمعلوم (ثلاثي على وزن «فاعل» أو غير ثلاثي بميم مضمومة وكسر ما قبل الآخر) ويرفع **فاعلاً** (وقد ينصب مفعولاً به إذا كان فعله متعدياً).',
   '  * **اسم المفعول**: يُشتق من الفعل **المبني للمجهول** (ثلاثي على وزن «مفعول» أو غير ثلاثي بميم مضمومة وفتح ما قبل الآخر) ويرفع **نائب فاعل مرفوع** دائماً (ولا يرفع فاعلاً!).',
   '  * تحقق بدقة من **شروط الإعمال** (المقترن بـ «ال» يعمل مطلقاً بلا شروط، والمجرد من «ال» يعمل بشرطين: أن يدل على الحال أو الاستقبال، وأن يعتمد على نفي أو استفهام أو مبتدأ أو موصوف أو نداء).',
+  '- **سلامة المسافات في الأمثلة العربية (خاصةً مع التشكيل):** اكتب كل جملة مثال عربية داخل علامات التنصيص أو الأقواس بمسافة طبيعية واضحة واحدة بين كل كلمة والتي تليها وعلامات ترقيم سليمة (مثال صحيح: «الممنوح الطالبُ جائزةً» و«أمميّز الكتابُ محتواه» — ممنوع تماماً إلصاق الكلمات ببعضها مثل «الممنوحالطالبُجائزةً»، وممنوع إحاطة الجمل العربية بعلامات المعادلات أو الدولار لأن ذلك يلغي المسافات بين الكلمات).',
+  '- **مطابقة كل سؤال لمثاله المرفق حرفياً:** قبل كتابة أي سؤال في قسم «أسئلة التطبيق والتعليل وماذا يحدث إذا؟» أو أي سؤال «علل / ماذا يحدث إذا» (مثل السؤال عن سبب كون كلمة معينة مرفوعة أو منصوبة)، تأكد حرفياً أن الكلمة المستهدفة نفسها موجودة فعلياً بنصّها داخل جملة المثال المرفقة بها — ممنوع تماماً السؤال عن كلمة مفقودة غير موجودة في المثال (مثل السؤال عن كلمة «أثره» إذا لم ترد في جملة المثال!).',
 ].join('\n');
 
 export function isArabicSubjectContext(
@@ -1599,7 +1603,8 @@ export async function generateStudyContent(params: {
   const finalizeStudyText = (raw: string): string => {
     const scripted = modeId === 'script' ? sanitizeSpokenScript(raw) : raw;
     const cleanedInlineTags = cleanLeakedInlineSourceTags(scripted);
-    const dedupedPages = deduplicatePageImageTags(cleanedInlineTags);
+    const spacedArabic = preserveArabicExampleSpacing(cleanedInlineTags);
+    const dedupedPages = deduplicatePageImageTags(spacedArabic);
     const sanitizedMath = strictArabic
       ? dedupedPages
       : sanitizeLatexEquations(dedupedPages);
@@ -1607,7 +1612,7 @@ export async function generateStudyContent(params: {
       ? sanitizeStrictArabicOutput(sanitizedMath)
       : sanitizeForeignTokenizerGlitches(sanitizedMath);
     const dedupedAfterClean = deduplicatePageImageTags(
-      cleanLeakedInlineSourceTags(cleaned)
+      preserveArabicExampleSpacing(cleanLeakedInlineSourceTags(cleaned))
     );
     return webImageForbidden
       ? stripWebImageDirectives(dedupedAfterClean)
@@ -3829,6 +3834,7 @@ export function buildSourcePageSummaryPrompts(params: {
 
   const systemParts = [
     STRICT_SOURCE_PAGE_SUMMARY_PROMPT,
+    'ممنوع تماماً اختراع أو تخمين مواضيع غير موجودة فعلياً داخل هذه الصفحة: لا تقل أبداً إن صفحة فلسفة أو منطق أو علوم إنسانية تحتوي على «معادلات رياضية» أو «توزيع احتمالي» أو رموز رياضية إلا إذا كانت ظاهرة فعلياً في نص الصفحة أو صورتها.',
     strictArabic
       ? STRICT_ARABIC_SYSTEM_INSTRUCTION
       : 'اكتب جملة واحدة فقط بالعامية المصرية الواضحة والمختصرة بدون أي مقدمات أو نقاط أو علامات اقتباس، واترك مسافة واضحة حول كل كلمة إنجليزية (مثال: «قسم Algorithm و Python Functions»).',
@@ -3859,7 +3865,15 @@ export function buildSourcePageSummaryPrompts(params: {
   };
 }
 
-function finalizeGroundedPageSummary(raw: string, strictArabic: boolean): string {
+function finalizeGroundedPageSummary(
+  raw: string,
+  strictArabic: boolean,
+  options: {
+    subjectId?: string;
+    actualPageText?: string;
+    pageNumber: number;
+  }
+): string {
   const singleLine = (raw || '')
     .replace(/\r\n/g, '\n')
     .split('\n')
@@ -3872,7 +3886,13 @@ function finalizeGroundedPageSummary(raw: string, strictArabic: boolean): string
   const sanitized = strictArabic
     ? sanitizeStrictArabicOutput(unquoted)
     : sanitizeForeignTokenizerGlitches(unquoted);
-  return normalizeMixedArabicEnglishSpacing(sanitized);
+  const spaced = normalizeMixedArabicEnglishSpacing(sanitized);
+  return sanitizeHallucinatedPageCaption(spaced, {
+    strictArabic,
+    subjectId: options.subjectId,
+    actualPageText: options.actualPageText,
+    pageNumber: options.pageNumber,
+  });
 }
 
 /**
@@ -3886,6 +3906,7 @@ export async function summarizeSourcePageContent(params: {
   pageText?: string;
   pageImageDataUrl?: string | null;
   strictArabic?: boolean;
+  subjectId?: string;
 }): Promise<string> {
   const {
     settings,
@@ -3893,6 +3914,7 @@ export async function summarizeSourcePageContent(params: {
     pageText,
     pageImageDataUrl,
     strictArabic = false,
+    subjectId,
   } = params;
 
   const cleanText = cleanExtractedPageTextForSummary(pageText);
@@ -3985,7 +4007,11 @@ export async function summarizeSourcePageContent(params: {
     rawResult = result;
   }
 
-  return finalizeGroundedPageSummary(rawResult, strictArabic);
+  return finalizeGroundedPageSummary(rawResult, strictArabic, {
+    subjectId,
+    actualPageText: cleanText,
+    pageNumber,
+  });
 }
 
 export {

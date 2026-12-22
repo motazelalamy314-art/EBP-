@@ -2270,5 +2270,143 @@ export function prepareStrictEnglishMermaidCode(rawMermaid: string): PreparedMer
   };
 }
 
+const PURE_ARABIC_MATH_OPERATOR_RE =
+  /[=^_<>+\/*÷×±%\\]|(?:\d\s*[-–]\s*\d)/;
 
+/**
+ * Unwraps pure Arabic phrases accidentally placed inside `$...$` / `$$...$$` math delimiters
+ * (where KaTeX strips all inter-word spaces, turning "الممنوح الطالبُ جائزةً" into "الممنوحالطالبُجائزةً")
+ * and normalizes non-breaking/zero-width space glitches between Arabic words while leaving
+ * genuine mathematical equations, code fences, and inline code spans untouched.
+ */
+export function preserveArabicExampleSpacing(markdown: string): string {
+  const text = markdown || '';
+  if (!text) return '';
+
+  const maybeUnwrapArabicMath = (full: string, inner: string): string => {
+    const trimmed = inner.trim();
+    if (!trimmed) return full;
+
+    // Strip a single outer \text{...} wrapper if the entire expression is plain Arabic text
+    const outerTextMatch = trimmed.match(/^\\text(?:bf|it|rm)?\s*\{([^{}]+)\}$/);
+    const candidate = outerTextMatch ? outerTextMatch[1].trim() : trimmed;
+
+    // Must contain real Arabic letters and zero Latin letters or math operators/commands
+    if (!/[\u0621-\u064A]/.test(candidate)) return full;
+    if (/[A-Za-z]/.test(candidate)) return full;
+    if (PURE_ARABIC_MATH_OPERATOR_RE.test(candidate)) return full;
+
+    return candidate;
+  };
+
+  const fixChunk = (chunk: string): string =>
+    chunk
+      // Normalize non-breaking / narrow / thin spaces into standard spaces
+      .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+      // Turn invisible zero-width breaks placed between Arabic chars into a real space so words never glue
+      .replace(
+        /([\u0600-\u06FF])[\u200B\u2060\uFEFF]+([\u0600-\u06FF])/g,
+        '$1 $2'
+      )
+      // Unwrap display math $$...$$ that contains only pure Arabic text
+      .replace(/\$\$([\s\S]+?)\$\$/g, (full, inner: string) =>
+        maybeUnwrapArabicMath(full, inner)
+      )
+      // Unwrap inline math $...$ that contains only pure Arabic text
+      .replace(/(?<!\$)\$(?!\$)([^\n$]+?)(?<!\$)\$(?!\$)/g, (full, inner: string) =>
+        maybeUnwrapArabicMath(full, inner)
+      );
+
+  const codeRanges = findCodeFenceRanges(text);
+  const processOutsideInlineCode = (segment: string): string =>
+    segment
+      .split(/(`[^`\n]*`)/g)
+      .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : fixChunk(part)))
+      .join('');
+
+  if (codeRanges.length === 0) {
+    return processOutsideInlineCode(text);
+  }
+
+  let result = '';
+  let cursor = 0;
+  for (const range of codeRanges) {
+    if (range.start > cursor) {
+      result += processOutsideInlineCode(text.slice(cursor, range.start));
+    }
+    result += text.slice(range.start, range.end);
+    cursor = range.end;
+  }
+  if (cursor < text.length) {
+    result += processOutsideInlineCode(text.slice(cursor));
+  }
+  return result;
+}
+
+const HALLUCINATED_MATH_CAPTION_RE =
+  /معادل(?:ة|ات)\s+رياضي(?:ة|ه)|توزيع(?:ات)?\s+احتمالي(?:ة|ه)|متغير\s+عشوائي|احتمال(?:ات)?\s+شرطي(?:ة|ه)|جبر\s+خطي|تفاضل\s+وتكامل|دال(?:ة|ه)\s+تربيعي(?:ة|ه)|مصفوفات\s+رياضي(?:ة|ه)|قوانين\s+ال(?:إ|ا)حصاء|math(?:ematical)?\s+equations?|probability\s+distributions?|random\s+variables?|quadratic\s+equations?|linear\s+algebra|calculus/i;
+
+const REAL_PAGE_MATH_EVIDENCE_RE =
+  /[=÷×]|\\(?:frac|sqrt|sum|int|sigma|mu)\b|توزيع\s+احتمال|متغير\s+عشوائ|احتمال\s+شرط|معادل[ةه]|دال[ةه]\s+تربيع|تفاضل|تكامل|مصفوف/;
+
+const HUMANITIES_CAPTION_SUBJECT_IDS = new Set([
+  'arabic',
+  'philosophy',
+  'history',
+  'religion',
+]);
+
+/**
+ * Prevents source page cards on humanities/strict-Arabic subjects (e.g. philosophy/logic)
+ * from showing hallucinated captions claiming the page contains math equations or
+ * probability distributions when the actual page text contains no real math evidence.
+ */
+export function sanitizeHallucinatedPageCaption(
+  caption: string,
+  options: {
+    strictArabic?: boolean;
+    subjectId?: string;
+    actualPageText?: string;
+    pageNumber: number;
+  }
+): string {
+  const cleanCaption = (caption || '').trim();
+  const fallbackLabel = `محتوى صفحة ${options.pageNumber} من المصدر`;
+  if (!cleanCaption) return fallbackLabel;
+
+  const isHumanities =
+    Boolean(options.strictArabic) ||
+    (options.subjectId ? HUMANITIES_CAPTION_SUBJECT_IDS.has(options.subjectId) : false);
+
+  if (!isHumanities) return cleanCaption;
+  if (!HALLUCINATED_MATH_CAPTION_RE.test(cleanCaption)) return cleanCaption;
+
+  const rawPage = (options.actualPageText || '')
+    .replace(/---+\s*\[?صفحة\s*\d+\]?\s*---+/g, ' ')
+    .replace(/\[مصدر\s+[^\]]*\]/g, ' ')
+    .replace(/\[صفحة\s+مصوّرة\s+أو\s+تحتوي\s+على\s+رسومات\s+وأشكال\s+توضيحية\]/g, ' ')
+    .trim();
+
+  // If the page actually contains math/probability indicators, keep the caption
+  if (rawPage && REAL_PAGE_MATH_EVIDENCE_RE.test(rawPage)) {
+    return cleanCaption;
+  }
+
+  // Extract a clean short heading/snippet from the actual page text when available
+  if (rawPage) {
+    const firstMeaningfulLine = rawPage
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[-*•#\d.)\s]+/, '').trim())
+      .find((l) => l.length >= 8 && /[\u0600-\u06FFa-zA-Z]{4,}/.test(l));
+    if (firstMeaningfulLine) {
+      const clipped =
+        firstMeaningfulLine.length > 110
+          ? `${firstMeaningfulLine.slice(0, 110).trim()}…`
+          : firstMeaningfulLine;
+      return `من محتوى صفحة ${options.pageNumber}: ${clipped}`;
+    }
+  }
+
+  return fallbackLabel;
+}
 

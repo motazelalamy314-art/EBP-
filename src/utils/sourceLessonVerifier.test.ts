@@ -413,3 +413,74 @@ test('verifySourcesForLessonClient flips containsLesson to false when all matche
     (globalThis as { localStorage?: Storage }).localStorage = prevStorage;
   }
 });
+
+test('classifyBookPageNoise rejects Azhar-only exercise pages and replacement-char OCR corruption, and verifySourcesForLessonClient forwards siblingLessons', async () => {
+  const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const memStorage = createMemoryStorage();
+  (globalThis as { localStorage?: Storage }).localStorage = memStorage as unknown as Storage;
+
+  try {
+    assert.equal(
+      classifyBookPageNoise(
+        'أسئلة خاصة بطلاب الأزهر الشريف\nالسؤال الأول: اختر الإجابة الصحيحة مما بين القوسين\nعلل لما يأتي في ضوء دراستك لمفهوم التفكير.'
+      ),
+      'non_lesson_exercise'
+    );
+    assert.equal(
+      classifyBookPageNoise('مهارات التفكير \uFFFD\uFFFD\uFFFD نص مشوه غير مقروء'),
+      'illegible'
+    );
+
+    const philoSource = makeSource({
+      id: 'philo-skills-book',
+      subjectId: 'philosophy',
+      title: 'كتاب الفلسفة أولى ثانوي',
+      content: [
+        '--- [صفحة 18] ---',
+        'أسئلة خاصة بطلاب الأزهر\nاختر الإجابة الصحيحة حول تعريف التفكير.',
+        '',
+        '--- [صفحة 24] ---',
+        'مهارات التفكير الفلسفي: مهارة الشك المنهجي ومهارة النقد ومهارة الحوار والتسامح الفكري.',
+      ].join('\n'),
+    });
+
+    const captured: { body: { siblingLessons?: string[] } | null } = { body: null };
+    const res = await verifySourcesForLessonClient({
+      subject: 'الفلسفة والمنطق',
+      branchTitle: 'الفلسفة',
+      lessonTitle: 'مهارات التفكير الفلسفي',
+      siblingLessons: ['تعريف التفكير وأهميته', 'أساليب التفكير'],
+      sources: [philoSource],
+      fetchFn: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        captured.body = JSON.parse(String(init?.body || '{}'));
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            fallbackUsed: false,
+            results: [
+              {
+                sourceId: 'philo-skills-book',
+                containsLesson: true,
+                confidence: 0.92,
+                matchedPages: [18, 24],
+                relevantExcerpt: 'مهارات التفكير الفلسفي',
+                reason: 'يشرح مهارات التفكير الفلسفي في صفحة 24.',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+
+    assert.deepEqual(captured.body?.siblingLessons, [
+      'تعريف التفكير وأهميته',
+      'أساليب التفكير',
+    ]);
+    assert.deepEqual(res.verificationMap['philo-skills-book'].matchedPages, [24]);
+    assert.deepEqual(res.verificationMap['philo-skills-book'].rejectedPages, [18]);
+  } finally {
+    (globalThis as { localStorage?: Storage }).localStorage = prevStorage;
+  }
+});
+
