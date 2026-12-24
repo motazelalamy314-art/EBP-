@@ -39,8 +39,10 @@ import {
   isEnglishStemSubject,
   isLessonLockedForMode,
   isLessonRequiredForMode,
+  isScriptBeatLabel,
   isStrictArabicSubject,
   shouldRespondInEnglish,
+  splitScriptIntoSpeechChunks,
   validateStudyRoomInput,
   verifyOutputMatchesLesson,
 } from '../utils/studyLogic';
@@ -232,8 +234,11 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     }
   }, [prefill, onClearPrefill, state.subjects, selectedMode]);
 
+  const speechCancelledRef = useRef(false);
+
   useEffect(() => {
     return () => {
+      speechCancelledRef.current = true;
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -672,6 +677,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         : isEnglishLesson
           ? `Start immediately with \`## Secret Keyword\` followed by ONE short, punchy, rhythmic, catchy, easy-to-pronounce memory hook (strictly 5–12 words in natural English—NOT a dry textbook definition or long sentence; style example: "Split the angle, match the sides, slice the base!"). Then explain every section, heading, intro, worked example, and concept of "${topicDisplay}" deeply and thoroughly in pure, natural English using standard English subject terminology (e.g., angle bisector, side, vertex, segment, ratio). Do NOT write in Egyptian Arabic, do NOT use Egyptian filler phrases or translated Arabic headings, and NEVER echo formatting notes or prompt instructions. Use clean LaTeX equations ($...$ or $$...$$) with accurate = signs (double-escape \\\\frac, \\\\sqrt, \\\\times inside \`\`\`diagram JSON), crisp Markdown comparison tables, step-by-step worked examples and "Why / What If" exam questions, a high-contrast \`\`\`svg figure (#0b1528 background, bright #38bdf8/#34d399/#fbbf24 strokes, white #f8fafc labels) matching exact vertex labels and values when geometric, and end with \`## Edge Cases & Exceptions\`.`
           : `ابدأ الشرح مباشرة بقسم بعنوان \`## كلمة السر\` يحتوي هوك حفظ عربي يومي شعبي قصير وإيقاعي (من 6 إلى 9 كلمات تقريباً) فيها إيقاع واضح وتكرار مقصود (تكرار كلمة قصيرة أو تركيب متوازي أو قافية خفيفة على شطرين سريعين) بكلمات وأفعال يومية سهلة (مثل: «تقل»، «تفرش»، «تكش» بدلاً من «تنخفض»، «تمدد») مع دمج المصطلح العلمي أو التقني **بالإنجليزية دون ترجمة أو تعريب** مثل \`troposphere\` أو \`mesosphere\` أو \`carbon dioxide\` أو \`data analysis\` أو \`angle bisector\` أو \`exterior angle bisector\` وبمسافة نظيفة بعد «الـ» (مثال: «الـ angle bisector: جنب على جنب، جزء على جزء!» — ممنوع «الـangle»). **ممنوع تماماً** الكلمات المتكلفة أو الدرامية زي «وقار»، أو الجمل الطويلة متعددة الفقرات، أو شعار إنجليزي فقط مثل "Split the angle, match the sides, slice the base!" أو تعريف مدرسي جاف مثل "المنصف الداخلي بيقسم الضلع المقابل لجزأين...". وبعدها مباشرةً **استبدل قسم «مقدمة» بقسم بعنوان \`## فك الشفرة\`** تشرح فيه بإيجاز ووضوح ليه اخترنا «كلمة السر» دي تحديداً وإزاي إيقاعها وتكرارها والصورة الذهنية فيها متصلة بالقاعدة أو الآلية الأساسية للدرس (ممنوع فتح قسم «## مقدمة»). وبعدها اشرح كل عنصر وكل محور وكل فقرة في درس "${topicDisplay}" من أول صفحة حتى آخر صفحة بالتفصيل العميق الكامل بأسلوب عربي مصري يومي شعبي وسهل (مثل: «تقل»، «تفرش»، «تكش» بدلاً من الكلمات الرسمية الثقيلة مثل: «تنخفض»، «تمدد») والعناوين العربية **مع كتابة جميع المصطلحات العلمية والتقنية بالإنجليزية مباشرةً دون ترجمة أو تعريب حرفي** (مثل: \`troposphere\`, \`mesosphere\`, \`carbon dioxide\`, \`data analysis\`, \`exterior angle bisector\`, \`angle bisector\`, \`side\`, \`opposite side\`, \`adjacent sides\`, \`base\`, \`segment\`, \`vertex\`, \`ratio\`) **بدلاً من بدائل عربية زي «الضلع المقابل»، «الضلعين المجاورين»، «امتداد»، أو «بره»** عند الإشارة لنفس المفاهيم، **وممنوع إلصاق «الـ» مباشرةً بالكلمة الإنجليزية** (اكتب دائماً \`الـ exterior angle bisector\` أو \`الـ troposphere\` أو \`مفهوم data analysis\`)، ودون تحويل الشرح كله للإنجليزية، وبأسلوب سلس بدون حشو وسوم مصادر خام أو معرفات يوتيوب أو تسريب أي ملاحظات تنسيق/برومبت (ضع المراجع المقروءة مثل «المعاصر - ص 283» أو «فيديو الشرح - دقيقة 02:15» فقط في نهاية الأقسام أو في قسم ختامي «## المصادر المستخدمة في الشرح»)، مع تضمين الشرح العميق لكل عنصر فرعي، والعوامل والعلاقات مع كتابة كل معادلة بصيغة LaTeX سليمة بعلامة التساوي (=) الصحيحة مثل $V = f \\cdot \\lambda$ و $t_F = (1.8 \\times t_C) + 32$ دون استبدال (=) بعلامة (-)، وجداول مقارنة Markdown منظمة، وأمثلة تطبيقية وأسئلة "علل / ماذا يحدث إذا" (مع الحفاظ على مسافة طبيعية واضحة وعلامات ترقيم سليمة في كل مثال عربي خاصةً مع التشكيل والتأكد حرفياً أن كل كلمة مستهدفة في السؤال موجودة بنصّها داخل المثال المرفق)، ورسم توضيحي دقيق عالي التباين يطابق المثال المشروح حرفياً (إذا كان الدرس أو المثال هندسياً أو رياضياً أو مكانياً مثل مثلث أو angle bisector أو توازي أو دائرة فارسمه بصيغة \`\`\`svg بوضوح وتباين عالٍ على خلفية \`#0b1528\` مع خطوط مشرقة \`#38bdf8\` و\`#34d399\` و\`#fbbf24\` وكتابة نفس أسماء الرؤوس وأطوال الأضلاع والقياسات من المثال بدلاً من صناديق مخطط انسيابي رأسية داكنة؛ أما للمقارنات أو التسلسل المفاهيمي فاستخدم بطاقات \`\`\`diagram واضحة بمضاعفة الشرطة المائلة \\\\frac داخل JSON)، وقسم الحالات الشاذة والاستثناءات.`;
+      const isScriptMode = selectedMode === 'script';
+      const scriptDefaultInstruction = isStrictArabic
+        ? `اكتب اسكريبت صوتي واضح ومنظم لدرس "${topicDisplay}" بالعامية المصرية البسيطة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية نهائياً). التزم بدقة تامة بمصطلحات المنهج حرفياً كما وردت في المصادر (مثلاً في الفلسفة: «القابلية للاستهواء» وليس «القابلية للاستواء»، و«التعصب والتطرف» وليس «تطرف المعرفة»). قسّم الاسكريبت لأجزاء مريحة للعين والأذن بينها أسطر فارغة وبسطر تمهيدي قصير ينتهي بنقطتين (:) بدون أي علامات ماركداون أو نقاط أو أرقام أو جداول: بداية الحلقة والخُطّاف، ثم محاور الدرس الأساسية بفقرات قصيرة من جملتين إلى أربع جمل لكل فقرة مع وقفات وترقيم طبيعي للقراءة الصوتية، ثم وقفة سريعة لتثبيت الحفظ، ثم الحالات الشاذة والاستثناءات، ثم قفلة الحلقة.`
+        : `اكتب اسكريبت صوتي واضح ومنظم لدرس "${topicDisplay}" بالعامية المصرية الطبيعية مع الحفاظ على المصطلحات العلمية والتقنية بالإنجليزية ودون تحريف أو اختراع مصطلحات. قسّم الاسكريبت لأجزاء مريحة للعين والأذن بينها أسطر فارغة وبسطر تمهيدي قصير ينتهي بنقطتين (:) بدون أي علامات ماركداون أو نقاط أو أرقام أو جداول: بداية الحلقة والخُطّاف، ثم محاور الدرس الأساسية بفقرات قصيرة من جملتين إلى أربع جمل مع وقفات وترقيم طبيعي للقراءة الصوتية، ثم وقفة سريعة لتثبيت الحفظ، ثم الحالات الشاذة والاستثناءات، ثم قفلة الحلقة.`;
       const promptParts = isEnglishLesson
         ? [
             `Subject: ${currentSubjectDisplay}`,
@@ -706,12 +715,16 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               : userQuestion.trim()
                 ? isDetailedMode
                   ? `${detailedDefaultInstruction}\nطلب / توجيه إضافي من الطالب:\n${userQuestion.trim()}`
-                  : `طلب / سؤال الطالب:\n${userQuestion.trim()}`
+                  : isScriptMode
+                    ? `${scriptDefaultInstruction}\nطلب / توجيه إضافي من الطالب:\n${userQuestion.trim()}`
+                    : `طلب / سؤال الطالب:\n${userQuestion.trim()}`
                 : isExamMode
                   ? `أنشئ "${currentModeMeta.label}" على "${topicDisplay}" وفقاً لمواصفات الورقة الامتحانية والنماذج الاسترشادية الرسمية للوزارة.`
                   : isDetailedMode
                     ? detailedDefaultInstruction
-                    : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
+                    : isScriptMode
+                      ? scriptDefaultInstruction
+                      : `اشرح موضوع "${topicDisplay}" وفقاً لقواعد الوضع المحدد بدقة.`,
           ].filter(Boolean);
 
       const verifiedLookupForImages =
@@ -879,6 +892,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
   const handleSpeakScript = () => {
     if (isStudyLocked) {
+      speechCancelledRef.current = true;
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -892,47 +906,75 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     }
 
     if (isSpeaking) {
+      speechCancelledRef.current = true;
       window.speechSynthesis.cancel();
       setIsSpeaking(false);
       return;
     }
 
     setTtsNotice('');
-    const utterance = new SpeechSynthesisUtterance(responseText);
+    window.speechSynthesis.cancel();
+    speechCancelledRef.current = false;
+
+    const chunks = splitScriptIntoSpeechChunks(responseText);
+    if (chunks.length === 0) return;
+
     const voices = window.speechSynthesis.getVoices();
     const respLatin = (responseText.slice(0, 2000).match(/[A-Za-z]/g) || []).length;
     const respArabic = (responseText.slice(0, 2000).match(/[\u0600-\u06FF]/g) || []).length;
     const isEnglishResponse = respLatin >= 40 && respArabic <= respLatin * 0.2;
-    if (isEnglishResponse) {
-      const englishVoice =
-        voices.find((v) => v.lang.toLowerCase().startsWith('en-us')) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith('en'));
-      if (englishVoice) {
-        utterance.voice = englishVoice;
-      }
-      utterance.lang = 'en-US';
-    } else {
-      const arabicVoice =
-        voices.find((v) => v.lang.toLowerCase().startsWith('ar-eg')) ||
+    const selectedVoice = isEnglishResponse
+      ? voices.find((v) => v.lang.toLowerCase().startsWith('en-us')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('en'))
+      : voices.find((v) => v.lang.toLowerCase().startsWith('ar-eg')) ||
         voices.find((v) => v.lang.toLowerCase().startsWith('ar'));
-      if (arabicVoice) {
-        utterance.voice = arabicVoice;
-      }
-      utterance.lang = 'ar-EG';
-    }
-    utterance.rate = 0.98;
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => {
-      setIsSpeaking(false);
-      setTtsNotice(
-        isEnglishResponse
-          ? 'Unable to start English speech synthesis on this device.'
-          : 'تعذر تشغيل الصوت العربي على هذا الجهاز.'
-      );
-    };
 
     setIsSpeaking(true);
-    window.speechSynthesis.speak(utterance);
+
+    const speakChunkAt = (index: number) => {
+      if (speechCancelledRef.current || index >= chunks.length) {
+        setIsSpeaking(false);
+        return;
+      }
+
+      const utterance = new SpeechSynthesisUtterance(chunks[index]);
+      if (selectedVoice) {
+        utterance.voice = selectedVoice;
+      }
+      utterance.lang = isEnglishResponse ? 'en-US' : 'ar-EG';
+      utterance.rate = 0.98;
+      utterance.onend = () => {
+        if (speechCancelledRef.current) {
+          setIsSpeaking(false);
+          return;
+        }
+        if (index + 1 < chunks.length) {
+          window.setTimeout(() => {
+            if (!speechCancelledRef.current) {
+              speakChunkAt(index + 1);
+            }
+          }, 220);
+        } else {
+          setIsSpeaking(false);
+        }
+      };
+      utterance.onerror = () => {
+        if (speechCancelledRef.current) {
+          setIsSpeaking(false);
+          return;
+        }
+        setIsSpeaking(false);
+        setTtsNotice(
+          isEnglishResponse
+            ? 'Unable to start English speech synthesis on this device.'
+            : 'تعذر تشغيل الصوت العربي على هذا الجهاز.'
+        );
+      };
+
+      window.speechSynthesis.speak(utterance);
+    };
+
+    speakChunkAt(0);
   };
 
   const handleSaveToLibrary = () => {
@@ -1619,18 +1661,42 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             </div>
           )}
 
-          {/* Mode 2: Spoken Script strictly rendered as clean narrative paragraphs */}
+          {/* Mode 2: Spoken Script structured into scannable spoken beats and short paragraphs */}
           {selectedMode === 'script' && (
             <div
               data-lesson-scale={lessonScale}
+              data-testid="spoken-script-view"
               className="space-y-4 text-base leading-8 text-slate-800 dark:text-slate-200"
             >
               {responseText
                 .split(/\n\s*\n/)
-                .filter((p) => p.trim())
-                .map((paragraph, idx) => (
-                  <p key={idx}>{paragraph.trim()}</p>
-                ))}
+                .flatMap((block) => {
+                  const trimmed = block.trim();
+                  if (!trimmed) return [];
+                  const lines = trimmed
+                    .split(/\r?\n/)
+                    .map((l) => l.trim())
+                    .filter(Boolean);
+                  if (lines.length > 1 && lines.some((l) => isScriptBeatLabel(l))) {
+                    return lines;
+                  }
+                  return [trimmed];
+                })
+                .map((paragraph, idx) =>
+                  isScriptBeatLabel(paragraph) ? (
+                    <h4
+                      key={idx}
+                      data-testid="script-beat-label"
+                      className="text-sm sm:text-base font-bold text-indigo-700 dark:text-indigo-400 pt-3 first:pt-0 pb-1.5 border-b border-slate-200/80 dark:border-slate-800"
+                    >
+                      {paragraph.trim()}
+                    </h4>
+                  ) : (
+                    <p key={idx} className="leading-8">
+                      {paragraph.trim()}
+                    </p>
+                  )
+                )}
             </div>
           )}
 

@@ -53,6 +53,9 @@ ${EGYPTIAN_ARABIC_SYSTEM_RULE}
 export const STRICT_ARABIC_SYSTEM_INSTRUCTION =
   'جاوب بالعامية المصرية البسيطة والمباشرة فقط (زي: إزيك، عشان، دلوقتي، يعني إيه، خلينا نفهم). ممنوع تماماً استخدام اللغة العربية الفصحى، وممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية أو رموز أجنبية أو اختصارات تاريخية أجنبية أو مصطلحات علمية أو فلسفية أو تقنية بغير العربية. التزم بكتابة كل كلمة وعنوان وشرح ومفهوم وتاريخ وسؤال وتوضيح بالعامية المصرية الخالصة فقط حتى لو المصدر المرفق أو الموقع أو الصورة تحتوي على كلمات أجنبية.';
 
+export const HUMANITIES_TERM_ACCURACY_RULE =
+  'قواعد دقة المصطلحات المنهجية العربية (التزام إلزامي): راجع كل مصطلح من مصطلحات المنهج المصري حرفياً قبل كتابته والتزم بالنص الدقيق للمصادر المرفوعة دون تحريف أو اختراع مصطلحات بديلة. في الفلسفة والمنطق مثلاً، اكتب بدقة تامة: «القابلية للاستهواء» (ممنوع تماماً «القابلية للاستواء»)، و«التعصب والتطرف» (ممنوع تماماً اختراع «تطرف المعرفة»)، و«تغليب العاطفة على العقل»، و«التسرع في إصدار الأحكام»، و«عدم الدقة في استخدام اللغة»، و«نقص المعلومات»، و«الهيمنة والسيطرة»، و«صعوبة المشكلة». لا تنسب أي مصطلح غير موجود في الدرس، ولا تغيّر حروف المصطلح المنهجي أبداً.';
+
 export const STRICT_ARABIC_BASE_PERSONA = `أنت معلم مصري خبير ومتخصص في منهج الصف الأول الثانوي (نظام البكالوريا المصرية الجديدة).
 التزم التزاماً مطلقاً بالعامية المصرية البسيطة والمباشرة فقط (ممنوع الفصحى) دون أي كلمات إنجليزية أو حروف لاتينية أو مصطلحات أجنبية حتى عند الاقتباس من المصادر أو المواقع، واعتمد بشكل أساسي على مصادر الطالب المرفوعة والنشطة والصور المرفقة إن وُجدت، ولا تخترع معلومات خارج نطاق المنهج.`;
 
@@ -1652,15 +1655,28 @@ ${exceptionsRuleMarkdown}`,
 
         script: `وضع الشرح: "اسكريبت" (قواعد صارمة جداً - لازم تلتزم بيها حرفياً)
 - قدّم نفس الشرح التفصيلي العميق لوضع «بالتفصيل» شامل كل التفاصيل والاستثناءات، بس بأسلوب كلام حواري لطيف وسهل ومباشر بالعامية المصرية البسيطة والطبيعية فقط (معد للقراءة الصوتية وممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).
+- **دقة المصطلحات المنهجية الإلزامية:** ${HUMANITIES_TERM_ACCURACY_RULE}
 - ضيف في كلامك اختصارات ذهنية وحيل حفظ بسيطة ومبتكرة تسهل الفهم وتثبّت المعلومة في دماغ الطالب بسرعة، واستشهد بالمصادر والصور المرفقة.
-- قيود التنسيق الإجبارية الصارمة:
-  1. المخرجات لازم تكون فقرات سردية متصلة ومتدفقة فقط.
-  2. ممنوع منعاً باتاً استخدام أي نقاط نقطية (زي * أو - أو •).
-  3. ممنوع منعاً باتاً استخدام أي قوائم مرقمة (1. 2. 3.).
-  4. ممنوع منعاً باتاً استخدام أي عناوين ماركداون (# أو ## أو ###).
-  5. ممنوع منعاً باتاً استخدام أي جداول ماركداون (| --- |).
-- ابدأ الكلام بمقدمة جذابة ترحب بالطالب وتشد انتباهه للدرس، واتنقل بسلاسة بين الأفكار بروابط كلامية طبيعية.
-- **في الفقرة الأخيرة من النص (قبل الخاتمة الودودة مباشرة):** اذكر كل الحالات الشاذة والاستثناءات الخاصة بالقاعدة المشروحة في صورة فقرة سردية متصلة من غير أي نقاط أو عناوين.`,
+- **تقسيم الاسكريبت لأجزاء وفقرات مريحة للقراءة الصوتية (ممنوع كتابة كتلة نص واحدة متصلة!):**
+  1. قسّم الاسكريبت لفقرات قصيرة ومريحة للعين والأذن (كل فقرة من جملتين إلى أربع جمل واضحة فقط، وبين كل جزء وجزء سطر فارغ كامل).
+  2. ابدأ كل جزء رئيسي بسطر تمهيدي قصير ومسموع بدون علامات ماركداون وينتهي بنقطتين فوق بعض (:) مثل:
+     بداية الحلقة والخُطّاف:
+     (فقرة ترحيبية جذابة تشد انتباه الطالب وتدخل في فكرة الدرس)
+     أولاً، المحور الأول (مثلاً العوامل الذاتية اللي جواك):
+     (فقرات قصيرة متتابعة بينها أسطر فارغة، مع فواصل ووقفات طبيعية مناسبة للنطق الصوتي)
+     ثانياً، المحور الثاني (مثلاً العوامل الموضوعية اللي حواليك):
+     (فقرات قصيرة متتابعة تغطي كل عناصر الدرس ومفاهيمه بدقة)
+     وقفة سريعة لتثبيت الحفظ:
+     (اختصار ذهني وإيقاعي سريع يفكّر الطالب بالدرس كله)
+     الحالات الشاذة والاستثناءات:
+     (فقرة سردية واضحة تشمل كل الحالات الشاذة والاستثناءات الخاصة بالقاعدة المشروحة)
+     قفلة الحلقة:
+     (خاتمة ودودة ومشجعة في جملتين تلاتة)
+  3. ممنوع منعاً باتاً استخدام أي نقاط نقطية (زي * أو - أو •).
+  4. ممنوع منعاً باتاً استخدام أي قوائم مرقمة (1. 2. 3.).
+  5. ممنوع منعاً باتاً استخدام أي عناوين ماركداون (# أو ## أو ###).
+  6. ممنوع منعاً باتاً استخدام أي جداول ماركداون (| --- |).
+  7. استخدم علامات ترقيم طبيعية (فواصل، ونقاط، وعلامات استفهام/تعجب) كوقفات صوتية مريحة في القراءة الصوتية، وتجنب تكديس أكتر من أربع جمل في فقرة واحدة.`,
 
         qa: `وضع الشرح: "اجابة سؤال"
 - جاوب على سؤال الطالب إجابة مباشرة ودقيقة بالعامية المصرية الواضحة فقط (ممنوع الفصحى وممنوع أي كلمات إنجليزية أو حروف لاتينية).
@@ -1720,15 +1736,26 @@ ${exceptionsRuleMarkdown}`,
 
         script: `وضع الشرح: "اسكريبت" (قواعد صارمة جداً - يجب الالتزام بها حرفياً)
 - اكتب سكريبت تعليمي يشرح نفس التفاصيل العميقة لوضع «بالتفصيل» (شاملاً الحالات الشاذة والاستثناءات)، ولكن بأسلوب حواري لطيف وسهل وقريب للطالب بالعامية المصرية الطبيعية، مع نطق وكتابة المصطلحات العلمية والرياضية بالإنجليزية بسلاسة والاستناد للمصادر والصور المرفقة.
+- راجع كل مصطلح علمي أو منهجي حرفياً قبل كتابته والتزم بالنص الدقيق للمصادر المرفوعة دون تحريف أو اختراع مصطلحات بديلة.
 - أضف في حديثك اختصارات ذهنية وحيل حفظ ومذاكرة سهلة (Memory Shortcuts / Tricks) لتسهيل استيعاب الدرس وتذكر قواعده على الطالب.
-- قيود التنسيق الإجبارية الصارمة:
-  1. المخرجات يجب أن تكون فقرات سردية متصلة ومتدفقة فقط (Continuous flowing narrative paragraphs ONLY).
-  2. ممنوع منعاً باتاً استخدام أي نقاط نقطية (Bullet points مثل * أو - أو •).
-  3. ممنوع منعاً باتاً استخدام أي قوائم مرقمة (1. 2. 3.).
-  4. ممنوع منعاً باتاً استخدام أي عناوين ماركداون (# أو ## أو ###).
-  5. ممنوع منعاً باتاً استخدام أي جداول ماركداون (| --- |).
-- ابدأ الاسكريبت بمقدمة جذابة (Hook) ترحب بالطالب وتشد انتباهه للدرس، وانتقل بسلاسة بين الأفكار باستخدام روابط كلامية طبيعية.
-- **في الفقرة الأخيرة من الاسكريبت (قبل الخاتمة الودودة مباشرة):** اذكر جميع الحالات الشاذة والاستثناءات الخاصة بالقاعدة المشروحة في صورة فقرة سردية متصلة بدون أي نقاط أو عناوين.`,
+- **تقسيم الاسكريبت لأجزاء وفقرات مريحة للقراءة الصوتية (ممنوع كتابة كتلة نص واحدة متصلة!):**
+  1. قسّم الاسكريبت لفقرات قصيرة ومريحة للعين والأذن (من جملتين إلى أربع جمل لكل فقرة، وبين كل جزء وجزء سطر فارغ كامل).
+  2. ابدأ كل جزء رئيسي بسطر تمهيدي قصير ومسموع بدون علامات ماركداون وينتهي بنقطتين فوق بعض (:) مثل:
+     بداية الحلقة والخُطّاف:
+     (مقدمة جذابة ترحب بالطالب وتشد انتباهه للدرس)
+     أولاً، الفكرة الأساسية:
+     (فقرات قصيرة متتابعة تغطي الشرح والأمثلة)
+     وقفة سريعة لتثبيت الحفظ:
+     (اختصار ذهني سريع لتذكر الدرس)
+     الحالات الشاذة والاستثناءات:
+     (جميع الحالات الشاذة والاستثناءات الخاصة بالقاعدة المشروحة في صورة فقرة سردية واضحة)
+     قفلة الحلقة:
+     (خاتمة ودودة ومشجعة)
+  3. ممنوع منعاً باتاً استخدام أي نقاط نقطية (Bullet points مثل * أو - أو •).
+  4. ممنوع منعاً باتاً استخدام أي قوائم مرقمة (1. 2. 3.).
+  5. ممنوع منعاً باتاً استخدام أي عناوين ماركداون (# أو ## أو ###).
+  6. ممنوع منعاً باتاً استخدام أي جداول ماركداون (| --- |).
+  7. استخدم علامات ترقيم طبيعية (فواصل، ونقاط، وعلامات استفهام/تعجب) كوقفات صوتية مريحة في القراءة الصوتية.`,
 
         qa: `وضع الشرح: "اجابة سؤال"
 - أجب على سؤال الطالب إجابة مباشرة ودقيقة بالعامية المصرية مع الحفاظ على المصطلحات العلمية والرياضية بالإنجليزية.
@@ -2299,7 +2326,7 @@ export function buildPart2ContinuationPrompt(params: {
       'Continue immediately in pure, natural English with zero Arabic mixing, covering every remaining section thoroughly:',
       numberedList || 'Finish all remaining sections of the lesson thoroughly.',
       modeId === 'script'
-        ? 'Keep continuous flowing paragraphs only (no headings, bullets, or tables) and close with the edge cases and exceptions.'
+        ? 'Keep clean, short spoken paragraphs (2–4 sentences each) separated by blank lines with concise beat cue lines ending in a colon (no markdown headings, bullets, numbers, or tables), and close with the edge cases and exceptions.'
         : 'Keep standard English terminology, accurate LaTeX formulas (`$...$` / `$$...$$`, double-escaped `\\\\frac` inside ```diagram JSON), high-contrast ```svg figures when geometric, and close with `## Edge Cases & Exceptions`.',
     ].join('\n\n');
   }
@@ -2311,7 +2338,7 @@ export function buildPart2ContinuationPrompt(params: {
       'كمّل الشرح فوراً وبنفس العمق التفصيلي من النقطة اللي وقفت عندها بالظبط، وغطّي كل المحاور والأقسام المتبقية دي بالكامل حتى آخر صفحة في الدرس:',
       numberedList || 'استكمال باقي محاور الدرس المتأخرة بالتفصيل الكامل حتى نهاية الدرس.',
       modeId === 'script'
-        ? 'التزم تماماً بفقرات سردية متصلة فقط بدون أي عناوين أو نقاط أو جداول، واختم بفقرة الحالات الشاذة والاستثناءات الخاصة بالقاعدة.'
+        ? 'التزم بتقسيم الكلام لفقرات قصيرة ومريحة (جملتين إلى أربع جمل لكل فقرة) وبينها أسطر فارغة وبسطر تمهيدي قصير ينتهي بنقطتين (:) بدون أي عناوين ماركداون أو نقاط أو جداول، وراجع دقة المصطلحات المنهجية حرفياً (مثل «القابلية للاستهواء» وليس «القابلية للاستواء»)، واختم بفقرة الحالات الشاذة والاستثناءات ثم قفلة الحلقة.'
         : 'التزم بالعامية المصرية الخالصة فقط (صفر كلمات إنجليزية أو حروف لاتينية)، ولا تكرر أي بطاقة صفحة مصدر سبق ذكرها، واختم بقسم واضح بعنوان `## الحالات الشاذة والاستثناءات الخاصة بالقاعدة`.',
     ].join('\n\n');
   }
@@ -2322,7 +2349,7 @@ export function buildPart2ContinuationPrompt(params: {
     'أكمل الشرح فوراً وبنفس العمق المنهجي والفيزيائي/العلمي الكامل من النقطة التي توقفت عندها، وغطِّ **كل محور من المحاور المتبقية التالية بالكامل حتى آخر صفحة في الدرس**:',
     numberedList || 'استكمال جميع المحاور والأقسام المتبقية في الدرس بالتفصيل الكامل حتى النهاية.',
     modeId === 'script'
-      ? 'التزم بفقرات سردية متصلة فقط بدون عناوين أو نقاط أو جداول، واختم بفقرة الحالات الشاذة والاستثناءات.'
+      ? 'التزم بفقرات قصيرة ومريحة (جملتين إلى أربع جمل لكل فقرة) بينها أسطر فارغة وبسطر تمهيدي قصير ينتهي بنقطتين (:) بدون أي عناوين ماركداون أو نقاط أو جداول، واختم بفقرة الحالات الشاذة والاستثناءات ثم قفلة الحلقة.'
       : 'حافظ بدقة على المصطلحات الإنجليزية/اللاتينية وسلامة علامات التساوي (`=`) والعمليات (`+`, `-`, `\\times`, `\\div`, `\\rightarrow`) داخل معادلات LaTeX (`$ ... $` / `$$ ... $$`)، واكتب أي مخطط `mermaid` بعناوين إنجليزية/لاتينية فقط داخل علامات تنصيص مزدوجة (`NodeA["Concept A"] --> NodeB["Concept B"]`)، واختم بقسم واضح بعنوان `## الحالات الشاذة والاستثناءات الخاصة بالقاعدة`.',
   ].join('\n\n');
 }
@@ -2612,12 +2639,92 @@ ${STRICT_ARABIC_SYSTEM_INSTRUCTION}
 ${contextHeader}${languageContextLine}${sourcesBlock}${finalStrictReminder}`;
 }
 
+const PHILOSOPHY_SUBJECT_RE = /فلسف|منطق|philosophy|logic/i;
+
 /**
- * Ensures spoken script output strictly adheres to continuous narrative paragraphs
- * without markdown headers, bullet lists, numbered lists, or markdown tables.
+ * Deterministically repairs known exact Arabic curriculum term hallucinations/typos
+ * (e.g. "القابلية للاستواء" -> "القابلية للاستهواء", and in philosophy/logic
+ * "تطرف المعرفة" -> "التعصب والتطرف") without altering unrelated text.
  */
-export function sanitizeSpokenScript(rawText: string): string {
-  const lines = rawText.split(/\r?\n/);
+export function normalizeArabicCurriculumTypos(
+  text: string,
+  options?: { subjectId?: string; subjectNameAr?: string }
+): string {
+  if (!text || typeof text !== 'string') return '';
+  let out = text
+    .replace(/القابل(?:ية|يه)\s+للاستواء/g, 'القابلية للاستهواء')
+    .replace(/قابل(?:ية|يه)\s+للاستواء/g, 'قابلية للاستهواء')
+    .replace(
+      /للاستواء\s+(الفكري|النفسي|السريع|الأعمى|الاعمى|دون\s+نقد|بدون\s+نقد|بسرعة|بسرعه)/g,
+      'للاستهواء $1'
+    );
+
+  const isPhilosophy =
+    options?.subjectId === 'philosophy' ||
+    PHILOSOPHY_SUBJECT_RE.test(options?.subjectNameAr || '');
+
+  if (isPhilosophy) {
+    out = out
+      .replace(/تطرف\s+المعرف(?:ة|ه)/g, 'التعصب والتطرف')
+      .replace(/التطرف\s+المعرفي/g, 'التعصب والتطرف');
+  }
+
+  return out;
+}
+
+/**
+ * Detects a concise standalone spoken-script beat/part cue line (no markdown prefix,
+ * ending in a colon, e.g. "أولاً، العوامل الذاتية (اللي جواك):").
+ */
+export function isScriptBeatLabel(paragraph: string): boolean {
+  const trimmed = (paragraph || '').trim();
+  if (!trimmed || trimmed.includes('\n')) return false;
+  if (trimmed.length < 3 || trimmed.length > 72) return false;
+  if (!/[:：]$/.test(trimmed)) return false;
+  if (!/[\u0621-\u064Aa-zA-Z]{2,}/.test(trimmed)) return false;
+  // Reject multi-sentence blocks or sentences ending in ! / ؟ before colon
+  const withoutTrailingColon = trimmed.slice(0, -1).trim();
+  if (/[!؟?]/.test(withoutTrailingColon)) return false;
+  if ((withoutTrailingColon.match(/\./g) || []).length >= 2) return false;
+  return true;
+}
+
+/**
+ * Breaks an overly dense wall-of-text paragraph into shorter, scannable 2-sentence
+ * paragraphs separated by blank lines while leaving short paragraphs intact.
+ */
+function splitDenseScriptParagraph(paragraph: string): string[] {
+  const trimmed = paragraph.trim();
+  if (!trimmed) return [];
+  if (trimmed.length < 340) return [trimmed];
+
+  const sentenceMatches = trimmed.match(/[^.!?؟]+[.!?؟]+(?:\s+|$)|[^.!?؟]+$/g);
+  if (!sentenceMatches || sentenceMatches.length < 3) {
+    return [trimmed];
+  }
+
+  const sentences = sentenceMatches.map((s) => s.trim()).filter(Boolean);
+  if (sentences.length < 3) return [trimmed];
+
+  const chunks: string[] = [];
+  for (let i = 0; i < sentences.length; i += 2) {
+    const group = sentences.slice(i, i + 2).join(' ').trim();
+    if (group) chunks.push(group);
+  }
+  return chunks.length > 0 ? chunks : [trimmed];
+}
+
+/**
+ * Ensures spoken script output strictly avoids markdown headers, bullet lists,
+ * numbered lists, or markdown tables while preserving/creating clean beat labels,
+ * blank-line paragraph breaks, and accurate curriculum terminology.
+ */
+export function sanitizeSpokenScript(
+  rawText: string,
+  options?: { subjectId?: string; subjectNameAr?: string }
+): string {
+  const corrected = normalizeArabicCurriculumTypos(rawText || '', options);
+  const lines = corrected.split(/\r?\n/);
   const cleanedLines: string[] = [];
 
   for (const line of lines) {
@@ -2657,14 +2764,87 @@ export function sanitizeSpokenScript(rawText: string): string {
     // Strip bold/italic markdown markers if isolated
     trimmed = trimmed.replace(/\*\*(.*?)\*\*/g, '$1').replace(/__(.*?)__/g, '$1');
 
+    // Keep standalone spoken beat cues visually separated with blank lines
+    if (isScriptBeatLabel(trimmed)) {
+      if (cleanedLines.length > 0 && cleanedLines[cleanedLines.length - 1] !== '') {
+        cleanedLines.push('');
+      }
+      cleanedLines.push(trimmed);
+      cleanedLines.push('');
+      continue;
+    }
+
+    // Auto-split any dense wall-of-text single line into short readable paragraphs
+    const splitParts = splitDenseScriptParagraph(trimmed);
+    if (splitParts.length > 1) {
+      if (cleanedLines.length > 0 && cleanedLines[cleanedLines.length - 1] !== '') {
+        cleanedLines.push('');
+      }
+      splitParts.forEach((part, idx) => {
+        cleanedLines.push(part);
+        if (idx < splitParts.length - 1) cleanedLines.push('');
+      });
+      continue;
+    }
+
     cleanedLines.push(trimmed);
   }
 
-  // Collapse multiple blank lines into paragraph breaks
+  // Collapse multiple blank lines into clean paragraph breaks
   return cleanedLines
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/**
+ * Splits a structured script into natural spoken chunks for sequential Web Speech API
+ * playback, stripping non-spoken bracketed stage cues like "[وقفة قصيرة]".
+ */
+export function splitScriptIntoSpeechChunks(scriptText: string): string[] {
+  const cleaned = (scriptText || '')
+    .replace(/\[(?:وقفة(?:\s+قصيرة|\s+طويلة|\s+سريعة)?|نفس|موسيقى|فاصل|تأثير[^\]]*)\]/gi, ' ')
+    .replace(/\((?:وقفة(?:\s+قصيرة|\s+سريعة)?|نفس)\)/gi, ' ')
+    .trim();
+  if (!cleaned) return [];
+
+  const blocks = cleaned
+    .split(/\n\s*\n+/)
+    .flatMap((block) =>
+      block
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+    );
+
+  const chunks: string[] = [];
+  for (const block of blocks) {
+    const normalized = isScriptBeatLabel(block)
+      ? block.replace(/[:：]$/, '')
+      : block.replace(/\s+/g, ' ').trim();
+    if (!normalized) continue;
+
+    if (normalized.length <= 420) {
+      chunks.push(normalized);
+      continue;
+    }
+
+    const sentences =
+      normalized.match(/[^.!?؟]+[.!?؟]+(?:\s+|$)|[^.!?؟]+$/g) || [normalized];
+    let current = '';
+    for (const s of sentences) {
+      const candidate = `${current} ${s.trim()}`.trim();
+      if (current && candidate.length > 420) {
+        chunks.push(current);
+        current = s.trim();
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) chunks.push(current);
+  }
+
+  return chunks;
 }
 
 export function hasDisallowedScriptFormatting(text: string): boolean {

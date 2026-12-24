@@ -11,6 +11,7 @@ import type { OcrImagePayload } from './pdfExtractor';
 import {
   EGYPTIAN_ARABIC_SYSTEM_RULE,
   ENGLISH_LESSON_MODE_MARKER,
+  HUMANITIES_TERM_ACCURACY_RULE,
   OFFICIAL_SUBJECTS,
   OPENROUTER_BACKEND_MODELS,
   STORAGE_KEY,
@@ -24,6 +25,7 @@ import {
   isEnglishStemSubject,
   isStrictArabicSubject,
   isVisualExplanationMode,
+  normalizeArabicCurriculumTypos,
   normalizeTeacherChatTurns,
   sanitizeForeignTokenizerGlitches,
   sanitizeSpokenScript,
@@ -1595,13 +1597,23 @@ export async function generateStudyContent(params: {
   ) {
     systemParts.push(ARABIC_GRAMMAR_ACCURACY_RULE);
   }
+  if (
+    strictArabic &&
+    !systemInstruction.includes(HUMANITIES_TERM_ACCURACY_RULE) &&
+    (subjectId === 'philosophy' || /فلسف|منطق/i.test(subjectNameAr || '') || modeId === 'script')
+  ) {
+    systemParts.push(HUMANITIES_TERM_ACCURACY_RULE);
+  }
   if (visualCitationBlock) {
     systemParts.push(visualCitationBlock);
   }
   const augmentedSystemInstruction = systemParts.filter(Boolean).join('\n\n');
 
   const finalizeStudyText = (raw: string): string => {
-    const scripted = modeId === 'script' ? sanitizeSpokenScript(raw) : raw;
+    const scripted =
+      modeId === 'script'
+        ? sanitizeSpokenScript(raw, { subjectId, subjectNameAr })
+        : normalizeArabicCurriculumTypos(raw, { subjectId, subjectNameAr });
     const cleanedInlineTags = cleanLeakedInlineSourceTags(scripted);
     const spacedArabic = preserveArabicExampleSpacing(cleanedInlineTags);
     const dedupedPages = deduplicatePageImageTags(spacedArabic);
@@ -1614,9 +1626,13 @@ export async function generateStudyContent(params: {
     const dedupedAfterClean = deduplicatePageImageTags(
       preserveArabicExampleSpacing(cleanLeakedInlineSourceTags(cleaned))
     );
+    const normalizedFinal = normalizeArabicCurriculumTypos(dedupedAfterClean, {
+      subjectId,
+      subjectNameAr,
+    });
     return webImageForbidden
-      ? stripWebImageDirectives(dedupedAfterClean)
-      : dedupedAfterClean;
+      ? stripWebImageDirectives(normalizedFinal)
+      : normalizedFinal;
   };
 
   if (settings.provider === 'ollama') {

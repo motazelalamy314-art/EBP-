@@ -1227,5 +1227,27 @@ test('buildOpenRouterPayload injects English citation/equation and diagram rules
   assert.equal(sysText.includes(VISUAL_DIAGRAM_SYSTEM_RULE), false);
 });
 
+test('applyEgyptianArabicSystemRule injects exact humanities terminology rule for strict Arabic script and philosophy prompts without Latin characters', async () => {
+  const {
+    HUMANITIES_TERM_ACCURACY_SYSTEM_RULE,
+    applyEgyptianArabicSystemRule,
+  } = await import('./openrouter.ts');
 
+  assert.equal(/[A-Za-z]/.test(HUMANITIES_TERM_ACCURACY_SYSTEM_RULE), false);
+  assert.ok(HUMANITIES_TERM_ACCURACY_SYSTEM_RULE.includes('القابلية للاستهواء'));
+  assert.ok(HUMANITIES_TERM_ACCURACY_SYSTEM_RULE.includes('التعصب والتطرف'));
 
+  const updated = applyEgyptianArabicSystemRule([
+    {
+      role: 'system',
+      content:
+        'المادة الحالية: الفلسفة والمنطق\nوضع الشرح: "اسكريبت"\nممنوع تماماً استخدام اللغة العربية الفصحى، وممنوع منعاً باتاً ونهائياً استخدام أي كلمات إنجليزية أو حروف لاتينية.',
+    },
+    { role: 'user', content: 'اكتب اسكريبت عن عوامل الوقوع في خطأ التفكير.' },
+  ]);
+
+  const sysContent = String(updated[0].content);
+  assert.ok(sysContent.includes('القابلية للاستهواء'));
+  assert.ok(sysContent.includes('التعصب والتطرف'));
+  assert.equal(/[A-Za-z]/.test(sysContent), false);
+});

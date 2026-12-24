@@ -2466,3 +2466,90 @@ test('strictLessonScopeBlock hard-locks Secret Keyword and decoding sections and
   assert.ok(retryPrompt.includes('أساليب التفكير'));
   assert.equal(/[A-Za-z]/.test(retryPrompt), false);
 });
+
+test('script mode enforces exact Arabic curriculum terminology, scannable beat structure, dense-wall splitting, and clean TTS chunking', async () => {
+  const {
+    HUMANITIES_TERM_ACCURACY_RULE,
+    isScriptBeatLabel,
+    normalizeArabicCurriculumTypos,
+    splitScriptIntoSpeechChunks,
+  } = await import('./studyLogic.ts');
+
+  const philoScriptPrompt = buildModeSystemPrompt({
+    modeId: 'script',
+    basePersona: DEFAULT_SYSTEM_INSTRUCTION,
+    subjectNameAr: 'الفلسفة والمنطق',
+    subjectId: 'philosophy',
+    isStrictArabicFlag: true,
+    branchTitle: 'الفلسفة',
+    lessonTitle: 'عوامل الوقوع في خطأ التفكير',
+    activeSources: [],
+  });
+
+  assert.ok(philoScriptPrompt.includes('وضع الشرح: "اسكريبت"'));
+  assert.ok(philoScriptPrompt.includes('القابلية للاستهواء'));
+  assert.ok(philoScriptPrompt.includes('التعصب والتطرف'));
+  assert.ok(philoScriptPrompt.includes('بداية الحلقة والخُطّاف:'));
+  assert.ok(philoScriptPrompt.includes('وقفة سريعة لتثبيت الحفظ:'));
+  assert.ok(philoScriptPrompt.includes('الحالات الشاذة والاستثناءات:'));
+  assert.ok(philoScriptPrompt.includes('قفلة الحلقة:'));
+  assert.equal(/[A-Za-z]/.test(HUMANITIES_TERM_ACCURACY_RULE), false);
+
+  // Exact typo corrections in philosophy context
+  const rawTypo =
+    'من العوامل الذاتية القابلية للاستواء السريع وكذلك تطرف المعرفة الذي يبعد الإنسان عن الحقيقة.';
+  assert.equal(
+    normalizeArabicCurriculumTypos(rawTypo, {
+      subjectId: 'philosophy',
+      subjectNameAr: 'الفلسفة والمنطق',
+    }),
+    'من العوامل الذاتية القابلية للاستهواء السريع وكذلك التعصب والتطرف الذي يبعد الإنسان عن الحقيقة.'
+  );
+
+  // Non-philosophy subjects do not rewrite "تطرف المعرفة"
+  assert.equal(
+    normalizeArabicCurriculumTypos('حديث عن تطرف المعرفة في سياق عام', {
+      subjectId: 'science',
+      subjectNameAr: 'العلوم المتكاملة',
+    }),
+    'حديث عن تطرف المعرفة في سياق عام'
+  );
+
+  // Beat label detection
+  assert.equal(isScriptBeatLabel('أولاً، العوامل الذاتية (اللي جواك):'), true);
+  assert.equal(isScriptBeatLabel('وقفة سريعة لتثبيت الحفظ:'), true);
+  assert.equal(isScriptBeatLabel('هل ده معناه إن العاطفة دايماً غلط؟'), false);
+  assert.equal(isScriptBeatLabel('دي جملة طويلة عادية جداً بدون نقطتين في الآخر.'), false);
+
+  // Wall-of-text auto-segmentation + beat formatting + typo fix with zero disallowed markdown
+  const wallOfText = [
+    '# بداية الحلقة والخُطّاف:',
+    'أهلاً بيك يا بطل النهاردة هنتكلم عن عوامل الوقوع في خطأ التفكير بطريقة سهلة وممتعة جداً. خلينا نبدأ بسؤال سريع هل عمرك صدقت إشاعة على طول من غير ما تتأكد منها؟ في الفلسفة ده بنسميه القابلية للاستواء وهي من أخطر العوامل الذاتية اللي بتخلينا نقع في الغلط. وكمان لما الواحد يتمسك برأيه وبس ده اسمه تطرف المعرفة وبيقفل باب الحوار والوصول للحقيقة. في الآخر لازم نراجع الدليل ونفكر بهدوء قبل ما نحكم على أي حاجة حوالينا.',
+    'وقفة سريعة لتثبيت الحفظ:',
+    '[وقفة قصيرة] افتكرها دايماً: اللي جواك ذاتية، واللي حواليك موضوعية!',
+  ].join('\n');
+
+  const cleanedScript = sanitizeSpokenScript(wallOfText, {
+    subjectId: 'philosophy',
+    subjectNameAr: 'الفلسفة والمنطق',
+  });
+
+  assert.equal(hasDisallowedScriptFormatting(cleanedScript), false);
+  assert.ok(cleanedScript.includes('القابلية للاستهواء'));
+  assert.ok(cleanedScript.includes('التعصب والتطرف'));
+  assert.equal(cleanedScript.includes('القابلية للاستواء'), false);
+  assert.equal(cleanedScript.includes('تطرف المعرفة'), false);
+
+  const paragraphs = cleanedScript.split(/\n\s*\n/).filter(Boolean);
+  assert.ok(paragraphs.length >= 4);
+  assert.equal(paragraphs[0], 'بداية الحلقة والخُطّاف:');
+  assert.equal(isScriptBeatLabel(paragraphs[0]), true);
+
+  // Speech chunks strip bracketed stage cues and trailing colons cleanly
+  const chunks = splitScriptIntoSpeechChunks(cleanedScript);
+  assert.ok(chunks.length >= 4);
+  assert.equal(chunks[0], 'بداية الحلقة والخُطّاف');
+  assert.equal(chunks.some((c) => c.includes('[وقفة')), false);
+  assert.ok(chunks.some((c) => c.includes('افتكرها دايماً')));
+});
+
